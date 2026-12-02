@@ -4,9 +4,11 @@ import XCTest
 
 @testable import hazkey_server
 
-/// 実際のVulkan / GGMLバックエンドローダーの代わりに、/bin/shフィクスチャを使用して、backendProbe.swiftのクラッシュ隔離機構を検証する
-/// これにより、GPUハードウェアやドライバ状態に依存せず、終了・シグナル・タイムアウトの分類ロジックを確認できる
+/// 実際のVulkan/GGMLバックエンドローダーの代わりに、[/bin/sh]のフィクスチャを使って[backendProbe.swift]のクラッシュ隔離機構を検証する
+///
+/// GPUハードウェアやドライバの状態に依存せず、終了・シグナル・タイムアウトの分類ロジックを確認できる
 final class BackendProbeTests: XCTestCase {
+    /// シンボリックリンクの作成を常に[EACCES]で失敗させる[FileManager]
     private final class FailingLinkFileManager: FileManager, @unchecked Sendable {
         override func createSymbolicLink(at url: URL, withDestinationURL destURL: URL) throws {
             throw POSIXError(.EACCES)
@@ -124,6 +126,79 @@ final class BackendProbeTests: XCTestCase {
             executablePath: "/bin/sh", arguments: ["-c", "exit 0\0exit 1"]) else {
             return XCTFail("Expected argument validation failure")
         }
+    }
+
+    // MARK: loadZenzaiDevicesSafely() の分岐選択
+
+    /// 5つのVulkan環境変数と、[cpuOnlyZenzaiDevices()]が解除する[GGML_BACKEND_PATH]を退避して全て外し、[values]だけを設定して[body]を実行し、終了時に元へ戻す
+    ///
+    /// コンバータのforkが初回のモデル利用時にICDをピン留めし、同じ環境変数をプロセスへ設定するため、他のテストの実行順に依存しないよう毎回明示的に整える
+    ///
+    /// - Parameters:
+    ///   - values: 実行中だけ設定する環境変数
+    ///   - body: 環境を整えたうえで実行する処理
+    /// - Returns: [body]の戻り値
+    /// - Throws: [body]が投げたエラー
+    private func withVulkanEnvironment<T>(
+        _ values: [String: String], _ body: () throws -> T
+    ) rethrows -> T {
+        var saved: [String: String] = [:]
+        let managedNames = vulkanOverrideEnvironmentVariables + ["GGML_BACKEND_PATH"]
+        for name in managedNames {
+            if let value = getenv(name) { saved[name] = String(cString: value) }
+            unsetenv(name)
+        }
+        for (name, value) in values { setenv(name, value, 1) }
+        defer {
+            for name in managedNames { unsetenv(name) }
+            for (name, value) in saved { setenv(name, value, 1) }
+        }
+        return try body()
+    }
+
+    /// 実際のGGMLバックエンドを読み込む試験は、探索ディレクトリの指定が無い環境 (CPUライブラリの所在が不明) では実行しない
+    ///
+    /// - Throws: [GGML_BACKEND_DIR]が未設定の場合は[XCTSkip]
+    private func requireGGMLBackendDirectory() throws {
+        let directory = ProcessInfo.processInfo.environment["GGML_BACKEND_DIR"] ?? ""
+        try XCTSkipIf(
+            directory.isEmpty,
+            "GGML_BACKEND_DIR (build/bin など libggml-cpu を含むディレクトリ) を指定した場合だけ実行する")
+    }
+
+    /// 利用者がVulkan環境変数を指定している場合は、安全確認の子プロセスを起動せず、利用者の指定を信頼する
+    ///
+    /// 子プロセスを起動していないことは、プローブ結果が[nil]であること (起動すれば必ず何らかの結果が返る) で確かめる
+    ///
+    /// 存在しないICDを指定するため、実GPUを使う意図はない (ただしVulkanローダーが呼ばれないことまでは保証しない)
+    func testLoadDevicesSafelySkipsProbeWhenVulkanOverrideIsSet() throws {
+        try requireGGMLBackendDirectory()
+        let result = withVulkanEnvironment(["VK_ICD_FILENAMES": "/nonexistent/hazkey-test-icd.json"]) {
+            loadZenzaiDevicesSafely()
+        }
+        XCTAssertNil(result.probeOutcome)
+        XCTAssertFalse(zenzaiGPUFallbackActive(result.probeOutcome))
+        XCTAssertTrue(result.devices.contains { $0.type == .cpu }, "CPUデバイスが列挙されるはず")
+    }
+
+    /// 環境変数の指定が無く、安全確認の子プロセスが失敗した場合は、CPUデバイスだけを返し、フォールバックを通知する
+    ///
+    /// テストの実行ファイルはサーバ専用の[--probe-backends]を受け付けず、非ゼロ終了またはシグナルで終わる
+    ///
+    /// ここで確かめるのは「失敗の結果をCPU専用の列挙へ結び付ける分岐」であり、Vulkanローダーが読み込まれないこと自体は保証しない
+    ///
+    /// (GGMLの登録先はプロセス共有であり、他のテストが先にVulkanを登録していても、返す一覧にはCPUだけが残ることを検査する)
+    func testLoadDevicesSafelyFallsBackToCPUOnlyWhenProbeFails() throws {
+        try requireGGMLBackendDirectory()
+        let result = withVulkanEnvironment([:]) { loadZenzaiDevicesSafely() }
+        let outcome = try XCTUnwrap(result.probeOutcome, "環境変数が無ければ安全確認の結果が返るはず")
+        XCTAssertTrue(
+            zenzaiGPUFallbackActive(outcome),
+            "テストの実行ファイルは --probe-backends を受け付けず失敗するはず: \(outcome)")
+        XCTAssertFalse(result.devices.isEmpty, "CPUデバイスが読み込まれるはず")
+        XCTAssertTrue(
+            result.devices.allSatisfy { $0.type == .cpu },
+            "フォールバック後はCPU以外のデバイスを返さない: \(result.devices.map(\.name))")
     }
 
     // MARK: 実行中バイナリのパス取得

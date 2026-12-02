@@ -6,13 +6,22 @@ import XCTest
 
 @testable import hazkey_server
 
-/// リッチ評価でロジット行を使い回す (A7) 場合と使い回さない場合で、全応答が同じことを確かめる
+/// リッチ評価でロジット行を使い回す場合 (A7) と使い回さない場合で、全応答が同じになることを確かめる
 ///
 /// [HAZKEY_RICH_LOGITS_REUSE_PARITY]が[1]のときだけ実行されるオプトインのテスト
 ///
-/// - Note: 実モデルは[HAZKEY_ZENZAI_MODEL]で受け取る
-/// - Note: 使い回しの無効化はコンバータの[HAZKEY_ZENZAI_RICH_LOGITS_REUSE]=[0]で行う
-/// - Note: CPUで推論する (Vulkanでは、同じプロセス内の1回目と2回目で使い回しの有無に関わらず応答がずれることがあるため、プロセスを分けて確かめる)
+/// 実モデルは[HAZKEY_ZENZAI_MODEL]で受け取り、使い回しの無効化はコンバータの[HAZKEY_ZENZAI_RICH_LOGITS_REUSE]=[0]で行う
+///
+/// GPU (Vulkan) の検証ではない
+///
+/// 要求したデバイスが実際にCPU (0層オフロード) へ解決されたことは、各実行の前に確かめる
+///
+/// - Note: XCTestのランナーは[--probe-backends]を受け付けないため、サーバのバックエンドプローブが失敗してCPU専用へ縮退する
+/// - Note: 利用者の上書き指定がなくVulkan ICDの候補が複数あるとき、コンバータのforkの初回モデル利用時のピン留めがプロセス環境へ[VK_DRIVER_FILES]を書く
+/// - Note: そのため同じプロセスで状態を作り直すと、以後は利用者の上書き指定とみなされてVulkanが読み込まれる
+/// - Note: 同じプロセスで状態を作り直して1回目と2回目を比べると、CPUとVulkanの比較になりうる (以前の比較では、1回目と2回目でバックエンドが異なっていた)
+/// - Note: GPUでの検証は[ZenzaiRichLogitsReuseVulkanParityTests]が実サーババイナリを別プロセスで起動して行う
+/// - Note: CPUでの推論の確認は、同じプロセスでVulkanが初期化されないことの保証ではない (デバイスの列挙は行われうる)
 /// - Note: 使い回しが実際に起きたこと (使い回したトークン数 > 0) も確かめる
 final class ZenzaiRichLogitsReuseParityTests: XCTestCase {
     /// 難読語を含む文 (ローマ字)
@@ -25,14 +34,19 @@ final class ZenzaiRichLogitsReuseParityTests: XCTestCase {
 
     /// 一連の操作で得た全応答のバイト列と、使い回したトークン数
     private struct RunResult {
+        /// 応答のバイト列
         var responses: [Data] = []
+        /// 応答のラベル
         var labels: [String] = []
+        /// 使い回したトークン数
         var reusedTokens = 0
     }
 
-    /// リッチな候補だけON (設定A) とリッチな提案もON (設定B) の両方で、使い回しの有無による応答の差が無いことを確かめる
+    /// リッチな候補だけを有効にした場合と、リッチな提案も有効にした場合の両方で、ロジット行の使い回しの有無による応答の差が無いことを確かめる
     ///
-    /// - Note: [HAZKEY_RICH_LOGITS_REUSE_PARITY]が[1]でない場合は、スキップする
+    /// 使い回しを無効にした場合は再利用したトークン数が0、有効にした場合は0より大きいことも確かめる
+    ///
+    /// - Note: [HAZKEY_RICH_LOGITS_REUSE_PARITY]が[1]でない場合はスキップする
     func testOptInRichLogitsReuseKeepsEveryResponseIdentical() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["HAZKEY_RICH_LOGITS_REUSE_PARITY"] == "1",
@@ -52,7 +66,41 @@ final class ZenzaiRichLogitsReuseParityTests: XCTestCase {
         }
     }
 
+    /// 要求したデバイスが実際にCPUデバイス (0層オフロード) へ解決されることを確かめる
+    ///
+    /// [zenzaiBackendDeviceName]への[CPU]の設定だけでは、変換要求が使うデバイスは保証されない
+    ///
+    /// 変換要求のスナップショットが列挙した結果を、CPU種別のデバイス名と突き合わせる
+    ///
+    /// - Parameter config: 検査するサーバ設定
+    /// - Throws: スナップショットが取得できない、またはCPUへ解決されない場合
+    private func assertResolvesToCPU(_ config: HazkeyServerConfig) throws {
+        guard case .on(_, let deviceConfig) = config.makeZenzaiRequestSnapshot() else {
+            XCTFail("zenzai request snapshot must be on")
+            throw CPUResolutionError.notResolvedToCPU
+        }
+        let resolved = enumerateGGMLBackendDevices().first { $0.name == deviceConfig.deviceName }
+        guard deviceConfig.deviceName == "CPU", deviceConfig.gpuLayers == 0, resolved?.type == .cpu else {
+            XCTFail("request must resolve to a CPU device with 0 offloaded layers: \(deviceConfig) type=\(String(describing: resolved?.type))")
+            throw CPUResolutionError.notResolvedToCPU
+        }
+    }
+
+    /// CPUへ解決できなかったことを表す
+    private enum CPUResolutionError: Error {
+        case notResolvedToCPU
+    }
+
     /// 一時XDGルートの新しい接続状態で一連の操作を行い、全応答を集める
+    ///
+    /// 環境変数を差し替えたうえで[HAZKEY_ZENZAI_RICH_LOGITS_REUSE]を[reuse]に合わせ、終了時に元へ戻す
+    ///
+    /// - Parameters:
+    ///   - modelURL: 使うモデルのパス
+    ///   - richSuggestion: リッチな提案を使うかどうか
+    ///   - reuse: ロジット行を使い回すかどうか
+    /// - Returns: 全応答のバイト列とラベル、使い回したトークン数
+    /// - Throws: 環境の準備・設定の適用・要求のいずれかに失敗した場合
     private func run(modelURL: URL, richSuggestion: Bool, reuse: Bool) throws -> RunResult {
         let root = try TestTempRoot.make()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -94,6 +142,7 @@ final class ZenzaiRichLogitsReuseParityTests: XCTestCase {
         state.serverConfig.currentProfile.zenzaiWeightPath = modelURL.path
         state.serverConfig.reloadZenzaiModel()
         XCTAssertTrue(state.serverConfig.zenzaiAvailable, "zenzai must be available")
+        try assertResolvesToCPU(state.serverConfig)
         state.baseConvertRequestOptions = state.serverConfig.genBaseConvertRequestOptions()
         state.shared.syncConverterLearningConfig()
 
