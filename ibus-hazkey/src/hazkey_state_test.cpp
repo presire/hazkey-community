@@ -1189,6 +1189,56 @@ class SurroundingFakeServer {
         kanaCycleFails_ = fails;
     }
 
+    /** @brief 模擬サーバが返す自動変換モードを設定する */
+    void setAutoConvertMode(hazkey::config::Profile_AutoConvertMode mode) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        autoConvertMode_ = mode;
+    }
+
+    /** @brief 真の候補0件応答を返すか設定する (ページサイズ0の候補ありとは区別する) */
+    void setEmptyCandidates(bool empty) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        emptyCandidates_ = empty;
+    }
+
+    /** @brief 応答のlive_textを固定値で上書きする (std::nulloptで既定値へ戻す) */
+    void setLiveTextOverride(std::optional<std::string> liveText) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        liveTextOverride_ = std::move(liveText);
+    }
+
+    /** @brief get_composing_stringの返却文字列を上書きする */
+    void setComposingTextOverride(std::optional<std::string> text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        composingTextOverride_ = std::move(text);
+    }
+
+    /** @brief 学習データ削除後に返す候補一覧を設定する */
+    void setDeletedCandidates(
+        std::optional<std::vector<std::pair<std::string, std::string>>>
+            candidates) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        deletedCandidates_ = std::move(candidates);
+    }
+
+    /** @brief 文節境界調整の応答で候補0件を返すか設定する */
+    void setClauseBoundaryEmptyCandidates(bool empty) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clauseBoundaryEmptyCandidates_ = empty;
+    }
+
+    /** @brief 文節境界調整の応答で返すひらがな文字列を上書きする */
+    void setClauseBoundaryHiragana(std::optional<std::string> hiragana) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clauseBoundaryHiragana_ = std::move(hiragana);
+    }
+
+    /** @brief 文節境界調整後に模擬サーバの組成カーソルを移動する位置を設定する */
+    void setClauseBoundaryCursor(std::optional<size_t> cursor) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clauseBoundaryCursor_ = cursor;
+    }
+
     int kanaCycleRequests() {
         std::lock_guard<std::mutex> lock(mutex_);
         return kanaCycleRequests_;
@@ -1338,6 +1388,27 @@ class SurroundingFakeServer {
         return out;
     }
 
+    /**
+     * @brief CandidatesResultへ候補一覧・live_text・ページ件数を詰める
+     * @param result 書き込み先のCandidatesResult
+     * @param values (候補表記, 残り読み) の一覧
+     * @param liveText ライブ変換表示文字列
+     * @param pageSize 1ページあたりの候補表示件数
+     */
+    static void fillCandidatesResult(
+        hazkey::commands::CandidatesResult* result,
+        const std::vector<std::pair<std::string, std::string>>& values,
+        const std::string& liveText, int pageSize) {
+        for (const auto& [text, subHiragana] : values) {
+            auto* candidate = result->add_candidates();
+            candidate->set_text(text);
+            candidate->set_sub_hiragana(subHiragana);
+        }
+        result->set_live_text(liveText);
+        result->set_live_text_index(0);
+        result->set_page_size(pageSize);
+    }
+
     hazkey::ResponseEnvelope respond(const hazkey::RequestEnvelope& request) {
         std::unique_lock<std::mutex> lock(mutex_);
         hazkey::ResponseEnvelope response;
@@ -1410,8 +1481,9 @@ class SurroundingFakeServer {
                     }
                     break;
                 }
-                response.set_text(kana(request.get_composing_string().char_type() ==
-                                       hazkey::commands::GetComposingString_CharType_KATAKANA_FULL));
+                response.set_text(composingTextOverride_.value_or(
+                    kana(request.get_composing_string().char_type() ==
+                         hazkey::commands::GetComposingString_CharType_KATAKANA_FULL)));
                 break;
             case hazkey::RequestEnvelope::kGetHiraganaWithCursor:
             {
@@ -1426,24 +1498,63 @@ class SurroundingFakeServer {
             case hazkey::RequestEnvelope::kGetCandidates: {
                 const std::string hiragana = kana(false);
                 const std::string converted = hiragana == "あい" ? "愛" : hiragana;
-                auto* candidates = response.mutable_candidates();
                 std::vector<std::pair<std::string, std::string>> values =
-                    customCandidates_;
-                if (values.empty()) {
+                    emptyCandidates_
+                        ? std::vector<std::pair<std::string, std::string>>{}
+                        : customCandidates_;
+                if (values.empty() && !emptyCandidates_) {
                     values.emplace_back(converted, "");
                 }
-                for (const auto& [text, subHiragana] : values) {
-                    auto* candidate = candidates->add_candidates();
-                    candidate->set_text(text);
-                    candidate->set_sub_hiragana(subHiragana);
-                }
-                candidates->set_live_text(values.front().first);
-                candidates->set_live_text_index(0);
-                candidates->set_page_size(selectableCandidates_
-                                              ? candidatePageSize_
-                                              : 0);
+                const std::string liveText =
+                    liveTextOverride_.value_or(values.empty() ? std::string()
+                                                              : values.front().first);
+                fillCandidatesResult(response.mutable_candidates(), values, liveText,
+                                     selectableCandidates_ ? candidatePageSize_ : 0);
                 if (request.get_candidates().is_suggest()) {
                     ++suggestCandidateRequests_;
+                }
+                break;
+            }
+            case hazkey::RequestEnvelope::kDeleteCandidateLearningData: {
+                auto* result =
+                    response.mutable_delete_candidate_learning_data_result();
+                result->set_deleted_count(1);
+                const std::string hiragana = kana(false);
+                std::vector<std::pair<std::string, std::string>> values =
+                    deletedCandidates_.value_or(customCandidates_);
+                if (values.empty()) {
+                    values.emplace_back(hiragana == "あい" ? "愛" : hiragana, "");
+                }
+                const std::string liveText =
+                    liveTextOverride_.value_or(values.front().first);
+                fillCandidatesResult(result->mutable_candidates(), values, liveText,
+                                     selectableCandidates_ ? candidatePageSize_ : 0);
+                result->set_hiragana(kana(false));
+                break;
+            }
+            case hazkey::RequestEnvelope::kAdjustClauseBoundary: {
+                auto* result = response.mutable_clause_boundary_result();
+                const std::string hiragana =
+                    clauseBoundaryHiragana_.value_or(kana(false));
+                std::vector<std::pair<std::string, std::string>> values;
+                if (!clauseBoundaryEmptyCandidates_) {
+                    values = customCandidates_;
+                    if (values.empty()) {
+                        values.emplace_back(
+                            hiragana == "あい" ? "愛" : hiragana, "");
+                    }
+                }
+                const std::string liveText =
+                    values.empty() ? std::string() : values.front().first;
+                fillCandidatesResult(
+                    result->mutable_candidates(), values, liveText,
+                    clauseBoundaryEmptyCandidates_
+                        ? 0
+                        : (selectableCandidates_ ? candidatePageSize_ : 0));
+                result->set_hiragana(hiragana);
+                if (clauseBoundaryCursor_.has_value()) {
+                    cursor_ = std::clamp(*clauseBoundaryCursor_, size_t{0},
+                                         romaji_.size());
                 }
                 break;
             }
@@ -1453,8 +1564,7 @@ class SurroundingFakeServer {
                 break;
             case hazkey::RequestEnvelope::kGetConfig: {
                 auto* profile = response.mutable_current_config()->add_profiles();
-                profile->set_auto_convert_mode(
-                    hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
+                profile->set_auto_convert_mode(autoConvertMode_);
                 profile->set_zenzai_right_context(rightContext_);
                 profile->set_num_candidates_per_page(candidatePageSize_);
                 if (candidateDigitKeyActionUnspecified_) {
@@ -1508,6 +1618,16 @@ class SurroundingFakeServer {
     std::optional<hazkey::config::Profile::KeypadInputMode> keypadInputMode_;
     std::vector<std::pair<std::string, bool>> inputCharRequests_;
     uint64_t revision_ = 1;
+    hazkey::config::Profile_AutoConvertMode autoConvertMode_ =
+        hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS;  ///< プロファイルで返す自動変換モード
+    bool emptyCandidates_ = false;                                    ///< 候補0件応答を強制するか
+    std::optional<std::string> liveTextOverride_;                     ///< live_textの上書き値
+    std::optional<std::string> composingTextOverride_;                ///< get_composing_stringの上書き値
+    std::optional<std::vector<std::pair<std::string, std::string>>>
+        deletedCandidates_;                                           ///< 学習削除後に返す候補一覧
+    bool clauseBoundaryEmptyCandidates_ = false;                      ///< 文節境界調整で候補0件を返すか
+    std::optional<std::string> clauseBoundaryHiragana_;               ///< 文節境界調整で返すひらがなの上書き値
+    std::optional<size_t> clauseBoundaryCursor_;                      ///< 文節境界調整後に設定する組成カーソル位置
 };
 
 /**
@@ -1958,6 +2078,39 @@ class EngineSignalRecorder {
         guint keycode;
         guint state;
     };
+    /** @brief IBusTextへ付与された1件の装飾属性 */
+    struct Attribute {
+        int type;        ///< 属性種別 (IBusAttrType)
+        int value;       ///< 属性値 (下線種別やプリエディットヒント)
+        int startIndex;  ///< 適用開始の符号点位置 (含む)
+        int endIndex;    ///< 適用終了の符号点位置 (含まない)
+    };
+    /** @brief UpdatePreeditTextシグナルの受信内容 */
+    struct PreeditSignal {
+        std::string text;                   ///< 表示するpreedit文字列
+        guint cursorPos = 0;                ///< 符号点単位のカーソル位置
+        bool visible = false;               ///< preeditを表示するか
+        std::vector<Attribute> attributes;  ///< 文字列へ付与された装飾属性一覧
+    };
+    /** @brief UpdateLookupTableシグナルの受信内容 */
+    struct LookupSignal {
+        bool visible = false;        ///< 候補テーブルを表示するか
+        guint cursorPos = 0;         ///< 候補テーブルのカーソル位置
+        bool cursorVisible = false;  ///< 候補カーソルがフォーカス表示か
+    };
+    /** @brief 時系列で記録するUI系D-Busシグナルの種別 */
+    enum class UiKind {
+        Preedit,      ///< UpdatePreeditTextシグナル
+        HidePreedit,  ///< HidePreeditTextシグナル
+        Lookup,       ///< UpdateLookupTableシグナル
+        HideLookup,   ///< HideLookupTableシグナル
+    };
+    /** @brief 受信順に保持するUI系D-Busシグナル1件 */
+    struct UiSignal {
+        UiKind kind;            ///< シグナル種別
+        PreeditSignal preedit;  ///< Preedit時の詳細情報
+        LookupSignal lookup;    ///< Lookup時の詳細情報
+    };
 
     static GDBusMessage* filter(GDBusConnection*, GDBusMessage* message,
                                 gboolean incoming, gpointer data) {
@@ -1992,14 +2145,82 @@ class EngineSignalRecorder {
             ++self->commitTextCount_;
             self->commitTexts_.push_back(std::move(committed));
         } else if (g_strcmp0(member, "UpdatePreeditText") == 0) {
+            PreeditSignal signal;
+            GVariant* serialized = nullptr;
+            gboolean visible = FALSE;
+            guint mode = 0;
+            g_variant_get(g_dbus_message_get_body(message), "(vubu)",
+                          &serialized, &signal.cursorPos, &visible, &mode);
+            signal.visible = visible != FALSE;
+            if (serialized != nullptr) {
+                IBusSerializable* object = ibus_serializable_deserialize(serialized);
+                if (object != nullptr && IBUS_IS_TEXT(object)) {
+                    IBusText* text = IBUS_TEXT(object);
+                    signal.text = ibus_text_get_text(text);
+                    IBusAttrList* attrs = ibus_text_get_attributes(text);
+                    if (attrs != nullptr) {
+                        const guint count = IBUS_ATTR_LIST(attrs)->attributes->len;
+                        for (guint i = 0; i < count; ++i) {
+                            IBusAttribute* attr = ibus_attr_list_get(attrs, i);
+                            if (attr == nullptr) {
+                                continue;
+                            }
+                            signal.attributes.push_back(
+                                {static_cast<int>(ibus_attribute_get_attr_type(attr)),
+                                 static_cast<int>(ibus_attribute_get_value(attr)),
+                                 static_cast<int>(ibus_attribute_get_start_index(attr)),
+                                 static_cast<int>(ibus_attribute_get_end_index(attr))});
+                        }
+                    }
+                }
+                if (object != nullptr) {
+                    g_object_unref(object);
+                }
+                g_variant_unref(serialized);
+            }
             std::lock_guard<std::mutex> lock(self->mutex_);
             ++self->preeditUpdateCount_;
+            self->uiSignals_.push_back({UiKind::Preedit, std::move(signal), {}});
+        } else if (g_strcmp0(member, "HidePreeditText") == 0) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            ++self->hidePreeditCount_;
+            self->uiSignals_.push_back({UiKind::HidePreedit, {}, {}});
         } else if (g_strcmp0(member, "UpdateLookupTable") == 0) {
+            LookupSignal signal;
+            GVariant* serialized = nullptr;
+            gboolean visible = FALSE;
+            g_variant_get(g_dbus_message_get_body(message), "(vb)", &serialized,
+                          &visible);
+            signal.visible = visible != FALSE;
+            if (serialized != nullptr) {
+                IBusSerializable* object = ibus_serializable_deserialize(serialized);
+                if (object != nullptr && IBUS_IS_LOOKUP_TABLE(object)) {
+                    IBusLookupTable* table = IBUS_LOOKUP_TABLE(object);
+                    signal.cursorPos = ibus_lookup_table_get_cursor_pos(table);
+                    signal.cursorVisible =
+                        ibus_lookup_table_is_cursor_visible(table) != FALSE;
+                }
+                if (object != nullptr) {
+                    g_object_unref(object);
+                }
+                g_variant_unref(serialized);
+            }
             std::lock_guard<std::mutex> lock(self->mutex_);
             ++self->lookupTableUpdateCount_;
+            self->uiSignals_.push_back({UiKind::Lookup, {}, signal});
         } else if (g_strcmp0(member, "HideLookupTable") == 0) {
             std::lock_guard<std::mutex> lock(self->mutex_);
             ++self->hideLookupTableCount_;
+            self->uiSignals_.push_back({UiKind::HideLookup, {}, {}});
+        } else if (g_strcmp0(member, "UpdateAuxiliaryText") == 0 ||
+                   g_strcmp0(member, "HideAuxiliaryText") == 0) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            ++self->auxEventCount_;
+        } else if (g_strcmp0(member, "TestSyncBarrier") == 0) {
+            guint barrierId = 0;
+            g_variant_get(g_dbus_message_get_body(message), "(u)", &barrierId);
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->lastSyncBarrier_ = barrierId;
         }
         return message;
     }
@@ -2034,6 +2255,30 @@ class EngineSignalRecorder {
         return hideLookupTableCount_;
     }
 
+    /** @brief HidePreeditTextの受信回数を返す */
+    int hidePreeditCount() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return hidePreeditCount_;
+    }
+
+    /** @brief UpdateAuxiliaryTextおよびHideAuxiliaryTextの累計受信回数を返す */
+    int auxEventCount() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return auxEventCount_;
+    }
+
+    /** @brief 最後に受信した同期マーカーTestSyncBarrierの連番を返す */
+    guint lastSyncBarrier() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return lastSyncBarrier_;
+    }
+
+    /** @brief 受信順に記録したUI系シグナル一覧のコピーを返す */
+    std::vector<UiSignal> uiSignals() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return uiSignals_;
+    }
+
    private:
     std::mutex mutex_;
     std::vector<Event> events_;
@@ -2042,6 +2287,10 @@ class EngineSignalRecorder {
     int preeditUpdateCount_ = 0;
     int lookupTableUpdateCount_ = 0;
     int hideLookupTableCount_ = 0;
+    int hidePreeditCount_ = 0;       ///< HidePreeditTextの受信回数
+    int auxEventCount_ = 0;          ///< Aux更新・非表示シグナルの累計受信回数
+    guint lastSyncBarrier_ = 0;      ///< 最後に受信したTestSyncBarrierの連番
+    std::vector<UiSignal> uiSignals_;  ///< 受信順に記録したUI系シグナル列
 };
 
 bool pumpMainLoopUntil(const std::function<bool()>& done, std::chrono::milliseconds timeout) {
@@ -3027,6 +3276,458 @@ void testKeypadPassthroughCommitUiWiring() {
     std::cout << "keypad passthrough commit UI wiring: OK\n";
 }
 
+/**
+ * @brief 組成表示のカーソル位置・選択強調・単一通知を実エンジン経由で検証する
+ *
+ * socketpairで結んだピア間D-Bus接続の片側に実際のIBusEngineを置き、
+ * 他方でUpdatePreeditText/UpdateLookupTableの属性と順序を受け取る
+ *
+ * - 組成末尾はUnicode符号点数で表され、絵文字やZWJでもバイト数にならない
+ * - 即時フォーカス (候補選択) は最後の1回だけを描画し、末尾カーソルの更新を挟まない
+ */
+/**
+ * @brief 実IBusEngineとpeer D-Bus接続でpreeditカーソル位置と即時フォーカス時の単一通知を検証する
+ *
+ * 通常下線表示の末尾符号点カーソル、絵文字・ZWJでの符号点数カウント、途中キャレットからの末尾復帰、
+ * [Space]・[Ctrl]+[D]・保留中[Tab]での二重通知回避、候補0件・文節調整・直接変換・空表示を確認する
+ */
+void testPreeditCursorPositionUiWiring() {
+    char rootTemplate[] = "/tmp/hazkey-ibus-preedit-cursor-ui-XXXXXX";
+    const char* root = mkdtemp(rootTemplate);
+    assert(root != nullptr);
+    setenv("XDG_RUNTIME_DIR", root, 1);
+    signal(SIGPIPE, SIG_IGN);
+    hazkey::frontend::setServerSpawner([](bool) {});
+    const std::string socketPath =
+        std::string(root) + "/hazkey-community-server." +
+        std::to_string(getuid()) + ".sock";
+
+    ibus_init();
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    GDBusConnection* connections[2] = {nullptr, nullptr};
+    for (int index = 0; index < 2; ++index) {
+        GError* error = nullptr;
+        GSocket* socket = g_socket_new_from_fd(fds[index], &error);
+        assert(socket != nullptr);
+        GSocketConnection* stream =
+            g_socket_connection_factory_create_connection(socket);
+        g_object_unref(socket);
+        gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
+        g_dbus_connection_new(
+            G_IO_STREAM(stream), guid,
+            index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
+                       : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
+            nullptr, nullptr,
+            [](GObject*, GAsyncResult* result, gpointer data) {
+                *static_cast<GDBusConnection**>(data) =
+                    g_dbus_connection_new_finish(result, nullptr);
+            },
+            &connections[index]);
+        g_free(guid);
+        g_object_unref(stream);
+    }
+    assert(pumpMainLoopUntil(
+        [&] { return connections[0] != nullptr && connections[1] != nullptr; },
+        std::chrono::milliseconds(5000)));
+
+    EngineSignalRecorder recorder;
+    const guint filterId = g_dbus_connection_add_filter(
+        connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
+    IBusEngine* engine = ibus_engine_new(
+        "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
+    assert(engine != nullptr);
+    hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
+        auto* heapTask = new std::function<void()>(std::move(task));
+        g_idle_add_full(
+            G_PRIORITY_DEFAULT,
+            [](gpointer data) -> gboolean {
+                (*static_cast<std::function<void()>*>(data))();
+                return G_SOURCE_REMOVE;
+            },
+            heapTask, [](gpointer data) {
+                delete static_cast<std::function<void()>*>(data);
+            });
+    });
+
+    {
+        SurroundingFakeServer server(socketPath);
+        server.setRightContext(false);
+        auto frontend = std::make_shared<HazkeyFrontend>(engine);
+        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT |
+                                  IBUS_CAP_AUXILIARY_TEXT |
+                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
+                                  IBUS_CAP_PROPERTY);
+        guint nextBarrierId = 0;
+        auto syncBarrier = [&] {
+            // ワーカー投入済み操作とメインループ上のpostUi()を全て実行し終えてから、
+            // 同一D-Bus接続へ識別可能なマーカーを送ってpeer側の受信完了で操作境界を確定する
+            assert(pumpMainLoopUntil(
+                [&] { return frontend->pendingOpsForTest() == 0; },
+                std::chrono::milliseconds(5000)));
+            while (g_main_context_iteration(nullptr, FALSE)) {
+            }
+            const guint barrierId = ++nextBarrierId;
+            GError* emitError = nullptr;
+            assert(g_dbus_connection_emit_signal(
+                       connections[0], nullptr,
+                       "/org/freedesktop/IBus/Engine/1",
+                       "org.freedesktop.IBus.Engine", "TestSyncBarrier",
+                       g_variant_new("(u)", barrierId), &emitError) == TRUE);
+            assert(emitError == nullptr);
+            assert(pumpMainLoopUntil(
+                [&] { return recorder.lastSyncBarrier() >= barrierId; },
+                std::chrono::milliseconds(5000)));
+        };
+
+        frontend->focusIn();
+        syncBarrier();
+
+        using UiSignal = EngineSignalRecorder::UiSignal;
+        using UiKind = EngineSignalRecorder::UiKind;
+        using PreeditSignal = EngineSignalRecorder::PreeditSignal;
+        using LookupSignal = EngineSignalRecorder::LookupSignal;
+
+        /** @brief スコープ中だけ候補リフレッシュ間引き用の単調時計を固定するRAIIガード */
+        struct ScopedFixedCoalesceClock {
+            /** @brief 指定した単調時刻 (マイクロ秒) で時計を固定する */
+            explicit ScopedFixedCoalesceClock(uint64_t nowUsec) {
+                HazkeyState::setFixedCoalesceClockUsecForTest(nowUsec);
+            }
+            /** @brief スコープ終了時に実時計へ戻す */
+            ~ScopedFixedCoalesceClock() {
+                HazkeyState::setFixedCoalesceClockUsecForTest(std::nullopt);
+            }
+        };
+
+        auto pressKey = [&](guint keyval, guint keycode, guint state = 0) {
+            frontend->processKeyEvent(keyval, keycode, state);
+            syncBarrier();
+            frontend->processKeyEvent(keyval, keycode,
+                                      state | IBUS_RELEASE_MASK);
+            syncBarrier();
+        };
+        auto reloadProfile = [&] {
+            frontend->processKeyEvent(IBUS_KEY_Escape, 9, 0);
+            frontend->processKeyEvent(IBUS_KEY_Escape, 9, IBUS_RELEASE_MASK);
+            frontend->focusOut();
+            frontend->focusIn();
+            syncBarrier();
+        };
+        auto signalsSince = [&](size_t start) {
+            const auto all = recorder.uiSignals();
+            assert(start <= all.size());
+            return std::vector<UiSignal>(
+                all.begin() + static_cast<std::ptrdiff_t>(start), all.end());
+        };
+        auto typeAi = [&]() {
+            pressKey(IBUS_KEY_a, 38);
+            const size_t beforeI = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_i, 31);
+            // [i]は間引きタイマ経由になり得るため、新たなPreeditとLookup/HideLookupの2件到着を待ってから境界を確定する
+            assert(pumpMainLoopUntil(
+                [&] { return recorder.uiSignals().size() >= beforeI + 2; },
+                std::chrono::milliseconds(5000)));
+            syncBarrier();
+            return signalsSince(beforeI);
+        };
+        auto hasAttribute = [](const PreeditSignal& preedit, int type,
+                               int value, int start, int end) {
+            for (const auto& attribute : preedit.attributes) {
+                if (attribute.type == type && attribute.value == value &&
+                    attribute.startIndex == start && attribute.endIndex == end) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto hasType = [](const PreeditSignal& preedit, int type) {
+            for (const auto& attribute : preedit.attributes) {
+                if (attribute.type == type) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto expectUnderlineAndLookupOrder =
+            [&](const std::vector<UiSignal>& slice,
+                const std::string& expectedText, guint expectedCursor,
+                bool expectLookupVisible) {
+                assert(slice.size() == 2);
+                assert(slice[0].kind == UiKind::Preedit);
+                const PreeditSignal& preedit = slice[0].preedit;
+                const int charLen = static_cast<int>(
+                    g_utf8_strlen(expectedText.c_str(), -1));
+                assert(preedit.text == expectedText);
+                assert(preedit.cursorPos == expectedCursor);
+                assert(preedit.visible);
+                if (charLen > 0) {
+                    assert(hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
+                                        IBUS_ATTR_UNDERLINE_SINGLE, 0,
+                                        charLen));
+                } else {
+                    assert(preedit.attributes.empty());
+                }
+#if IBUS_CHECK_VERSION(1, 5, 33)
+                assert(!hasType(preedit, IBUS_ATTR_TYPE_HINT));
+#endif
+                if (expectLookupVisible) {
+                    assert(slice[1].kind == UiKind::Lookup);
+                    assert(slice[1].lookup.visible);
+                    assert(!slice[1].lookup.cursorVisible);
+                } else {
+                    assert(slice[1].kind == UiKind::HideLookup);
+                }
+            };
+        auto expectEndOrder = [&](const std::vector<UiSignal>& slice,
+                                  const std::string& expectedText,
+                                  bool expectLookupVisible) {
+            const guint expectedCursor = static_cast<guint>(
+                g_utf8_strlen(expectedText.c_str(), -1));
+            expectUnderlineAndLookupOrder(slice, expectedText, expectedCursor,
+                                          expectLookupVisible);
+        };
+        auto expectSingleSelection = [&](size_t start,
+                                         const std::string& expectedText,
+                                         int selectionLen) {
+            // 操作直前から同期マーカー到達までのイベント列が厳密にPreeditからLookupの1組であることを検証する
+            const auto slice = signalsSince(start);
+            assert(slice.size() == 2);
+            assert(slice[0].kind == UiKind::Preedit);
+            assert(slice[1].kind == UiKind::Lookup);
+            const PreeditSignal& preedit = slice[0].preedit;
+            assert(preedit.text == expectedText);
+            assert(preedit.cursorPos == 0);
+            assert(preedit.visible);
+            assert(hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
+                                IBUS_ATTR_UNDERLINE_SINGLE, 0, selectionLen));
+            const int charLen = static_cast<int>(
+                g_utf8_strlen(expectedText.c_str(), -1));
+            if (selectionLen < charLen) {
+                assert(!hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
+                                     IBUS_ATTR_UNDERLINE_SINGLE, 0, charLen));
+            }
+#if IBUS_CHECK_VERSION(1, 5, 33)
+            assert(hasAttribute(preedit, IBUS_ATTR_TYPE_HINT,
+                                IBUS_ATTR_PREEDIT_SELECTION, 0, selectionLen));
+#endif
+            const LookupSignal& lookup = slice[1].lookup;
+            assert(lookup.visible);
+            assert(lookup.cursorPos == 0);
+            assert(lookup.cursorVisible);
+        };
+
+        // 1. ライブ変換ONは表示中の表記の末尾へカーソルを置く
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/false);
+
+        // 2. ライブ変換OFFはひらがな全体の末尾へカーソルを置く
+        server.setAutoConvertMode(
+            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED);
+        reloadProfile();
+        expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/false);
+
+        // 3. 絵文字・ZWJはUTF-8バイト数ではなく符号点数で数える
+        server.setAutoConvertMode(
+            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
+        const std::string emojiText = "あ😀い";
+        server.setCandidates({{emojiText, ""}});
+        server.setLiveTextOverride(emojiText);
+        reloadProfile();
+        const auto emojiSlice = typeAi();
+        expectEndOrder(emojiSlice, emojiText, /*expectLookupVisible=*/true);
+        assert(emojiSlice[0].preedit.cursorPos == 3);
+        assert(emojiText.size() != 3);
+
+        const std::string zwjText = "あ👩‍💻";
+        server.setCandidates({{zwjText, ""}});
+        server.setLiveTextOverride(zwjText);
+        reloadProfile();
+        const auto zwjSlice = typeAi();
+        expectEndOrder(zwjSlice, zwjText, /*expectLookupVisible=*/true);
+        assert(zwjSlice[0].preedit.cursorPos == 4);
+        assert(zwjText.size() != 4);
+
+        // 4. 途中キャレットは組成全体を下線表示し、末尾復帰で表示中の表記へ戻る
+        server.setCandidates({});
+        server.setLiveTextOverride(std::nullopt);
+        reloadProfile();
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+        const size_t left1Start = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_Left, 113);
+        expectUnderlineAndLookupOrder(signalsSince(left1Start), "あい", 1,
+                                      /*expectLookupVisible=*/false);
+        const size_t rightStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_Right, 114);
+        expectEndOrder(signalsSince(rightStart), "愛",
+                       /*expectLookupVisible=*/true);
+        const size_t left2Start = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_Left, 113);
+        expectUnderlineAndLookupOrder(signalsSince(left2Start), "あい", 1,
+                                      /*expectLookupVisible=*/false);
+        const size_t endOnStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_End, 115);
+        expectEndOrder(signalsSince(endOnStart), "愛",
+                       /*expectLookupVisible=*/true);
+
+        server.setAutoConvertMode(
+            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED);
+        reloadProfile();
+        expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/true);
+        const size_t leftOffStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_Left, 113);
+        expectUnderlineAndLookupOrder(signalsSince(leftOffStart), "あい", 1,
+                                      /*expectLookupVisible=*/false);
+        const size_t endOffStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_End, 115);
+        expectEndOrder(signalsSince(endOffStart), "あい",
+                       /*expectLookupVisible=*/true);
+
+        // 5. [Space]の即時フォーカスは選択範囲だけを強調し、PreeditからLookupの順で各1回だけ送る
+        server.setAutoConvertMode(
+            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
+        server.setCandidates({{"感", "じ"}});
+        reloadProfile();
+        expectEndOrder(typeAi(), "感", /*expectLookupVisible=*/true);
+        const size_t spaceStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_space, 65);
+        expectSingleSelection(spaceStart, "感じ", 1);
+
+        // 6. [Ctrl]+[D]の再フォーカスもPreeditからLookupの順で各1回とし、末尾カーソルを挟まない
+        server.setCandidates({{"愛", ""}, {"藍", ""}});
+        server.setDeletedCandidates(
+            std::vector<std::pair<std::string, std::string>>{{"藍", ""}});
+        reloadProfile();
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+        pressKey(IBUS_KEY_Tab, 23);
+        const size_t suggestDeleteStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_d, 40, IBUS_CONTROL_MASK);
+        expectSingleSelection(suggestDeleteStart, "藍", 1);
+
+        reloadProfile();
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+        pressKey(IBUS_KEY_space, 65);
+        const size_t nonPredictDeleteStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_d, 40, IBUS_CONTROL_MASK);
+        expectSingleSelection(nonPredictDeleteStart, "藍", 1);
+        server.setDeletedCandidates(std::nullopt);
+
+        // 7. 間引き保留中の[Tab]は固定時計で保留を確定させ、flush後にPreeditからLookupを1組だけ送る
+        server.setCandidates({});
+        server.setSelectableCandidates(true);
+        reloadProfile();
+        {
+            ScopedFixedCoalesceClock fixedClock(1'000'000);
+            const int suggestBeforeA = server.suggestCandidateRequests();
+            const size_t aStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_a, 38);
+            assert(server.suggestCandidateRequests() == suggestBeforeA + 1);
+            expectEndOrder(signalsSince(aStart), "あ",
+                           /*expectLookupVisible=*/true);
+
+            const int suggestBeforeTab = server.suggestCandidateRequests();
+            const size_t iStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_i, 31);
+            // 時計を固定しているため[i]のリフレッシュは即時実行もタイマ発火もせず保留のまま残る
+            assert(server.suggestCandidateRequests() == suggestBeforeTab);
+            assert(signalsSince(iStart).empty());
+
+            const size_t tabStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_Tab, 23);
+            assert(server.suggestCandidateRequests() == suggestBeforeTab + 1);
+            expectSingleSelection(tabStart, "愛", 1);
+        }
+
+        // 8a. 候補あり・ページサイズ0はPreedit (末尾) からHideLookupの順で送り、livePreeditIndex_も保持する
+        server.setCandidates({{"候補A", ""}});
+        server.setSelectableCandidates(false);
+        reloadProfile();
+        expectEndOrder(typeAi(), "候補A", /*expectLookupVisible=*/false);
+        const int prefixBefore = server.prefixCompletions();
+        pressKey(IBUS_KEY_Return, 36);
+        assert(server.prefixCompletions() == prefixBefore + 1);
+
+        // 8b. 真の候補0件での[Space]は操作内で新たにPreedit (末尾) からHideLookupの順で送る
+        server.setCandidates({});
+        server.setEmptyCandidates(true);
+        server.setLiveTextOverride(std::string());
+        reloadProfile();
+        expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/false);
+        const size_t emptySpaceStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_space, 65);
+        expectEndOrder(signalsSince(emptySpaceStart), "あい",
+                       /*expectLookupVisible=*/false);
+
+        // 8c. 文節境界調整の0件応答はPreedit (0) からHideLookup、[End]で通常サジェスト (末尾) へ戻る
+        server.setEmptyCandidates(false);
+        server.setLiveTextOverride(std::nullopt);
+        server.setSelectableCandidates(true);
+        server.setClauseBoundaryEmptyCandidates(true);
+        server.setClauseBoundaryHiragana(std::string("あい"));
+        server.setClauseBoundaryCursor(size_t{1});
+        reloadProfile();
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+        pressKey(IBUS_KEY_space, 65);
+        const size_t clauseStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
+        expectUnderlineAndLookupOrder(signalsSince(clauseStart), "あい", 0,
+                                      /*expectLookupVisible=*/false);
+        const size_t endAfterClauseStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_End, 115);
+        expectEndOrder(signalsSince(endAfterClauseStart), "愛",
+                       /*expectLookupVisible=*/true);
+
+        // 9. [F6]の直接変換は全体を強調し、カーソルを先頭 (0) に置く
+        server.setClauseBoundaryEmptyCandidates(false);
+        reloadProfile();
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+        const size_t f6Start = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_F6, 0);
+        const auto f6Slice = signalsSince(f6Start);
+        assert(f6Slice.size() == 2);
+        assert(f6Slice[0].kind == UiKind::Preedit);
+        assert(f6Slice[1].kind == UiKind::HideLookup);
+        const PreeditSignal& directPreedit = f6Slice[0].preedit;
+        const int directLen = static_cast<int>(
+            g_utf8_strlen(directPreedit.text.c_str(), -1));
+        assert(directPreedit.text == "あい");
+        assert(directPreedit.cursorPos == 0);
+        assert(directPreedit.visible);
+        assert(hasAttribute(directPreedit, IBUS_ATTR_TYPE_UNDERLINE,
+                            IBUS_ATTR_UNDERLINE_SINGLE, 0, directLen));
+#if IBUS_CHECK_VERSION(1, 5, 33)
+        assert(hasAttribute(directPreedit, IBUS_ATTR_TYPE_HINT,
+                            IBUS_ATTR_PREEDIT_SELECTION, 0, directLen));
+#endif
+
+        // 10. 空の表示は属性なしの空preeditからHideLookupの順で送り、HidePreeditTextとは区別する
+        server.setClauseBoundaryEmptyCandidates(true);
+        server.setClauseBoundaryHiragana(std::string());
+        reloadProfile();
+        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+        pressKey(IBUS_KEY_space, 65);
+        const int hideBefore = recorder.hidePreeditCount();
+        const size_t emptyDisplayStart = recorder.uiSignals().size();
+        pressKey(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
+        expectUnderlineAndLookupOrder(signalsSince(emptyDisplayStart), "", 0,
+                                      /*expectLookupVisible=*/false);
+        assert(recorder.hidePreeditCount() == hideBefore);
+
+        frontend->focusOut();
+        syncBarrier();
+        frontend->retire();
+        syncBarrier();
+    }
+    hazkey::frontend::setMainLoopPoster(nullptr);
+    g_dbus_connection_remove_filter(connections[1], filterId);
+    g_object_unref(engine);
+    for (GDBusConnection* connection : connections) {
+        g_dbus_connection_close_sync(connection, nullptr, nullptr);
+        g_object_unref(connection);
+    }
+    rmdir(root);
+    std::cout << "preedit cursor position UI wiring: OK\n";
+}
+
 }  // namespace
 
 /**
@@ -3077,6 +3778,7 @@ int main() {
     testKeypadSurroundingGateConditions();
     testKeypadInputWiring();
     testKeypadPassthroughCommitUiWiring();
+    testPreeditCursorPositionUiWiring();
     std::cout << "\nAll HazkeyState candidate-index tests passed.\n";
     return 0;
 }

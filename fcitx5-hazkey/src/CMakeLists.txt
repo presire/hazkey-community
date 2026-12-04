@@ -67,6 +67,17 @@ if(BUILD_TESTING)
     add_test(NAME hazkey_candidate_selection_test
         COMMAND hazkey_candidate_selection_test)
 
+    # HazkeyPreeditのインライン・非インライン表示とカーソル位置の単体テスト
+    # Releaseビルドでもassert()を有効にするためNDEBUGを解除する
+    add_executable(hazkey_preedit_test
+        hazkey_preedit_test.cpp hazkey_preedit.cpp)
+    target_link_libraries(hazkey_preedit_test PRIVATE Fcitx5::Core)
+    target_compile_options(hazkey_preedit_test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
+        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
+    add_test(NAME hazkey_preedit_test
+        COMMAND hazkey_preedit_test)
+
     # 共通トランスポートのテストはhazkey-frontend-common/CMakeLists.txtで登録する
     # fcitx5-hazkey-communityを無効にしてこのディレクトリを追加しないIBus単独ビルドでも実行する
 endif()

@@ -149,6 +149,12 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
 #ifdef HAZKEY_IBUS_TESTING
     /** @brief 次のキーイベント処理で一度だけ例外を送出するテスト用フック */
     static void throwOnNextProcessKeyEventForTest();
+    /**
+     * @brief 候補リフレッシュ間引き用の単調時計をテスト用に固定または解除する
+     * @param nowUsec 固定する単調時刻 (マイクロ秒)、実時計へ戻す場合はstd::nullopt
+     */
+    static void setFixedCoalesceClockUsecForTest(
+        std::optional<uint64_t> nowUsec);
 #endif
     /**
      * @brief 状態を初期化し、プロパティを登録して周囲テキスト取得を要求する
@@ -677,29 +683,36 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * ライブ変換表示だけが一時停止の対象であり、非予測変換は対象外である
      *
      * @param isSuggest 予測表示ならtrue
+     * @param focusFirstCandidate 先頭候補へ即時フォーカスするならtrue
      * @return 候補表示を出した場合はtrue
      */
-    bool showCandidateList(bool isSuggest);
+    bool showCandidateList(bool isSuggest, bool focusFirstCandidate = false);
     /**
      * @brief サーバ候補応答を状態とpreeditと候補テーブルへ反映する
      *
      * 有効モードでlive_textがある場合だけその表示を使えなければ、代替文言か生ひらがなを使用する
-     * preeditカーソルは先頭に固定してライブ変換幅の変動でパネルがばたつかないようにする
+     * 通常下線preeditのカーソルは組成末尾 (Unicode符号点数) に置き、文節境界調整中の非予測表示だけ先頭に置く
+     * focusFirstCandidateが真で候補があるときは、未フォーカスの通常下線表示を経由せず、
+     * 先頭候補を選択強調したpreeditとフォーカス済み候補テーブルを1回ずつだけ送る
      *
      * @param response サーバ候補応答
      * @param fallback live_textが無い時に使用する代替表示で無ければ生ひらがなを使う
      * @param isSuggest 予測表示ならtrue
+     * @param focusFirstCandidate 先頭候補へ即時フォーカスするならtrue
      * @return 候補表示を出した場合はtrue
      */
     bool applyCandidateResponse(
         const hazkey::commands::CandidatesResult& response,
-        const std::optional<std::string>& fallback, bool isSuggest);
+        const std::optional<std::string>& fallback, bool isSuggest,
+        bool focusFirstCandidate = false);
     /**
      * @brief 組成が残る場合だけ予測候補表示を作る
      *
      * 組成が空になった場合は状態を初期化する
+     *
+     * @param focusFirstCandidate 先頭候補へ即時フォーカスするならtrue
      */
-    void showPreeditCandidateList();
+    void showPreeditCandidateList(bool focusFirstCandidate = false);
 
     // ライブ変換の一時停止 (組成カーソルが末尾に無い場合)
     //
@@ -714,6 +727,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      *
      * 生かなと本物キャレットを表示し候補テーブルを出さない
      * livePreeditIndexを-1にして確定が画面どおりになるようにする
+     * preeditカーソルは通常表示の末尾ではなくサーバ側の組成カーソル位置に置く
      *
      * @param parts サーバ側カーソル付き生ひらがな
      */
@@ -761,26 +775,32 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @brief 最新に要求された表示種別を実行する
      *
      * 立ち上がり縁経路と遅延経路で共有する
+     *
+     * @param focusFirstCandidate 予測表示を先頭候補へ即時フォーカスするならtrue
      */
-    void runPendingCandidateRefresh();
+    void runPendingCandidateRefresh(bool focusFirstCandidate = false);
     /**
      * @brief 保留中の合流表示を捨てず即時実行する
      *
      * preeditを消費しようとする呼び出し元が古い最終同期値ではなく最新サーバ状態に基づいて動くようにする
+     *
+     * @param focusFirstCandidate 予測表示を先頭候補へ即時フォーカスするならtrue
      */
-    void flushPendingRefresh();
+    void flushPendingRefresh(bool focusFirstCandidate = false);
 
     /**
      * @brief 非予測候補表示を作り先頭へフォーカスする
      *
      * 保留の遅延予測表示が後から上書きしないよう取り消す
      * サーバ側カーソルを末尾へ寄せてから取得する
+     * 未フォーカスの通常下線表示を経由せず、先頭候補の選択強調を1回だけ送る
      */
     void showNonPredictCandidateList();
     /**
      * @brief 受け取った応答で非予測候補表示を作り先頭へフォーカスする
      *
      * 保留の遅延予測表示が後から上書きしないよう取り消す
+     * 未フォーカスの通常下線表示を経由せず、先頭候補の選択強調を1回だけ送る
      *
      * @param response サーバ候補応答
      * @param hiragana live_textが無い時に使用する生ひらがな表示
@@ -791,7 +811,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     /**
      * @brief 未フォーカス表示へフォーカスし無ければ非予測変換へ切り替える
      *
-     * 遅延表示を先に解決して全打鍵を反映させる
+     * 遅延表示を先頭候補への即時フォーカス付きで先に解決して全打鍵を反映させる
      */
     void focusCandidates();
     /**

@@ -31,8 +31,26 @@ namespace hazkey::ibus {
 namespace {
 
 #ifdef HAZKEY_IBUS_TESTING
-std::atomic<bool> throwNextProcessKeyEventForTest{false};
+std::atomic<bool> throwNextProcessKeyEventForTest{false};     ///< 次回のキー処理で一度だけ例外を送出するか
+std::atomic<bool> fixedCoalesceClockEnabledForTest{false};    ///< テスト用の固定時計を有効にするか
+std::atomic<uint64_t> fixedCoalesceClockUsecForTest{0};       ///< テスト用に固定する単調時刻 (マイクロ秒)
 #endif
+
+/**
+ * @brief 候補リフレッシュ間引き用の単調時刻を返す
+ *
+ * テストで固定時計が有効な間はその値を返し、実時間依存を排除する
+ *
+ * @return 単調時刻 (マイクロ秒)
+ */
+uint64_t coalesceMonotonicNowUsec() {
+#ifdef HAZKEY_IBUS_TESTING
+    if (fixedCoalesceClockEnabledForTest.load(std::memory_order_acquire)) {
+        return fixedCoalesceClockUsecForTest.load(std::memory_order_acquire);
+    }
+#endif
+    return static_cast<uint64_t>(g_get_monotonic_time());
+}
 
 /**
  * @brief プロセス共有のサーバ接続を取得する
@@ -1239,12 +1257,9 @@ void HazkeyState::handleDeleteCandidateLearningData(int globalIndex) {
     }
     if (currentListIsSuggest_) {
         // suggestモードリストはlive_textから再構築する (従来と同じ表示)
-        // [Tab]フォーカス経路と同様に、先頭候補へ再フォーカスする
-        if (!applyCandidateResponse(result->candidates, std::nullopt, true)) {
-            return;
-        }
-        cursorIndex_ = 0;
-        updateCandidateCursor();
+        // 先頭候補へ即時フォーカスし、未フォーカスの通常下線表示を経由した二重通知を避ける
+        applyCandidateResponse(result->candidates, std::nullopt, true,
+                               /*focusFirstCandidate=*/true);
     } else {
         showNonPredictCandidateList(result->candidates, result->hiragana);
     }
@@ -1306,8 +1321,7 @@ bool HazkeyState::directCharactorConversion(ConversionMode mode) {
     livePreeditIndex_ = -1;
     preeditText_ = converted;
     isDirectConversionMode_ = true;
-    // FcitxのsetSimplePreeditHighlighted()は、文字列全体をハイライトする
-    // 通常の非ハイライトpreeditではカーソルが末尾にあるが、ここでは先頭 (cursorSegment=0) に置く
+    // FcitxのsetSimplePreeditHighlighted()に合わせ、文字列全体を選択強調 (IBus 1.5.33未満では全体への下線のみ) し、カーソルは先頭 (0) に置く
     setPreeditHighlighted(converted);
     if (listVisible_ || !candidates_.empty()) {
         candidates_.clear();
@@ -1386,7 +1400,7 @@ hazkey::commands::GetComposingString::CharType HazkeyState::charTypeFor(
     return hazkey::commands::GetComposingString_CharType_HIRAGANA;
 }
 
-bool HazkeyState::showCandidateList(bool isSuggest) {
+bool HazkeyState::showCandidateList(bool isSuggest, bool focusFirstCandidate) {
     if (discardIfSecureInput()) {
         return false;
     }
@@ -1401,7 +1415,8 @@ bool HazkeyState::showCandidateList(bool isSuggest) {
     if (discardIfSecureInput()) {
         return false;
     }
-    return applyCandidateResponse(response, std::nullopt, isSuggest);
+    return applyCandidateResponse(response, std::nullopt, isSuggest,
+                                  focusFirstCandidate);
 }
 
 void HazkeyState::showPausedRawPreedit(
@@ -1416,9 +1431,7 @@ void HazkeyState::showPausedRawPreedit(
     // 画面上にlive_textがないため、[Return]は見えない候補ではなく生かなを確定する
     livePreeditIndex_ = -1;
     const glong charLen = g_utf8_strlen(text.c_str(), -1);
-    // 末尾モードpreeditは、ライブ変換幅の変動でパネルがばたつかないようカーソルを0に固定する
-    // 一時停止preeditは本物のキャレットを持つ
-    // 生かなは安定しているため、パネルはばたつかない
+    // 一時停止preeditは生かな上にサーバ側の実キャレットを置く
     setPreeditUnderline(text, 0, charLen,
                         static_cast<guint>(hazkey::frontend::caretCharOffset(validParts)));
     if (listVisible_ || !candidates_.empty()) {
@@ -1502,7 +1515,8 @@ void HazkeyState::refreshAfterComposingEdit() {
 
 bool HazkeyState::applyCandidateResponse(
     const hazkey::commands::CandidatesResult& response,
-    const std::optional<std::string>& fallback, bool isSuggest) {
+    const std::optional<std::string>& fallback, bool isSuggest,
+    bool focusFirstCandidate) {
     if (discardIfSecureInput()) {
         return false;
     }
@@ -1521,6 +1535,18 @@ bool HazkeyState::applyCandidateResponse(
     }
     pageSize_ = 0;
     const int rawPageSize = static_cast<int>(response.page_size());
+    const bool hasCandidates = rawPageSize > 0 && !candidates_.empty();
+
+    // 即時フォーカス要求では、未フォーカスの通常下線表示を送らず、
+    // 選択強調のpreeditとフォーカス済み候補テーブルだけを1回ずつ送る
+    if (focusFirstCandidate && hasCandidates) {
+        livePreeditIndex_ = -1;
+        pageSize_ = clampCandidatePageSize(rawPageSize);
+        cursorIndex_ = 0;
+        listVisible_ = true;
+        updateCandidateCursor();
+        return true;
+    }
 
     std::string display;
     // livePreeditIndex_は、このlive_textがユーザに見えていることを表す
@@ -1545,12 +1571,14 @@ bool HazkeyState::applyCandidateResponse(
     display = makeValidUtf8(display);
     preeditText_ = display;
     const glong charLen = g_utf8_strlen(display.c_str(), -1);
-    // preeditカーソルは組成先頭 (0) に固定し、IBusにそこを基準として扱わせる
-    // 組成末尾だとライブ変換幅に追従してパネルがばたつく
-    // fcitx5-hazkey-communityも、fcitx-gtkが未設定カーソルを0にクランプするため同じ動作になる
-    setPreeditUnderline(display, 0, charLen, 0);
+    // 通常下線preeditのカーソルは組成末尾 (Unicode符号点数) に置く
+    // 文節境界調整中の非予測表示だけは先頭に置き、予測へ戻ったときはフラグが残っていても末尾にする
+    const guint cursorChar =
+        (!isSuggest && isClauseBoundaryAdjusting_)
+            ? 0u
+            : static_cast<guint>(std::max<glong>(0, charLen));
+    setPreeditUnderline(display, 0, charLen, cursorChar);
 
-    const bool hasCandidates = rawPageSize > 0 && !candidates_.empty();
     if (hasCandidates) {
         pageSize_ = clampCandidatePageSize(rawPageSize);
         cursorIndex_ = -1;
@@ -1565,7 +1593,7 @@ bool HazkeyState::applyCandidateResponse(
     return false;
 }
 
-void HazkeyState::showPreeditCandidateList() {
+void HazkeyState::showPreeditCandidateList(bool focusFirstCandidate) {
     if (discardIfSecureInput()) {
         return;
     }
@@ -1578,7 +1606,7 @@ void HazkeyState::showPreeditCandidateList() {
         resetState();
         return;
     }
-    showCandidateList(true);
+    showCandidateList(true, focusFirstCandidate);
 }
 
 /// 候補リフレッシュの間引き
@@ -1597,7 +1625,7 @@ void HazkeyState::showPreeditCandidateList() {
 // 以下のメソッドは全て単一ワーカースレッド上で実行するため、ロックは不要
 void HazkeyState::scheduleCandidateRefresh(bool isSuggest) {
     pendingRefreshIsSuggest_ = isSuggest;
-    const uint64_t nowUsec = static_cast<uint64_t>(g_get_monotonic_time());
+    const uint64_t nowUsec = coalesceMonotonicNowUsec();
 
     // 立ち上がりエッジでは、保留がなく前回リフレッシュから静寂期間が1回分過ぎている
     // 遅延なしで即時実行する
@@ -1639,7 +1667,7 @@ void HazkeyState::scheduleCandidateRefresh(bool isSuggest) {
 }
 
 void HazkeyState::firePendingCandidateRefresh() {
-    const uint64_t nowUsec = static_cast<uint64_t>(g_get_monotonic_time());
+    const uint64_t nowUsec = coalesceMonotonicNowUsec();
     if (!refreshCoalescer_.shouldFire(nowUsec)) {
         // 防御的処理
         // 遅延タスクは早回りしないはずだが、早回りした場合もリフレッシュを落とさない
@@ -1662,14 +1690,14 @@ void HazkeyState::firePendingCandidateRefresh() {
     runPendingCandidateRefresh();
 }
 
-void HazkeyState::runPendingCandidateRefresh() {
+void HazkeyState::runPendingCandidateRefresh(bool focusFirstCandidate) {
     if (discardIfSecureInput()) {
         executingPendingRefresh_ = false;
         return;
     }
     executingPendingRefresh_ = true;
     if (pendingRefreshIsSuggest_) {
-        showPreeditCandidateList();
+        showPreeditCandidateList(focusFirstCandidate);
     } else {
         showNonPredictCandidateList();
     }
@@ -1677,7 +1705,7 @@ void HazkeyState::runPendingCandidateRefresh() {
     // 次の静寂期間は、この変換の開始ではなく完了から測る
     // 変換が遅い場合にも同じ
     // onRunFinished()を参照
-    refreshCoalescer_.onRunFinished(static_cast<uint64_t>(g_get_monotonic_time()));
+    refreshCoalescer_.onRunFinished(coalesceMonotonicNowUsec());
 }
 
 void HazkeyState::cancelPendingRefresh() {
@@ -1696,7 +1724,7 @@ void HazkeyState::cancelPendingRefresh() {
 //
 // これがないと、間引き窓内に遅延した打鍵が確定テキストから抜け落ちる
 // 例: [A] [I] [U] [E] [O]の直後に[Return]を押すと、立ち上がりエッジの先頭1文字だけが確定される
-void HazkeyState::flushPendingRefresh() {
+void HazkeyState::flushPendingRefresh(bool focusFirstCandidate) {
     if (discardIfSecureInput()) {
         return;
     }
@@ -1709,9 +1737,9 @@ void HazkeyState::flushPendingRefresh() {
         executor_->cancel(refreshToken_);
         refreshToken_ = hazkey::frontend::SerialTaskExecutor::kInvalidToken;
     }
-    const uint64_t nowUsec = static_cast<uint64_t>(g_get_monotonic_time());
+    const uint64_t nowUsec = coalesceMonotonicNowUsec();
     refreshCoalescer_.onRun(nowUsec);
-    runPendingCandidateRefresh();
+    runPendingCandidateRefresh(focusFirstCandidate);
 }
 
 void HazkeyState::showNonPredictCandidateList() {
@@ -1729,12 +1757,7 @@ void HazkeyState::showNonPredictCandidateList() {
         return;
     }
     isClauseBoundaryAdjusting_ = false;
-    if (!showCandidateList(false)) {
-        return;
-    }
-    livePreeditIndex_ = -1;
-    cursorIndex_ = 0;
-    updateCandidateCursor();
+    showCandidateList(false, /*focusFirstCandidate=*/true);
 }
 
 void HazkeyState::showNonPredictCandidateList(
@@ -1746,18 +1769,19 @@ void HazkeyState::showNonPredictCandidateList(
     if (!executingPendingRefresh_) {
         cancelPendingRefresh();
     }
-    if (!applyCandidateResponse(response, hiragana, false)) {
-        return;
-    }
-    livePreeditIndex_ = -1;
-    cursorIndex_ = 0;
-    updateCandidateCursor();
+    applyCandidateResponse(response, hiragana, false,
+                           /*focusFirstCandidate=*/true);
 }
 
 void HazkeyState::focusCandidates() {
-    // 遅延表示リフレッシュを先に解決し、フォーカス後のリストへ全打鍵を反映する
-    flushPendingRefresh();
+    // 遅延表示リフレッシュを先頭候補への即時フォーカス付きで先に解決し、フォーカス後のリストへ全打鍵を反映する
+    // 未フォーカスの通常下線表示を経由しないため、同じ応答で末尾→先頭の二重通知にならない
+    flushPendingRefresh(/*focusFirstCandidate=*/true);
+    if (discardIfSecureInput()) {
+        return;
+    }
     if (listVisible_ && cursorIndex_ < 0) {
+        livePreeditIndex_ = -1;
         cursorIndex_ = 0;
         updateCandidateCursor();
         return;
@@ -2234,6 +2258,19 @@ void HazkeyState::setSecureInput(bool secure) {
 #ifdef HAZKEY_IBUS_TESTING
 void HazkeyState::throwOnNextProcessKeyEventForTest() {
     throwNextProcessKeyEventForTest.store(true, std::memory_order_release);
+}
+
+void HazkeyState::setFixedCoalesceClockUsecForTest(
+    std::optional<uint64_t> nowUsec) {
+    if (nowUsec.has_value()) {
+        fixedCoalesceClockUsecForTest.store(*nowUsec,
+                                            std::memory_order_release);
+        fixedCoalesceClockEnabledForTest.store(true,
+                                               std::memory_order_release);
+    } else {
+        fixedCoalesceClockEnabledForTest.store(false,
+                                               std::memory_order_release);
+    }
 }
 #endif
 
