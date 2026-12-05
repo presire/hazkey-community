@@ -179,6 +179,8 @@ MainWindow::MainWindow(QWidget* parent)
       currentDownload_(nullptr),
       downloadProgressDialog_(nullptr) {
     ui_->setupUi(this);
+    // 確定取消ホットキーは1つのキーの組み合わせだけを受け付ける
+    ui_->undoCommitHotkey->setMaximumSequenceLength(1);
 
     // 入力テーブル設定のモード切替タブを均等幅にする
     ui_->inputTableConfigModeTabWidget->tabBar()->setExpanding(true);
@@ -303,6 +305,7 @@ QString MainWindow::uiStateKey() const {
     state.insert("acceptPredictionHotkey", ui_->acceptPredictionHotkey->keySequence().toString());
     state.insert("zenzaiToggleHotkey", ui_->zenzaiToggleHotkey->keySequence().toString());
     state.insert("kanaCycleHotkey", ui_->kanaCycleHotkey->keySequence().toString());
+    state.insert("undoCommitHotkey", ui_->undoCommitHotkey->keySequence().toString());
     state.insert("zenzaiBackendDevice", ui_->zenzaiBackendDevice->currentData().toString());
     // 有効な入力テーブルを順序付きで格納する (名前+組込フラグ)
     state.insert("enabledTables", enabledListState(ui_->enabledTableList));
@@ -522,6 +525,8 @@ void MainWindow::connectSignals() {
     connect(ui_->zenzaiToggleHotkey, &QKeySequenceEdit::keySequenceChanged,
             this, [this](const QKeySequence&) { recomputeDirtyState(); });
     connect(ui_->kanaCycleHotkey, &QKeySequenceEdit::keySequenceChanged, this,
+            [this](const QKeySequence&) { recomputeDirtyState(); });
+    connect(ui_->undoCommitHotkey, &QKeySequenceEdit::keySequenceChanged, this,
             [this](const QKeySequence&) { recomputeDirtyState(); });
 }
 
@@ -1042,6 +1047,17 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
                 : QStringLiteral("Muhenkan");
         ui_->kanaCycleHotkey->setKeySequence(qKeySequenceFromFcitxKeyString(fcitxKanaCycleStr));
     }
+    // 確定取消ホットキー
+    // 他のホットキーと異なり、空文字列は無効を表すため既定値で置き換えない
+    // フィールドが無い場合 (旧サーバ) だけ、クライアントと同じ既定値を表示する
+    {
+        const QString fcitxUndoCommitStr =
+            currentProfile_->has_undo_commit_hotkey()
+                ? QString::fromStdString(currentProfile_->undo_commit_hotkey())
+                : QStringLiteral("Control+Alt+U");
+        ui_->undoCommitHotkey->setKeySequence(
+            qKeySequenceFromFcitxKeyString(fcitxUndoCommitStr));
+    }
 
     // 入力テーブル設定を読み込む
     loadInputTables();
@@ -1184,6 +1200,9 @@ bool MainWindow::saveCurrentConfig() {
             .toStdString());
     currentProfile_->set_kana_cycle_hotkey(
         fcitxKeyStringFromQKeySequence(ui_->kanaCycleHotkey->keySequence())
+            .toStdString());
+    currentProfile_->set_undo_commit_hotkey(
+        fcitxKeyStringFromQKeySequence(ui_->undoCommitHotkey->keySequence())
             .toStdString());
 
     // AIモデルバックエンドデバイスを保存する

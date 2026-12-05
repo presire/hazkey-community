@@ -202,8 +202,12 @@ bool isLoneShiftModifierState(guint state) {
 }
 
 HazkeyState::HazkeyState(std::shared_ptr<HazkeyUi> ui,
-                         hazkey::frontend::SerialTaskExecutor* executor)
-    : ui_(std::move(ui)), executor_(executor), server_(sharedServerConnector()) {
+                         hazkey::frontend::SerialTaskExecutor* executor,
+                         std::shared_ptr<UndoLiveGuard> undoGuard)
+    : ui_(std::move(ui)),
+      executor_(executor),
+      server_(sharedServerConnector()),
+      undoGuard_(std::move(undoGuard)) {
     // 初回のgetServerConfig()が遅い・失敗してもホットキーが効くよう組込み既定値を入れる
     // サーバプロファイル取得後に、loadServerProfile()が上書きする
     liveConvertHotkey_ = parseHotkey("", "Control+Shift+L");
@@ -211,6 +215,7 @@ HazkeyState::HazkeyState(std::shared_ptr<HazkeyUi> ui,
     zenzaiToggleHotkey_ = parseHotkey("", "Control+Alt+Z");
     deleteLearningHotkey_ = parseHotkey("", "Control+D");
     kanaCycleHotkey_ = parseHotkey("", "Muhenkan");
+    undoCommitHotkey_ = parseHotkey("", "Control+Alt+U");
     // サーバ側compositionはここではリセットしない
     // フォーカスイン/enable時のresetState()からnewComposingText()を送るため、
     // 非フォーカスの入力コンテキスト用にstateを構築しても共有シングルトンconnectorのlive compositionを壊さない
@@ -227,6 +232,10 @@ HazkeyState::~HazkeyState() {
 }
 
 void HazkeyState::postUi(std::function<void(HazkeyUi&)> fn) {
+    if (capturingUiBatch_ != nullptr) {
+        capturingUiBatch_->push_back(std::move(fn));
+        return;
+    }
     auto ui = ui_;
     auto state = shared_from_this();
     const uint64_t operationEpoch = operationEpoch_;
@@ -254,6 +263,8 @@ HazkeyState::IngressSnapshot HazkeyState::ingressSnapshot() const {
     snapshot.acceptPrediction = acceptPredictionHotkey_;
     snapshot.deleteLearning = deleteLearningHotkey_;
     snapshot.kanaCycle = kanaCycleHotkey_;
+    snapshot.undoCommit = undoCommitHotkey_;
+    snapshot.hasPendingUndo = lastCommit_.has_value();
     snapshot.keypadInputMode = keypadInputMode_;
     return snapshot;
 }
@@ -432,8 +443,39 @@ std::string HazkeyState::joinAuxiliaryText(const std::string& auxUp,
     return auxUp + " " + auxDown;
 }
 
-gboolean HazkeyState::processKeyEvent(guint keyval, guint keycode,
-                                      guint state, bool* surroundingGate) {
+bool HazkeyState::isModifierKeyval(guint keyval) {
+    switch (keyval) {
+        case IBUS_KEY_Shift_L:
+        case IBUS_KEY_Shift_R:
+        case IBUS_KEY_Control_L:
+        case IBUS_KEY_Control_R:
+        case IBUS_KEY_Alt_L:
+        case IBUS_KEY_Alt_R:
+        case IBUS_KEY_Meta_L:
+        case IBUS_KEY_Meta_R:
+        case IBUS_KEY_Super_L:
+        case IBUS_KEY_Super_R:
+        case IBUS_KEY_Hyper_L:
+        case IBUS_KEY_Hyper_R:
+        case IBUS_KEY_ISO_Level3_Shift:
+        case IBUS_KEY_ISO_Level5_Shift:
+        case IBUS_KEY_Caps_Lock:
+        case IBUS_KEY_Shift_Lock:
+        case IBUS_KEY_Num_Lock:
+        case IBUS_KEY_Scroll_Lock:
+            return true;
+        default:
+            return false;
+    }
+}
+
+gboolean HazkeyState::processKeyEvent(
+    guint keyval, guint keycode, guint state, bool allowSurroundingGate,
+    KeyEventOutcome* outcome, std::optional<uint64_t> acceptedBoundaryEpoch,
+    bool allowUndo) {
+    if (outcome != nullptr) {
+        *outcome = KeyEventOutcome{};
+    }
 #ifdef HAZKEY_IBUS_TESTING
     if (throwNextProcessKeyEventForTest.exchange(false,
                                                   std::memory_order_acq_rel)) {
@@ -444,6 +486,7 @@ gboolean HazkeyState::processKeyEvent(guint keyval, guint keycode,
     if (discardIfSecureInput()) {
         return FALSE;
     }
+    reconcileUnappliedUndo();
     const gboolean isRelease = (state & IBUS_RELEASE_MASK) != 0;
     const gboolean shiftKey =
         (keyval == IBUS_KEY_Shift_L || keyval == IBUS_KEY_Shift_R);
@@ -494,11 +537,13 @@ gboolean HazkeyState::processKeyEvent(guint keyval, guint keycode,
     // 全体トグルはモディファイア透過フィルタより先に照合する
     // 設定済みの[Ctrl] / [Alt]組み合わせを転送せず、hazkey側で消費するため
     if (hotkeyMatches(keyval, state, liveConvertHotkey_)) {
+        clearLastCommitWindow();
         handleLiveConvertToggle();
         updateAuxiliaryText();
         return TRUE;
     }
     if (hotkeyMatches(keyval, state, zenzaiToggleHotkey_)) {
+        clearLastCommitWindow();
         handleZenzaiToggle();
         return TRUE;
     }
@@ -506,6 +551,90 @@ gboolean HazkeyState::processKeyEvent(guint keyval, guint keycode,
     const std::string composingText = server_.getComposingText(
         hazkey::commands::GetComposingString_CharType_HIRAGANA, preeditText_);
     if (discardIfSecureInput()) {
+        return FALSE;
+    }
+
+    const bool isIdle =
+        !listVisible_ && preeditText_.empty() && composingText.empty();
+    if (isIdle && lastCommit_.has_value() &&
+        hotkeyMatches(keyval, state, undoCommitHotkey_)) {
+        if (!allowUndo) {
+            // メインループの同期判定で既にアプリへ素通し済みのため、二重作用を防ぐためUndoを実行しない
+            clearLastCommitWindow();
+            return FALSE;
+        }
+        if (acceptedBoundaryEpoch.has_value() &&
+            !undoGuardBoundaryMatches(*acceptedBoundaryEpoch)) {
+            // 受付後にfocusIn等のフォーカス境界をまたいだため、古い取消窓での削除もキー転送も行わない
+            clearLastCommitWindow();
+            if (outcome != nullptr) {
+                outcome->undoAbortedAfterRpc = true;
+            }
+            return FALSE;
+        }
+        if (undoGuard_) {
+            bool invalidatedOnMainLoop = false;
+            {
+                std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+                invalidatedOnMainLoop = undoGuard_->lastCommitInvalidated;
+            }
+            if (invalidatedOnMainLoop) {
+                // ワーカー実行前にメインループ側でカーソル往復等の失効条件を観測済みのため、Undo RPCへ進まない
+                clearLastCommitWindow();
+                if (outcome != nullptr) {
+                    outcome->undoAbortedAfterRpc = true;
+                }
+                return FALSE;
+            }
+        }
+        const bool liveAvailable = surroundingAvailableForUndo();
+        const int liveCursor = static_cast<int>(surroundingCursor_);
+        const int liveAnchor = static_cast<int>(surroundingAnchor_);
+        if (liveAvailable &&
+            hazkey::frontend::matchesPostCommitSurrounding(
+                *lastCommit_, surroundingText_, liveCursor, liveAnchor,
+                /*rejectNonBmp=*/true)) {
+            uint64_t applyId = 0;
+            bool abortedAfterRpc = false;
+            if (handleUndoLastCommit(&applyId, &abortedAfterRpc,
+                                     acceptedBoundaryEpoch)) {
+                if (outcome != nullptr) {
+                    outcome->undoSucceeded = true;
+                    outcome->undoApplyId = applyId;
+                }
+                return TRUE;
+            }
+            if (abortedAfterRpc && outcome != nullptr) {
+                outcome->undoAbortedAfterRpc = true;
+            }
+            return FALSE;
+        }
+        const bool surroundingCapable = capabilityIsAvailable(
+            caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT);
+        const bool matchesPreCommitBase =
+            !lastCommitPostObserved_ && liveAvailable &&
+            liveCursor == liveAnchor &&
+            surroundingText_ == lastCommit_->preCommitFrozenContext.text &&
+            liveCursor == lastCommit_->preCommitFrozenContext.anchor;
+        const bool mayBeStale =
+            !hasSurroundingText_ ||
+            (liveAvailable && !lastCommitPostObserved_ &&
+             (hazkey::frontend::isStalePreCommitSurrounding(
+                  *lastCommit_, surroundingText_, liveCursor, liveAnchor) ||
+              matchesPreCommitBase));
+        if (allowSurroundingGate && surroundingCapable && mayBeStale) {
+            // 確定後の周辺テキスト通知が未着の可能性があるため、フロントエンドへ再要求と短期待機を依頼する
+            if (outcome != nullptr) {
+                outcome->gateKind = SurroundingGateKind::UndoCommit;
+                outcome->gatedUndoWindow = *lastCommit_;
+            }
+            return TRUE;
+        }
+        if (!surroundingCapable || !liveAvailable || liveCursor != liveAnchor ||
+            !mayBeStale) {
+            // 非対応・選択あり・確実な位置または内容変更では取消窓を失効させる
+            clearLastCommitWindow();
+        }
         return FALSE;
     }
 
@@ -536,24 +665,31 @@ gboolean HazkeyState::processKeyEvent(guint keyval, guint keycode,
     } else if ((state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK |
                          IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK |
                          IBUS_MOD4_MASK)) != 0) {
-        if (composingText.empty()) {
-            // 転送したキーで入力先のカーソルや内容が変わり得るため、確定時から持ち越した周辺テキストを捨てる
+        if (composingText.empty() && !isModifierKeyval(keyval)) {
+            // 修飾キー単体以外を転送すると入力先のカーソルや内容が変わり得るため、取消窓と持ち越し文脈を捨てる
+            clearLastCommitWindow();
             surroundingFreeze_.release();
         }
         return FALSE;
     } else if (!composingText.empty()) {
         handled = preeditKeyEvent(keyval, state);
     } else {
+        if (isModifierKeyval(keyval)) {
+            // [Ctrl]や[Alt]等の純修飾キー単独押下では取消窓と持ち越し文脈を維持する
+            return FALSE;
+        }
         // 組成開始時の周辺テキストが未着なら、固定する前にフロントエンドへ待機を依頼する
         // 待機はメインループ側が持ち、このワーカーでは待たない (setSurroundingTextも同じワーカーに積まれるため)
-        if (surroundingGate != nullptr &&
+        if (allowSurroundingGate &&
             shouldGateFirstInput(
                 keyval, cachedRightContext_,
                 capabilityIsAvailable(caps_, capsKnown_,
                                       IBUS_CAP_SURROUNDING_TEXT),
                 surroundingFreeze_.frozen(), hasSurroundingText_, state,
                 keypadInputMode_)) {
-            *surroundingGate = true;
+            if (outcome != nullptr) {
+                outcome->gateKind = SurroundingGateKind::FirstInput;
+            }
             return TRUE;
         }
         handled = noPreeditKeyEvent(keyval, state);
@@ -588,11 +724,63 @@ void HazkeyState::resumeGatedInput(guint keyval, guint state,
         return;
     }
     if (!surroundingArrived) {
-        surroundingFreeze_.resolve("", 0, 0, "");
+        surroundingFreeze_.resolve("", 0, 0, "", undoMirrorSnapshot());
     }
     if (noPreeditKeyEvent(keyval, state)) {
         updateAuxiliaryText();
     }
+}
+
+gboolean HazkeyState::resumeGatedUndo(
+    bool surroundingArrived, uint64_t* undoApplyIdOut,
+    bool* undoAbortedAfterRpcOut,
+    std::optional<uint64_t> acceptedBoundaryEpoch) {
+    (void)surroundingArrived;
+    if (undoApplyIdOut != nullptr) {
+        *undoApplyIdOut = 0;
+    }
+    if (undoAbortedAfterRpcOut != nullptr) {
+        *undoAbortedAfterRpcOut = false;
+    }
+    if (discardIfSecureInput()) {
+        return FALSE;
+    }
+    reconcileUnappliedUndo();
+    if (acceptedBoundaryEpoch.has_value() &&
+        !undoGuardBoundaryMatches(*acceptedBoundaryEpoch)) {
+        clearLastCommitWindow();
+        if (undoAbortedAfterRpcOut != nullptr) {
+            *undoAbortedAfterRpcOut = true;
+        }
+        return FALSE;
+    }
+    if (undoGuard_) {
+        bool invalidatedOnMainLoop = false;
+        {
+            std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+            invalidatedOnMainLoop = undoGuard_->lastCommitInvalidated;
+        }
+        if (invalidatedOnMainLoop) {
+            clearLastCommitWindow();
+            return FALSE;
+        }
+    }
+    if (!lastCommit_.has_value()) {
+        return FALSE;
+    }
+    if (!listVisible_ && preeditText_.empty() && surroundingAvailableForUndo() &&
+        hazkey::frontend::matchesPostCommitSurrounding(
+            *lastCommit_, surroundingText_,
+            static_cast<int>(surroundingCursor_),
+            static_cast<int>(surroundingAnchor_), /*rejectNonBmp=*/true)) {
+        return handleUndoLastCommit(undoApplyIdOut, undoAbortedAfterRpcOut,
+                                    acceptedBoundaryEpoch)
+                   ? TRUE
+                   : FALSE;
+    }
+    // 待機後も一致しない場合はフロントエンドがキーをアプリへ転送するため、取消窓を確実に失効させる
+    clearLastCommitWindow();
+    return FALSE;
 }
 
 gboolean HazkeyState::noPreeditKeyEvent(guint keyval, guint state) {
@@ -635,10 +823,12 @@ gboolean HazkeyState::noPreeditKeyEvent(guint keyval, guint state) {
         const auto keypadText =
             hazkey::frontend::keypadCharForMode(keyval, keypadInputMode_);
         if (!keypadText.has_value()) {
-            // 転送したキーで入力先のカーソルや内容が変わり得るため、確定時から持ち越した周辺テキストを捨てる
+            // 転送したキーで入力先のカーソルや内容が変わり得るため、取消窓と持ち越し文脈を捨てる
+            clearLastCommitWindow();
             surroundingFreeze_.release();
             return FALSE;
         }
+        clearLastCommitWindow();
         updateSurroundingText();
         if (discardIfSecureInput()) {
             return FALSE;
@@ -652,11 +842,13 @@ gboolean HazkeyState::noPreeditKeyEvent(guint keyval, guint state) {
     }
     if (isModifiedKeypadCharKey(keyval, state)) {
         // 修飾キー付きのテンキーは全モードでアプリケーションへ渡す
-        // 転送したキーで入力先のカーソルや内容が変わり得るため、確定時から持ち越した周辺テキストを捨てる
+        // 転送したキーで入力先のカーソルや内容が変わり得るため、取消窓と持ち越し文脈を捨てる
+        clearLastCommitWindow();
         surroundingFreeze_.release();
         return FALSE;
     }
     if (isInputableKey(keyval)) {
+        clearLastCommitWindow();
         updateSurroundingText();
         if (discardIfSecureInput()) {
             return FALSE;
@@ -670,7 +862,11 @@ gboolean HazkeyState::noPreeditKeyEvent(guint keyval, guint state) {
         scheduleCandidateRefresh(/*isSuggest=*/true);
         return TRUE;
     }
-    // 転送したキーで入力先のカーソルや内容が変わり得るため、確定時から持ち越した周辺テキストを捨てる
+    if (isModifierKeyval(keyval)) {
+        return FALSE;
+    }
+    // 転送したキーで入力先のカーソルや内容が変わり得るため、取消窓と持ち越し文脈を捨てる
+    clearLastCommitWindow();
     surroundingFreeze_.release();
     return FALSE;
 }
@@ -690,19 +886,41 @@ gboolean HazkeyState::preeditKeyEvent(guint keyval, guint state) {
                 return FALSE;
             }
             const std::string committed = preeditText_;
-            commitPreedit();
-            if (livePreeditIndex_ >= 0) {
-                if (discardIfSecureInput()) {
-                    return FALSE;
-                }
-                server_.completePrefix(livePreeditIndex_);
-                if (discardIfSecureInput()) {
-                    return FALSE;
-                }
+            const bool preLiveAvailable = surroundingAvailableForUndo();
+            const std::string preLiveText = surroundingText_;
+            const int preLiveCursor = static_cast<int>(surroundingCursor_);
+            const int preLiveAnchor = static_cast<int>(surroundingAnchor_);
+            const auto preUndoBase = surroundingFreeze_.frozen()
+                                         ? surroundingFreeze_.undoBaseContext()
+                                         : undoMirrorSnapshot();
+            const auto kind = (livePreeditIndex_ >= 0)
+                                  ? hazkey::commands::COMMIT_LIVE
+                                  : hazkey::commands::COMMIT_RAW;
+            const auto result = server_.commitComposition(
+                kind, livePreeditIndex_, committed);
+            if (discardIfSecureInput()) {
+                return FALSE;
             }
-            // 確定直後のアプリの周辺テキストは確定を反映していないため、次の組成の左文脈へ確定文字を残す
-            surroundingFreeze_.appendCommitted(committed);
-            resetState();
+            if (result && result->is_full_commit()) {
+                finishFullCommit(committed, preLiveText, preLiveCursor,
+                                 preLiveAnchor, preLiveAvailable, preUndoBase);
+            } else if (result) {
+                hidePreedit();
+                commitText(committed);
+                surroundingFreeze_.appendCommitted(committed);
+                clearLastCommitWindow();
+                isClauseBoundaryAdjusting_ = false;
+                showNonPredictCandidateList();
+            } else {
+                // 通信断・拒否・互換性のない応答では確定RPCを再送せず、表示中の全体文字列を1回だけ送出して初期化する
+                // 入力した文字を失わず、サーバが組成を保持したまま拒否しても確定不能にしないため
+                hidePreedit();
+                if (!committed.empty()) {
+                    commitText(committed);
+                }
+                surroundingFreeze_.appendCommitted(committed);
+                resetState();
+            }
             return TRUE;
         }
         case IBUS_KEY_BackSpace:
@@ -1115,6 +1333,13 @@ void HazkeyState::loadServerProfile() {
                                   ? HotkeySpec{}
                                   : parseHotkey(profile.kana_cycle_hotkey(), "Muhenkan"))
                            : parseHotkey("", "Muhenkan");
+    // 確定取消キーも同様に、フィールド欠落時は既定値を使い、空文字列は無効として扱う
+    undoCommitHotkey_ =
+        profile.has_undo_commit_hotkey()
+            ? (profile.undo_commit_hotkey().empty()
+                   ? HotkeySpec{}
+                   : parseHotkey(profile.undo_commit_hotkey(), "Control+Alt+U"))
+            : parseHotkey("", "Control+Alt+U");
     cachedAutoConvertMode_ = profile.auto_convert_mode();
     cachedAuxTextMode_ = profile.aux_text_mode();
     cachedRightContext_ = profile.zenzai_right_context();
@@ -1966,19 +2191,39 @@ void HazkeyState::completeCandidate(int globalIndex) {
     }
     const HazkeyCandidate cand =
         candidates_[static_cast<size_t>(globalIndex)];
-    updateSurroundingText(cand.text);
+    const bool preLiveAvailable = surroundingAvailableForUndo();
+    const std::string preLiveText = surroundingText_;
+    const int preLiveCursor = static_cast<int>(surroundingCursor_);
+    const int preLiveAnchor = static_cast<int>(surroundingAnchor_);
+    const auto preUndoBase = surroundingFreeze_.frozen()
+                                 ? surroundingFreeze_.undoBaseContext()
+                                 : undoMirrorSnapshot();
+    const auto result = server_.commitComposition(
+        hazkey::commands::COMMIT_CANDIDATE, globalIndex, cand.text);
     if (discardIfSecureInput()) {
         return;
     }
-    server_.completePrefix(globalIndex);
-    if (discardIfSecureInput()) {
-        return;
-    }
-    hidePreedit();
-    commitText(cand.text);
-    if (!cand.subHiragana.empty()) {
+    if (result && !result->is_full_commit()) {
+        // 部分確定: 残り組成のZenzai左文脈を更新して次文節の候補へ進む
+        updateSurroundingText(cand.text);
+        if (discardIfSecureInput()) {
+            return;
+        }
+        hidePreedit();
+        commitText(cand.text);
+        clearLastCommitWindow();
+        isClauseBoundaryAdjusting_ = false;
         showNonPredictCandidateList();
+    } else if (result) {
+        finishFullCommit(cand.text, preLiveText, preLiveCursor, preLiveAnchor,
+                         preLiveAvailable, preUndoBase);
     } else {
+        // 通信断・拒否・互換性のない応答では確定RPCを再送せず、選択した候補の表記と残りの読みを1回だけ送出して初期化する
+        // 入力した文字を失わず、古い候補をサーバが拒否しても確定不能にしないため
+        const std::string fallback = cand.text + cand.subHiragana;
+        hidePreedit();
+        commitText(fallback);
+        surroundingFreeze_.appendCommitted(fallback);
         resetState();
     }
 }
@@ -2015,7 +2260,7 @@ void HazkeyState::clearLookupTable() {
     });
 }
 
-void HazkeyState::resetState() {
+void HazkeyState::resetUiKeepPendingCommit() {
     // このリセット後に保留中の間引きリフレッシュを発火させてはならない
     // フォーカスアウト、disable、enableの経路にも当てはまる
     // Fcitx 5のHazkeyState::reset()に合わせて明示的に取り消す
@@ -2040,7 +2285,375 @@ void HazkeyState::resetState() {
     clearLookupTable();
     hidePreedit();
     setAuxiliaryText("");
+}
+
+void HazkeyState::clearLastCommitWindow() {
+    lastCommit_.reset();
+    lastCommitPostObserved_ = false;
+    if (undoGuard_) {
+        std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+        undoGuard_->activeUndoWindow.reset();
+        undoGuard_->lastCommitPostSeq = 0;
+        undoGuard_->lastCommitInvalidated = false;
+    }
+}
+
+void HazkeyState::resetState() {
+    clearLastCommitWindow();
+    unconfirmedUndoId_ = 0;
+    unconfirmedUndoEpoch_ = 0;
+    unconfirmedUndoSurroundingSeq_ = 0;
+    unconfirmedUndoWindow_.reset();
+    resetUiKeepPendingCommit();
     server_.newComposingText();
+}
+
+bool HazkeyState::surroundingAvailableForUndo() const {
+    return capabilityIsAvailable(caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT) &&
+           surroundingValidForUndo_;
+}
+
+std::optional<hazkey::frontend::SurroundingSnapshot>
+HazkeyState::undoMirrorSnapshot() const {
+    if (!surroundingAvailableForUndo() ||
+        surroundingCursor_ != surroundingAnchor_) {
+        return std::nullopt;
+    }
+    return hazkey::frontend::SurroundingSnapshot{
+        surroundingText_, static_cast<int>(surroundingCursor_)};
+}
+
+void HazkeyState::finishFullCommit(
+    const std::string& outText, const std::string& preLiveText,
+    int preLiveCursor, int preLiveAnchor, bool preLiveAvailable,
+    const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase) {
+    hidePreedit();
+    commitText(outText);
+    surroundingFreeze_.appendCommitted(outText);
+    resetUiKeepPendingCommit();
+    clearLastCommitWindow();
+    if (!secureInputActive() && preLiveAvailable &&
+        preLiveCursor == preLiveAnchor && preUndoBase) {
+        // 組成開始時に固定し部分確定も積んだ基準を使う (Kate等のpreedit混入や部分確定直後の通知遅延に備える)
+        // IBusはクライアントによりUTF-16位置となり得るため非BMP符号点は安全側で拒否する
+        lastCommit_ = hazkey::frontend::makeLastCommitWindow(
+            preUndoBase->text, preUndoBase->anchor, preUndoBase->anchor,
+            outText, /*rejectNonBmp=*/true, preLiveText, preLiveCursor,
+            preLiveAnchor);
+        if (lastCommit_) {
+            lastCommit_->preCommitFrozenContext = *preUndoBase;
+            if (undoGuard_) {
+                std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+                undoGuard_->activeUndoWindow = lastCommit_;
+                undoGuard_->lastCommitInvalidated = false;
+                undoGuard_->lastCommitPostSeq = 0;
+                const std::string& text = undoGuard_->surroundingText;
+                const int cursor =
+                    static_cast<int>(undoGuard_->surroundingCursor);
+                const int anchor =
+                    static_cast<int>(undoGuard_->surroundingAnchor);
+                // 確定直前の値と同じ (Kate等のpreedit混入) なら確定後の通知とは言えないため観測済みにしない
+                if (undoGuard_->surroundingCapable &&
+                    undoGuard_->surroundingValid &&
+                    hazkey::frontend::matchesPostCommitSurrounding(
+                        *lastCommit_, text, cursor, anchor,
+                        /*rejectNonBmp=*/true) &&
+                    !hazkey::frontend::isStalePreCommitSurrounding(
+                        *lastCommit_, text, cursor, anchor)) {
+                    undoGuard_->lastCommitPostSeq = undoGuard_->surroundingSeq;
+                }
+            }
+        }
+    }
+}
+
+bool HazkeyState::undoGuardBoundaryMatches(uint64_t expectedEpoch) const {
+    if (!undoGuard_) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+    return !undoGuard_->retired && !undoGuard_->secureInput &&
+           undoGuard_->boundaryEpoch == expectedEpoch;
+}
+
+bool HazkeyState::undoGuardMatches(
+    const hazkey::frontend::LastCommitWindow& window,
+    std::optional<uint64_t> expectedEpoch,
+    std::optional<uint64_t> expectedSurroundingSeq, uint64_t* outEpoch,
+    uint64_t* outSurroundingSeq) const {
+    if (!undoGuard_) {
+        if (outEpoch != nullptr) {
+            *outEpoch = 0;
+        }
+        if (outSurroundingSeq != nullptr) {
+            *outSurroundingSeq = 0;
+        }
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+    if (outEpoch != nullptr) {
+        *outEpoch = undoGuard_->boundaryEpoch;
+    }
+    if (outSurroundingSeq != nullptr) {
+        *outSurroundingSeq = undoGuard_->surroundingSeq;
+    }
+    if (undoGuard_->retired || undoGuard_->secureInput ||
+        undoGuard_->lastCommitInvalidated) {
+        return false;
+    }
+    if (expectedEpoch.has_value() &&
+        undoGuard_->boundaryEpoch != *expectedEpoch) {
+        return false;
+    }
+    if (expectedSurroundingSeq.has_value() &&
+        undoGuard_->surroundingSeq != *expectedSurroundingSeq) {
+        return false;
+    }
+    if (undoGuard_->lastCommitPostSeq != 0 &&
+        undoGuard_->surroundingSeq != undoGuard_->lastCommitPostSeq) {
+        return false;
+    }
+    return undoGuard_->surroundingCapable && undoGuard_->surroundingValid &&
+           hazkey::frontend::matchesPostCommitSurrounding(
+               window, undoGuard_->surroundingText,
+               static_cast<int>(undoGuard_->surroundingCursor),
+               static_cast<int>(undoGuard_->surroundingAnchor),
+               /*rejectNonBmp=*/true);
+}
+
+void HazkeyState::discardRestoredCompositionWithoutUi() {
+    cancelPendingRefresh();
+    cancelPendingHint();
+    isDirectConversionMode_ = false;
+    isClauseBoundaryAdjusting_ = false;
+    livePreeditIndex_ = -1;
+    candidates_.clear();
+    pageSize_ = 0;
+    cursorIndex_ = -1;
+    listVisible_ = false;
+    currentListIsSuggest_ = false;
+    preeditText_.clear();
+    surroundingFreeze_.release();
+    clearLastCommitWindow();
+    unconfirmedUndoId_ = 0;
+    unconfirmedUndoEpoch_ = 0;
+    unconfirmedUndoSurroundingSeq_ = 0;
+    unconfirmedUndoWindow_.reset();
+    server_.newComposingText();
+}
+
+void HazkeyState::discardUnappliedUndo(uint64_t undoApplyId) {
+    if (undoApplyId == 0 || unconfirmedUndoId_ != undoApplyId ||
+        appliedUndoId_.load(std::memory_order_acquire) == undoApplyId) {
+        return;
+    }
+    discardRestoredCompositionWithoutUi();
+}
+
+void HazkeyState::reconcileUnappliedUndo() {
+    if (unconfirmedUndoId_ == 0) {
+        return;
+    }
+    if (appliedUndoId_.load(std::memory_order_acquire) == unconfirmedUndoId_) {
+        unconfirmedUndoId_ = 0;
+        unconfirmedUndoEpoch_ = 0;
+        unconfirmedUndoSurroundingSeq_ = 0;
+        unconfirmedUndoWindow_.reset();
+        return;
+    }
+    if (!unconfirmedUndoWindow_.has_value() ||
+        !undoGuardMatches(*unconfirmedUndoWindow_, unconfirmedUndoEpoch_,
+                          unconfirmedUndoSurroundingSeq_)) {
+        discardRestoredCompositionWithoutUi();
+    }
+}
+
+bool HazkeyState::handleUndoLastCommit(
+    uint64_t* undoApplyIdOut, bool* undoAbortedAfterRpcOut,
+    std::optional<uint64_t> acceptedBoundaryEpoch) {
+    if (undoApplyIdOut != nullptr) {
+        *undoApplyIdOut = 0;
+    }
+    if (undoAbortedAfterRpcOut != nullptr) {
+        *undoAbortedAfterRpcOut = false;
+    }
+    if (discardIfSecureInput() || !lastCommit_.has_value()) {
+        return false;
+    }
+    const auto window = *lastCommit_;
+    uint64_t startEpoch = 0;
+    uint64_t startSurroundingSeq = 0;
+    if (!undoGuardMatches(window, acceptedBoundaryEpoch, std::nullopt,
+                          &startEpoch, &startSurroundingSeq)) {
+        bool guardInvalidated = false;
+        if (undoGuard_) {
+            std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+            guardInvalidated = undoGuard_->lastCommitInvalidated ||
+                               (acceptedBoundaryEpoch.has_value() &&
+                                undoGuard_->boundaryEpoch !=
+                                    *acceptedBoundaryEpoch);
+        }
+        clearLastCommitWindow();
+        if (guardInvalidated && undoAbortedAfterRpcOut != nullptr) {
+            *undoAbortedAfterRpcOut = true;
+        }
+        return false;
+    }
+    const bool liveConvertEnabled =
+        cachedAutoConvertMode_ !=
+        hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED;
+    const auto res =
+        server_.undoLastCommit(window.committedText, liveConvertEnabled);
+    if (discardIfSecureInput()) {
+        clearLastCommitWindow();
+        return false;
+    }
+    if (!res.has_value() || res->committed_text() != window.committedText ||
+        res->delete_code_points() != window.deleteCodePoints) {
+        clearLastCommitWindow();
+        return false;
+    }
+
+    // 適用待ちの間はメインループ側での最終照合に共有ガードを残すため、ワーカー側の窓だけ消費する
+    lastCommit_.reset();
+    lastCommitPostObserved_ = false;
+    // RPC応答待ちの間にカーソル移動 (元位置への復帰を含む)・フォーカス離脱・ケーパビリティ喪失が起きた場合は、
+    // 削除も復元表示も行わず、サーバが復元した組成を確定せず破棄する
+    if (!undoGuardMatches(window, startEpoch, startSurroundingSeq)) {
+        discardRestoredCompositionWithoutUi();
+        if (undoAbortedAfterRpcOut != nullptr) {
+            *undoAbortedAfterRpcOut = true;
+        }
+        return false;
+    }
+
+    // 削除と復元表示を一括捕捉し、メインループ上の最終照合を通った場合だけ原子的順序で送出する
+    std::vector<std::function<void(HazkeyUi&)>> uiBatch;
+    struct UiBatchCaptureScope {
+        std::vector<std::function<void(HazkeyUi&)>>** slot;
+        explicit UiBatchCaptureScope(
+            std::vector<std::function<void(HazkeyUi&)>>** target,
+            std::vector<std::function<void(HazkeyUi&)>>* batch)
+            : slot(target) {
+            *slot = batch;
+        }
+        ~UiBatchCaptureScope() { *slot = nullptr; }
+    };
+    {
+        UiBatchCaptureScope capture(&capturingUiBatch_, &uiBatch);
+        const gint deleteOffset = -static_cast<gint>(window.deleteCodePoints);
+        const guint deleteCount = static_cast<guint>(window.deleteCodePoints);
+        postUi([deleteOffset, deleteCount](HazkeyUi& ui) {
+            ui.deleteSurroundingText(deleteOffset, deleteCount);
+        });
+        surroundingFreeze_.restoreContext(window.preCommitFrozenContext.text,
+                                          window.preCommitFrozenContext.anchor);
+
+        hazkey::frontend::ComposingTextWithCursor parts;
+        parts.before = res->hiragana_with_cursor().beforecursosr();
+        parts.onCursor = res->hiragana_with_cursor().oncursor();
+        parts.after = res->hiragana_with_cursor().aftercursor();
+
+        cancelPendingRefresh();
+        cancelPendingHint();
+        isDirectConversionMode_ = false;
+        isClauseBoundaryAdjusting_ = false;
+        livePreeditIndex_ = -1;
+        candidates_.clear();
+        pageSize_ = 0;
+        cursorIndex_ = -1;
+        listVisible_ = false;
+        currentListIsSuggest_ = false;
+        clearLookupTable();
+
+        const std::string raw =
+            makeValidUtf8(hazkey::frontend::composingTextOf(parts));
+        preeditText_ = raw;
+        const glong charLen = g_utf8_strlen(raw.c_str(), -1);
+        const glong caretChars = g_utf8_strlen(parts.before.c_str(), -1);
+        setPreeditUnderline(
+            raw, 0, charLen,
+            static_cast<guint>(std::clamp<glong>(caretChars, 0, charLen)));
+
+        const bool isNormalMode =
+            res->restored_input_mode() !=
+            hazkey::commands::CurrentInputModeInfo_InputMode_DIRECT;
+        updateInputModeProperty();
+        if (liveConvertEnabled && isNormalMode &&
+            hazkey::frontend::cursorAtEnd(parts)) {
+            const auto suggest = server_.getCandidates(/*isSuggest=*/true);
+            if (!discardIfSecureInput() &&
+                (!suggest.live_text().empty() ||
+                 suggest.candidates_size() > 0)) {
+                applyCandidateResponse(suggest, std::nullopt,
+                                       /*isSuggest=*/true,
+                                       /*focusFirstCandidate=*/false);
+            }
+        }
+        updateAuxiliaryText();
+    }
+
+    // サジェストや補助テキスト取得のRPC中に境界または周辺テキスト世代が変わった場合も、UIを一切投稿せず復元組成を破棄する
+    if (discardIfSecureInput() ||
+        !undoGuardMatches(window, startEpoch, startSurroundingSeq)) {
+        discardRestoredCompositionWithoutUi();
+        if (undoAbortedAfterRpcOut != nullptr) {
+            *undoAbortedAfterRpcOut = true;
+        }
+        return false;
+    }
+
+    const uint64_t undoId = ++nextUndoApplyId_;
+    unconfirmedUndoId_ = undoId;
+    unconfirmedUndoEpoch_ = startEpoch;
+    unconfirmedUndoSurroundingSeq_ = startSurroundingSeq;
+    unconfirmedUndoWindow_ = window;
+
+    auto ui = ui_;
+    auto state = shared_from_this();
+    auto guard = undoGuard_;
+    const uint64_t operationEpoch = operationEpoch_;
+    hazkey::frontend::postToMainLoop(
+        [state, ui, guard, window, startEpoch, startSurroundingSeq, undoId,
+         operationEpoch, batch = std::move(uiBatch)]() mutable {
+            if (!ui ||
+                operationEpoch !=
+                    state->contentEpoch_.load(std::memory_order_acquire)) {
+                return;
+            }
+            bool valid = true;
+            if (guard) {
+                std::lock_guard<std::mutex> lock(guard->mutex);
+                valid = !guard->retired && !guard->secureInput &&
+                        !guard->lastCommitInvalidated &&
+                        guard->boundaryEpoch == startEpoch &&
+                        guard->surroundingSeq == startSurroundingSeq &&
+                        guard->surroundingCapable && guard->surroundingValid &&
+                        hazkey::frontend::matchesPostCommitSurrounding(
+                            window, guard->surroundingText,
+                            static_cast<int>(guard->surroundingCursor),
+                            static_cast<int>(guard->surroundingAnchor),
+                            /*rejectNonBmp=*/true);
+                if (valid) {
+                    guard->activeUndoWindow.reset();
+                    guard->lastCommitPostSeq = 0;
+                    guard->lastCommitInvalidated = false;
+                } else {
+                    guard->activeUndoWindow.reset();
+                }
+            }
+            if (!valid) {
+                return;
+            }
+            state->appliedUndoId_.store(undoId, std::memory_order_release);
+            for (auto& fn : batch) {
+                fn(*ui);
+            }
+        });
+    if (undoApplyIdOut != nullptr) {
+        *undoApplyIdOut = undoId;
+    }
+    return true;
 }
 
 void HazkeyState::commitText(const std::string& text) {
@@ -2215,15 +2828,21 @@ void HazkeyState::updateSurroundingText(const std::string& append) {
     const auto snapshot = surroundingFreeze_.resolve(
         liveAvailable ? surroundingText_ : std::string(),
         liveAvailable ? static_cast<int>(surroundingCursor_) : 0,
-        liveAvailable ? static_cast<int>(surroundingAnchor_) : 0, append);
+        liveAvailable ? static_cast<int>(surroundingAnchor_) : 0, append,
+        undoMirrorSnapshot());
     server_.setContext(snapshot.text, snapshot.anchor);
 }
 
-void HazkeyState::clearSurroundingText() {
+void HazkeyState::markSurroundingTextStale() {
+    hasSurroundingText_ = false;
+}
+
+void HazkeyState::forgetSurroundingText() {
     surroundingText_.clear();
     surroundingCursor_ = 0;
     surroundingAnchor_ = 0;
     hasSurroundingText_ = false;
+    surroundingValidForUndo_ = false;
 }
 
 void HazkeyState::focusIn() {
@@ -2235,16 +2854,23 @@ void HazkeyState::focusIn() {
 }
 
 void HazkeyState::focusOut() {
+    if (unconfirmedUndoId_ != 0 &&
+        appliedUndoId_.load(std::memory_order_acquire) != unconfirmedUndoId_) {
+        // 確定取消がメインループで適用される前にフォーカス離脱したため、復元組成を確定せず破棄する
+        markSurroundingTextStale();
+        resetState();
+        return;
+    }
     flushPendingRefresh();
     if (!secureInputActive() && !preeditText_.empty()) {
         commitPreedit();
     }
-    clearSurroundingText();
+    markSurroundingTextStale();
     resetState();
 }
 
 void HazkeyState::reset() {
-    clearSurroundingText();
+    markSurroundingTextStale();
     resetState();
 }
 
@@ -2252,6 +2878,7 @@ void HazkeyState::setSecureInput(bool secure) {
     secureInput_ = secure;
     if (secure) {
         reset();
+        forgetSurroundingText();
     }
 }
 
@@ -2302,11 +2929,18 @@ void HazkeyState::enable() {
 }
 
 void HazkeyState::disable() {
+    if (unconfirmedUndoId_ != 0 &&
+        appliedUndoId_.load(std::memory_order_acquire) != unconfirmedUndoId_) {
+        // 確定取消がメインループで適用される前に無効化されたため、復元組成を確定せず破棄する
+        markSurroundingTextStale();
+        resetState();
+        return;
+    }
     flushPendingRefresh();
     if (!secureInputActive() && !preeditText_.empty()) {
         commitPreedit();
     }
-    clearSurroundingText();
+    markSurroundingTextStale();
     resetState();
 }
 
@@ -2314,7 +2948,9 @@ void HazkeyState::setCapabilities(guint caps) {
     caps_ = caps;
     capsKnown_ = true;
     if (!capabilityIsAvailable(caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT)) {
-        clearSurroundingText();
+        markSurroundingTextStale();
+        clearLastCommitWindow();
+        reconcileUnappliedUndo();
     }
 }
 
@@ -2329,6 +2965,7 @@ bool HazkeyState::activateProperty(const gchar* propName,
         // 先に、shiftPressedAlone_を落とす
         // [Shift]キー押下中なら、その後のリリースは2度目の単体RELEASEではなく、CANCELを送らねばならず、
         // そうしないと合成タップとリリースで2回トグルする
+        clearLastCommitWindow();
         shiftPressedAlone_ = false;
         server_.shiftKeyEvent(false);
         server_.shiftKeyEvent(true, true);
@@ -2337,6 +2974,7 @@ bool HazkeyState::activateProperty(const gchar* propName,
         return true;
     }
     if (g_strcmp0(propName, "Zenzai") == 0) {
+        clearLastCommitWindow();
         handleZenzaiToggle();
         return true;
     }
@@ -2344,6 +2982,7 @@ bool HazkeyState::activateProperty(const gchar* propName,
         // ライブ変換ホットキーと同じ経路:
         // 直前ONモードを記憶して、新モードをサーバへ永続化する
         // 古いプロファイルは先に読み直し (keyEvent同様)、現モード起点でトグルする
+        clearLastCommitWindow();
         if (!serverProfileLoaded_ || server_.consumeConfigChanged()) {
             loadServerProfile();
         }
@@ -2363,18 +3002,53 @@ void HazkeyState::setCursorLocation(gint x, gint y, gint w, gint h) {
 void HazkeyState::setSurroundingText(const std::string& text, guint cursorIndex,
                                      guint anchorPos) {
     if (secureInputActive()) {
-        clearSurroundingText();
+        forgetSurroundingText();
         return;
     }
-    if (!capabilityIsAvailable(caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT)) {
-        clearSurroundingText();
-        return;
-    }
+    const bool rawUtf8Valid = g_utf8_validate(
+        text.c_str(), static_cast<gssize>(text.size()), nullptr) != FALSE;
     surroundingText_ = makeValidUtf8(text);
     const glong textLength = g_utf8_strlen(surroundingText_.c_str(), -1);
+    const bool rawRangeValid =
+        rawUtf8Valid &&
+        cursorIndex <= static_cast<guint>(textLength) &&
+        anchorPos <= static_cast<guint>(textLength);
     surroundingCursor_ = std::min(cursorIndex, static_cast<guint>(textLength));
     surroundingAnchor_ = std::min(anchorPos, static_cast<guint>(textLength));
+    surroundingValidForUndo_ = rawRangeValid;
+    // デーモンが転送した値はケーパビリティに依らず写しへ反映する
+    if (!capabilityIsAvailable(caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT)) {
+        markSurroundingTextStale();
+        return;
+    }
     hasSurroundingText_ = true;
+    reconcileUnappliedUndo();
+    if (lastCommit_.has_value()) {
+        const int liveCursor = static_cast<int>(surroundingCursor_);
+        const int liveAnchor = static_cast<int>(surroundingAnchor_);
+        if (surroundingValidForUndo_ &&
+            hazkey::frontend::matchesPostCommitSurrounding(
+                *lastCommit_, surroundingText_, liveCursor, liveAnchor,
+                /*rejectNonBmp=*/true)) {
+            lastCommitPostObserved_ = true;
+        } else {
+            const bool matchesPreCommitBase =
+                !lastCommitPostObserved_ && surroundingValidForUndo_ &&
+                liveCursor == liveAnchor &&
+                surroundingText_ == lastCommit_->preCommitFrozenContext.text &&
+                liveCursor == lastCommit_->preCommitFrozenContext.anchor;
+            const bool isStalePre =
+                !lastCommitPostObserved_ && surroundingValidForUndo_ &&
+                hazkey::frontend::isStalePreCommitSurrounding(
+                    *lastCommit_, surroundingText_, liveCursor, liveAnchor);
+            if (!surroundingValidForUndo_ || liveCursor != liveAnchor ||
+                lastCommitPostObserved_ ||
+                (!isStalePre && !matchesPreCommitBase)) {
+                // 確定前通知の再送以外の変化 (カーソル移動・選択・本文変更・不正通知) を観測したら取消窓を失効させる
+                clearLastCommitWindow();
+            }
+        }
+    }
 }
 
 void HazkeyState::pageUp() {

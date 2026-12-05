@@ -323,6 +323,36 @@ class HazkeyServerConnector {
     void completePrefix(int index);
 
     /**
+     * @brief 組成を確定する
+     *
+     * @details 送信前に読み取りキャッシュを無効化する
+     *          応答がSUCCESSで、結果の確定文字列が送った確定文字列とバイト単位で一致するときだけ成功とする
+     *          同じバージョン番号のまま常駐し続けた開発途中のサーバは古いレイアウトで応答し、確定文字列が空として読まれるため、照合で失敗にする
+     *          全確定が成功した場合はサーバ側の文脈が変わるため、送信済み文脈の記録を捨てる
+     *
+     * @param kind 確定の種類 (CommitKind)
+     * @param candidateIndex 候補位置 (候補が無い場合は-1)
+     * @param committedText アプリへ送出する確定文字列
+     * @return 成功時は確定結果、通信断・応答喪失・拒否・互換性のない応答ではstd::nullopt
+     */
+    std::optional<hazkey::commands::CommitCompositionResult> commitComposition(
+        hazkey::commands::CommitKind kind, int candidateIndex,
+        const std::string& committedText);
+
+    /**
+     * @brief 直前の全確定を取り消す
+     *
+     * @details 切断済みの接続では再接続せずに失敗を返す
+     *          取り消し後はサーバとクライアントの文脈が変わるため、送信済み文脈の記録を捨てる
+     *
+     * @param expectedCommittedText クライアントが期待する直前確定文字列
+     * @param restoreLiveConversion 復帰直後に1回だけauto_convert_min_charsを迂回するか
+     * @return 成功時は復帰結果、未接続・不一致・拒否時はstd::nullopt
+     */
+    std::optional<hazkey::commands::UndoLastCommitResult> undoLastCommit(
+        const std::string& expectedCommittedText, bool restoreLiveConversion);
+
+    /**
      * @brief 予測候補を先頭表記として受理し組成を継続する
      *
      * @param index 受理する候補位置

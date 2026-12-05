@@ -296,6 +296,24 @@ nonisolated struct Hazkey_RequestEnvelope: Sendable {
     set {payload = .deleteLearningEntries(newValue)}
   }
 
+  /// 組成を確定する (全確定時は取消用のスナップショットを保持する)
+  var commitComposition: Hazkey_Commands_CommitComposition {
+    get {
+      if case .commitComposition(let v)? = payload {return v}
+      return Hazkey_Commands_CommitComposition()
+    }
+    set {payload = .commitComposition(newValue)}
+  }
+
+  /// 直前の全確定を取り消して確定前の入力状態へ戻す
+  var undoLastCommit: Hazkey_Commands_UndoLastCommit {
+    get {
+      if case .undoLastCommit(let v)? = payload {return v}
+      return Hazkey_Commands_UndoLastCommit()
+    }
+    set {payload = .undoLastCommit(newValue)}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// 実行するコマンド (いずれか1つ)
@@ -348,6 +366,10 @@ nonisolated struct Hazkey_RequestEnvelope: Sendable {
     case getLearningHistory(Hazkey_Config_GetLearningHistory)
     /// 指定した入力履歴を削除する
     case deleteLearningEntries(Hazkey_Config_DeleteLearningEntries)
+    /// 組成を確定する (全確定時は取消用のスナップショットを保持する)
+    case commitComposition(Hazkey_Commands_CommitComposition)
+    /// 直前の全確定を取り消して確定前の入力状態へ戻す
+    case undoLastCommit(Hazkey_Commands_UndoLastCommit)
 
   }
 
@@ -463,6 +485,24 @@ nonisolated struct Hazkey_ResponseEnvelope: Sendable {
     set {payload = .deleteLearningEntriesResult(newValue)}
   }
 
+  /// 組成確定の結果 (CommitComposition)
+  var commitCompositionResult: Hazkey_Commands_CommitCompositionResult {
+    get {
+      if case .commitCompositionResult(let v)? = payload {return v}
+      return Hazkey_Commands_CommitCompositionResult()
+    }
+    set {payload = .commitCompositionResult(newValue)}
+  }
+
+  /// 確定取消の結果 (UndoLastCommit)
+  var undoLastCommitResult: Hazkey_Commands_UndoLastCommitResult {
+    get {
+      if case .undoLastCommitResult(let v)? = payload {return v}
+      return Hazkey_Commands_UndoLastCommitResult()
+    }
+    set {payload = .undoLastCommitResult(newValue)}
+  }
+
   /// 保存済み設定のリビジョン番号 (単調増加)
   ///
   /// サーバは[set_config]が成功するたびに1加算し、全てのレスポンスにこの値を載せる
@@ -496,6 +536,10 @@ nonisolated struct Hazkey_ResponseEnvelope: Sendable {
     case getLearningHistoryResult(Hazkey_Config_GetLearningHistoryResult)
     /// 入力履歴削除の結果 (DeleteLearningEntries)
     case deleteLearningEntriesResult(Hazkey_Config_DeleteLearningEntriesResult)
+    /// 組成確定の結果 (CommitComposition)
+    case commitCompositionResult(Hazkey_Commands_CommitCompositionResult)
+    /// 確定取消の結果 (UndoLastCommit)
+    case undoLastCommitResult(Hazkey_Commands_UndoLastCommitResult)
 
   }
 
@@ -512,7 +556,7 @@ nonisolated extension Hazkey_StatusCode: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension Hazkey_RequestEnvelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".RequestEnvelope"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}new_composing_text\0\u{3}set_context\0\u{3}input_char\0\u{3}modifier_event\0\u{3}move_cursor\0\u{3}prefix_complete\0\u{3}delete_left\0\u{3}delete_right\0\u{3}get_composing_string\0\u{3}get_hiragana_with_cursor\0\u{3}get_candidates\0\u{3}get_current_input_mode\0\u{3}save_learning_data\0\u{3}adjust_clause_boundary\0\u{3}accept_prediction\0\u{3}delete_candidate_learning_data\0\u{3}toggle_zenzai\0\u{4}S\u{1}get_config\0\u{3}set_config\0\u{3}get_default_profile\0\u{3}clear_all_history\0\u{3}reload_zenzai_model\0\u{3}get_learning_history\0\u{3}delete_learning_entries\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}new_composing_text\0\u{3}set_context\0\u{3}input_char\0\u{3}modifier_event\0\u{3}move_cursor\0\u{3}prefix_complete\0\u{3}delete_left\0\u{3}delete_right\0\u{3}get_composing_string\0\u{3}get_hiragana_with_cursor\0\u{3}get_candidates\0\u{3}get_current_input_mode\0\u{3}save_learning_data\0\u{3}adjust_clause_boundary\0\u{3}accept_prediction\0\u{3}delete_candidate_learning_data\0\u{3}toggle_zenzai\0\u{3}commit_composition\0\u{3}undo_last_commit\0\u{4}Q\u{1}get_config\0\u{3}set_config\0\u{3}get_default_profile\0\u{3}clear_all_history\0\u{3}reload_zenzai_model\0\u{3}get_learning_history\0\u{3}delete_learning_entries\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -741,6 +785,32 @@ nonisolated extension Hazkey_RequestEnvelope: SwiftProtobuf.Message, SwiftProtob
           self.payload = .toggleZenzai(v)
         }
       }()
+      case 18: try {
+        var v: Hazkey_Commands_CommitComposition?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .commitComposition(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .commitComposition(v)
+        }
+      }()
+      case 19: try {
+        var v: Hazkey_Commands_UndoLastCommit?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .undoLastCommit(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .undoLastCommit(v)
+        }
+      }()
       case 100: try {
         var v: Hazkey_Config_GetConfig?
         var hadOneofValue = false
@@ -911,6 +981,14 @@ nonisolated extension Hazkey_RequestEnvelope: SwiftProtobuf.Message, SwiftProtob
       guard case .toggleZenzai(let v)? = self.payload else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
     }()
+    case .commitComposition?: try {
+      guard case .commitComposition(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+    }()
+    case .undoLastCommit?: try {
+      guard case .undoLastCommit(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+    }()
     case .getConfig?: try {
       guard case .getConfig(let v)? = self.payload else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 100)
@@ -953,7 +1031,7 @@ nonisolated extension Hazkey_RequestEnvelope: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Hazkey_ResponseEnvelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".ResponseEnvelope"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}status\0\u{3}error_message\0\u{1}text\0\u{1}candidates\0\u{3}text_with_cursor\0\u{3}current_input_mode_info\0\u{3}clause_boundary_result\0\u{3}delete_candidate_learning_data_result\0\u{3}toggle_zenzai_result\0\u{4}[\u{1}current_config\0\u{3}get_learning_history_result\0\u{3}delete_learning_entries_result\0\u{3}config_revision\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}status\0\u{3}error_message\0\u{1}text\0\u{1}candidates\0\u{3}text_with_cursor\0\u{3}current_input_mode_info\0\u{3}clause_boundary_result\0\u{3}delete_candidate_learning_data_result\0\u{3}toggle_zenzai_result\0\u{3}commit_composition_result\0\u{3}undo_last_commit_result\0\u{4}Y\u{1}current_config\0\u{3}get_learning_history_result\0\u{3}delete_learning_entries_result\0\u{3}config_revision\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1049,6 +1127,32 @@ nonisolated extension Hazkey_ResponseEnvelope: SwiftProtobuf.Message, SwiftProto
           self.payload = .toggleZenzaiResult(v)
         }
       }()
+      case 10: try {
+        var v: Hazkey_Commands_CommitCompositionResult?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .commitCompositionResult(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .commitCompositionResult(v)
+        }
+      }()
+      case 11: try {
+        var v: Hazkey_Commands_UndoLastCommitResult?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .undoLastCommitResult(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .undoLastCommitResult(v)
+        }
+      }()
       case 100: try {
         var v: Hazkey_Config_CurrentConfig?
         var hadOneofValue = false
@@ -1133,6 +1237,14 @@ nonisolated extension Hazkey_ResponseEnvelope: SwiftProtobuf.Message, SwiftProto
     case .toggleZenzaiResult?: try {
       guard case .toggleZenzaiResult(let v)? = self.payload else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    }()
+    case .commitCompositionResult?: try {
+      guard case .commitCompositionResult(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .undoLastCommitResult?: try {
+      guard case .undoLastCommitResult(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
     }()
     case .currentConfig?: try {
       guard case .currentConfig(let v)? = self.payload else { preconditionFailure() }

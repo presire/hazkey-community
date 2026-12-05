@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -67,6 +68,48 @@ struct HazkeyCandidate {
 class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
  public:
     /**
+     * @brief メインループとワーカー間で共有する確定取消の最新状態ガード
+     *
+     * メインループが周辺テキスト・フォーカス境界・ケーパビリティ・安全入力・廃止状態を即時反映し、
+     * ワーカーの確定取消RPC後およびメインループの削除実行直前で同一の基準を再照合する
+     */
+    struct UndoLiveGuard {
+        std::mutex mutex;                ///< 以下の全フィールドを保護するミューテックス
+        uint64_t boundaryEpoch = 0;      ///< フォーカス移動・リセット・無効化・安全入力切替・ケーパビリティ喪失のたびに進める世代
+        uint64_t surroundingSeq = 0;     ///< 周辺テキストの本文・カーソル・アンカー・妥当性が変化するたびに進める世代
+        bool surroundingCapable = true;  ///< クライアントが周辺テキストに対応しているか
+        bool surroundingValid = true;    ///< 写しが既知で未破損UTF-8かつ範囲内位置か (初期値はデーモンと同じ空文字列で既知)
+        std::string surroundingText;     ///< ibus-daemonが最後に転送した周辺テキストの写し (境界では消さない)
+        guint surroundingCursor = 0;     ///< 最新の周辺テキストのカーソル位置 (符号点単位)
+        guint surroundingAnchor = 0;     ///< 最新の周辺テキストのアンカー位置 (符号点単位)
+        std::optional<hazkey::frontend::LastCommitWindow> activeUndoWindow;  ///< 現在の有効な取消窓 (メインループ側での即時失効判定に使う)
+        uint64_t lastCommitPostSeq = 0;  ///< 現在の取消窓に対して確定後一致を初めて観測した周辺テキスト世代 (未観測は0)
+        bool lastCommitInvalidated = false;  ///< メインループ側で確定後の不一致・移動を観測して取消窓を失効させたか
+        bool retired = false;            ///< ファサードが廃止済みか
+        bool secureInput = false;        ///< 安全入力中か
+    };
+
+    /** @brief 周辺テキスト待ちゲートの用途区分 */
+    enum class SurroundingGateKind {
+        None,        ///< 待機なし
+        FirstInput,  ///< 新規組成を開く最初の入力の待機
+        UndoCommit,  ///< 確定取消時の確定後周辺テキスト通知の待機
+    };
+
+    /**
+     * @brief キーイベント処理の付加結果を返す構造体
+     *
+     * ワーカーが実際に判定した周辺テキスト待ちの用途区分と、確定取消の成否および適用照合IDをメインループへ伝える
+     */
+    struct KeyEventOutcome {
+        SurroundingGateKind gateKind = SurroundingGateKind::None;  ///< ワーカーが保留した周辺テキスト待ちの用途
+        bool undoSucceeded = false;        ///< 確定取消が成立したか (通常のキー処理と区別する)
+        bool undoAbortedAfterRpc = false;  ///< 境界変化やRPC後の位置変化で確定取消を中止したか (古いキーを転送しない)
+        uint64_t undoApplyId = 0;          ///< メインループでの削除・復元適用を照合するID (不成立時は0)
+        std::optional<hazkey::frontend::LastCommitWindow> gatedUndoWindow;  ///< UndoCommit待機時の照合対象窓 (確定前通知の再送判定に使う)
+    };
+
+    /**
      * @brief 共有UIとシリアルワーカーを受けて状態機械を構築する
      *
      * サーバ組成はここでは初期化せずフォーカスインや有効化時のresetStateに委ねる
@@ -74,9 +117,11 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      *
      * @param ui メインループ側レンダラへの共有端点
      * @param executor 動作するプロセス共有シリアルワーカーで所有しない
+     * @param undoGuard メインループと共有する確定取消ガード (省略時はnullptr)
      */
     HazkeyState(std::shared_ptr<HazkeyUi> ui,
-                hazkey::frontend::SerialTaskExecutor* executor);
+                hazkey::frontend::SerialTaskExecutor* executor,
+                std::shared_ptr<UndoLiveGuard> undoGuard = nullptr);
     /**
      * @brief 保留中の遅延リフレッシュとヒントを取り消して破棄する
      *
@@ -99,13 +144,17 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @param keyval IBusキーシンボル
      * @param keycode ハードウェアキーコードで使用しない
      * @param state IBusモディファイア状態
-     * @param surroundingGate 非nullなら周辺テキスト待ちの判定を行う
-     *        新しい組成の最初の入力で周辺テキストが未着なら、キーを処理せずにtrueを書き込みTRUEを返す
-     *        保留したキーはresumeGatedInput()で処理する
+     * @param allowSurroundingGate 周辺テキスト待ちの保留を許可する場合はtrue
+     * @param outcome 非nullならゲート用途区分・確定取消の成否・適用照合IDを書き込む
+     * @param acceptedBoundaryEpoch メインループがキーを受け付けた時点の境界世代 (省略時は未指定)
+     * @param allowUndo 同期判定で消費済みであり確定取消の実行を許可する場合はtrue (素通し確定キーではfalse)
      * @return 消費した場合はTRUE
      */
-    gboolean processKeyEvent(guint keyval, guint keycode, guint state,
-                             bool* surroundingGate = nullptr);
+    gboolean processKeyEvent(
+        guint keyval, guint keycode, guint state,
+        bool allowSurroundingGate = false, KeyEventOutcome* outcome = nullptr,
+        std::optional<uint64_t> acceptedBoundaryEpoch = std::nullopt,
+        bool allowUndo = true);
     /**
      * @brief 周辺テキスト待ちで保留した最初の入力を処理する
      *
@@ -117,16 +166,48 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @param surroundingArrived 待機中に周辺テキストが届いた場合はtrue
      */
     void resumeGatedInput(guint keyval, guint state, bool surroundingArrived);
+    /**
+     * @brief 周辺テキスト待ちで保留した確定取消ホットキーを再評価する
+     *
+     * 確定後の周辺テキスト通知が一致すれば確定取消を実行し、不一致や期限切れなら取消窓を失効してFALSEを返す
+     *
+     * @param surroundingArrived 待機中に周辺テキストが届いた場合はtrue
+     * @param undoApplyIdOut 非nullなら成立した確定取消の適用照合IDを書き込む
+     * @param undoAbortedAfterRpcOut 非nullなら境界変化やRPC後の不一致で中止した場合にtrueを書き込む
+     * @param acceptedBoundaryEpoch メインループが元の確定取消キーを受け付けた時点の境界世代 (省略時は未指定)
+     * @return 確定取消を実行してキーを消費した場合はTRUE
+     */
+    gboolean resumeGatedUndo(
+        bool surroundingArrived, uint64_t* undoApplyIdOut = nullptr,
+        bool* undoAbortedAfterRpcOut = nullptr,
+        std::optional<uint64_t> acceptedBoundaryEpoch = std::nullopt);
+    /**
+     * @brief メインループで削除・復元が棄却された確定取消のサーバ組成を確定せず破棄する
+     *
+     * @param undoApplyId 棄却された確定取消の適用照合ID
+     */
+    void discardUnappliedUndo(uint64_t undoApplyId);
+    /**
+     * @brief メインループが直近に適用完了した確定取消の適用照合IDを返す
+     *
+     * @return 適用済みの確定取消ID (未適用時は0)
+     * @note 任意のスレッドから読める
+     */
+    uint64_t appliedUndoId() const {
+        return appliedUndoId_.load(std::memory_order_acquire);
+    }
     /** @brief 組成を初期化しプロファイルを再読込してプロパティを再登録する */
     void focusIn();
     /**
-     * @brief 保留表示を解決して組成を確定し周囲テキストを捨てて初期化する
+     * @brief 保留表示を解決して組成を確定し、周囲テキストを未着に戻して初期化する
+     *
+     * ibus-daemonは同じ値を再転送しないため、取消照合に使う周囲テキストの写しは残す
      */
     void focusOut();
 
     /** @brief キャッシュしたサーバプロファイルを破棄し次回に再読込させる */
     void invalidateServerProfile() { serverProfileLoaded_ = false; }
-    /** @brief 周囲テキストを捨てて状態を初期化する */
+    /** @brief 周囲テキストを未着に戻して状態を初期化する (取消照合に使う写しは残す) */
     void reset();
     /** @brief 安全入力状態を設定し、有効化時は組成を確定せず破棄する */
     void setSecureInput(bool secure);
@@ -161,14 +242,17 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      */
     void enable();
     /**
-     * @brief 保留表示を解決して組成を確定し、周囲テキストを捨てて初期化する
+     * @brief 保留表示を解決して組成を確定し、周囲テキストを未着に戻して初期化する
+     *
+     * ibus-daemonは同じ値を再転送しないため、取消照合に使う周囲テキストの写しは残す
      */
     void disable();
     /**
      * @brief IBusケーパビリティを記録し、周囲テキスト可否に反映する
      *
      * IBusEngineのset_capabilitiesに対応する実在の仮想関数経路で呼ばれる
-     * 周囲テキスト非対応になった場合は記録済みの周囲テキストを捨てる
+     * 周囲テキスト非対応になった場合は、周囲テキストを未着に戻して確定取消の窓を捨てる
+     * 取消照合に使う周囲テキストの写しは残す
      *
      * @param caps IBusが通知したケーパビリティ集合
      */
@@ -196,7 +280,8 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @brief 周囲テキストとカーソル位置を記録する
      *
      * メインループ側の呼び出し元は、IBusTextをenqueue前にstd::stringへ複写するためIBusオブジェクトを受け取らない
-     * 周囲テキスト非対応の場合は記録せず破棄する
+     * ibus-daemonが転送した値は、周囲テキスト非対応でも取消照合用の写しへ反映し、新着としては扱わない
+     * 秘匿入力中は写しを不明として破棄する
      *
      * @param text カーソル周辺のテキスト
      * @param cursorIndex テキスト先頭からの文字単位カーソル位置
@@ -415,6 +500,16 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
                                          const std::string& auxDown);
 
     /**
+     * @brief 純粋な修飾キーのキーシンボルかを判定する
+     *
+     * アイドル時の[Ctrl]や[Alt]単独押下で確定取消窓と持ち越し文脈を消さないために使う
+     *
+     * @param keyval IBusキーシンボル
+     * @return 修飾キーならtrue
+     */
+    static bool isModifierKeyval(guint keyval);
+
+    /**
      * @brief 状態機械と同じ印字可能入力キー述語を返す
      *
      * facadeの同期的消費判定とテスト用に公開する
@@ -481,6 +576,8 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         HotkeySpec acceptPrediction{};  ///< 予測受入ホットキー
         HotkeySpec deleteLearning{};    ///< 学習削除ホットキー
         HotkeySpec kanaCycle{};         ///< カナ種切替ホットキー
+        HotkeySpec undoCommit{};        ///< 確定取消ホットキー
+        bool hasPendingUndo = false;    ///< 直前全確定の取消窓を保持中か
         hazkey::config::Profile::KeypadInputMode keypadInputMode =
             hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの入力方法
     };
@@ -855,9 +952,83 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     /**
      * @brief 保留表示を取り消して全表示状態と組成を初期化する
      *
-     * サーバへ新規組成を送る
+     * 取消窓を破棄してサーバへ新規組成を送る
      */
     void resetState();
+    /**
+     * @brief サーバ側の保留確定と取消窓を維持したままUIとローカル状態を初期化する
+     *
+     * 全確定後にnewComposingTextを送らず組成表示だけを閉じるために使う
+     */
+    void resetUiKeepPendingCommit();
+    /**
+     * @brief 確定取消の照合に使える有効な周囲テキストの写しを保持中か判定する
+     *
+     * 写しはibus-daemonがエンジンへ最後に転送した値で、境界以降に新しく届いたかは問わない
+     *
+     * @return 周囲テキスト対応かつ未破損UTF-8・範囲内カーソルの写しを保持していればtrue
+     */
+    bool surroundingAvailableForUndo() const;
+    /**
+     * @brief 周囲テキストの写しを確定取消の基準として返す
+     *
+     * @return 写しが取消照合に有効で選択が無ければ本文とカーソル位置、そうでなければstd::nullopt
+     */
+    std::optional<hazkey::frontend::SurroundingSnapshot> undoMirrorSnapshot() const;
+    /**
+     * @brief 全確定後の送出・UIリセット・取消窓記録を共通処理する
+     *
+     * @param outText アプリへ送出する確定文字列
+     * @param preLiveText 確定直前のライブ周囲テキスト
+     * @param preLiveCursor 確定直前のライブカーソル位置 (符号点単位)
+     * @param preLiveAnchor 確定直前のライブアンカー位置 (符号点単位)
+     * @param preLiveAvailable 確定直前のライブ周囲テキストが取消照合に有効ならtrue
+     * @param preUndoBase 確定前の取消基準 (組成開始時の固定基準または写し) で、無ければ取消窓を作らない
+     */
+    void finishFullCommit(
+        const std::string& outText, const std::string& preLiveText,
+        int preLiveCursor, int preLiveAnchor, bool preLiveAvailable,
+        const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase);
+    /**
+     * @brief 直前の全確定を取り消し、確定前の組成と入力モードを復元する
+     *
+     * @param undoApplyIdOut 非nullならメインループ適用照合用のIDを書き込む
+     * @param undoAbortedAfterRpcOut 非nullなら境界変化やRPC後の不一致で中止した場合にtrueを書き込む
+     * @param acceptedBoundaryEpoch メインループがキーを受け付けた時点の境界世代 (省略時は未指定)
+     * @return 取消が成立してメインループ適用を予約した場合はtrue
+     */
+    bool handleUndoLastCommit(
+        uint64_t* undoApplyIdOut = nullptr,
+        bool* undoAbortedAfterRpcOut = nullptr,
+        std::optional<uint64_t> acceptedBoundaryEpoch = std::nullopt);
+    /** @brief 確定取消窓を破棄し、共有ガード側の追跡窓も同期して消去する */
+    void clearLastCommitWindow();
+    /** @brief 共有UndoLiveGuardの境界世代が受付時の世代と一致するか判定する */
+    bool undoGuardBoundaryMatches(uint64_t expectedEpoch) const;
+    /**
+     * @brief 共有UndoLiveGuardの現在値が確定取消の実行条件を満たすか照合する
+     *
+     * @param window 照合対象の確定窓
+     * @param expectedEpoch 要求する境界世代 (std::nulloptなら世代は検証せずoutEpochへ書き出す)
+     * @param expectedSurroundingSeq 要求する周辺テキスト変化世代 (std::nulloptなら検証せずoutSurroundingSeqへ書き出す)
+     * @param outEpoch 非nullなら観測した境界世代を書き込む
+     * @param outSurroundingSeq 非nullなら観測した周辺テキスト変化世代を書き込む
+     * @return 削除・復元を実行してよい状態ならtrue
+     */
+    bool undoGuardMatches(
+        const hazkey::frontend::LastCommitWindow& window,
+        std::optional<uint64_t> expectedEpoch,
+        std::optional<uint64_t> expectedSurroundingSeq = std::nullopt,
+        uint64_t* outEpoch = nullptr,
+        uint64_t* outSurroundingSeq = nullptr) const;
+    /**
+     * @brief 未適用の確定取消がメインループ側で無効化されていないか確認し、無効なら確定せず破棄する
+     */
+    void reconcileUnappliedUndo();
+    /**
+     * @brief UI投稿を伴わずにローカル組成状態とサーバ組成を確定せず破棄する
+     */
+    void discardRestoredCompositionWithoutUi();
     /**
      * @brief 保留表示を解決して現在のpreeditを確定する
      */
@@ -906,8 +1077,14 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @param append 追記する確定文字列で空なら現状のまま送る
      */
     void updateSurroundingText(const std::string& append = "");
-    /** @brief 記録済み周囲テキストを破棄する */
-    void clearSurroundingText();
+    /**
+     * @brief 周囲テキストを境界以降に未着の状態へ戻す
+     *
+     * ibus-daemonは同じ値を再転送しないため、取消照合に使う写しは消さずに残す
+     */
+    void markSurroundingTextStale();
+    /** @brief 周囲テキストの写しを不明として破棄する (秘匿入力用) */
+    void forgetSurroundingText();
     /**
      * @brief UI変更をメインループ側レンダラへ送る
      *
@@ -942,6 +1119,8 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     std::shared_ptr<HazkeyUi> ui_;                              ///< メインループ側レンダラへの共有端点
     hazkey::frontend::SerialTaskExecutor* executor_ = nullptr;  ///< 動作する共有シリアルワーカーで所有しない
     HazkeyServerConnector& server_;                             ///< 共有サーバコネクタへの参照
+    std::shared_ptr<UndoLiveGuard> undoGuard_;                  ///< メインループと共有する確定取消ガード (省略時はnullptr)
+    std::vector<std::function<void(HazkeyUi&)>>* capturingUiBatch_ = nullptr;  ///< 確定取消のUI操作を一括捕捉する先 (通常はnullptr)
 
     // --- 候補リスト状態 ---
     std::vector<HazkeyCandidate> candidates_;                   ///< 候補一覧のスナップショット
@@ -969,10 +1148,19 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     bool isClauseBoundaryAdjusting_ = false;    ///< 文節境界調整の表示中か
 
     // --- 周囲テキスト・ケーパビリティ・カーソル ---
-    std::string surroundingText_;               ///< 記録済み周囲テキスト
+    std::string surroundingText_;               ///< ibus-daemonが最後に転送した周囲テキストの写し (初期値はデーモンと同じ空文字列)
     guint surroundingCursor_ = 0;               ///< 周囲テキスト先頭からの文字単位カーソル位置
     guint surroundingAnchor_ = 0;               ///< 周囲テキスト先頭からの文字単位アンカー位置
-    bool hasSurroundingText_ = false;           ///< 周囲テキストを保持中か
+    bool hasSurroundingText_ = false;           ///< 境界 (reset・フォーカス移動等) 以降に周囲テキストが新しく届いたか
+    bool surroundingValidForUndo_ = true;       ///< 写しが既知で未破損UTF-8かつ範囲内位置のため取消照合に使えるか
+    std::optional<hazkey::frontend::LastCommitWindow> lastCommit_;  ///< 直前全確定の取消窓 (1件のみ保持)
+    bool lastCommitPostObserved_ = false;       ///< 現在の取消窓に対して確定後の周辺テキスト一致を1回以上観測したか
+    uint64_t nextUndoApplyId_ = 0;              ///< メインループ適用照合用IDの採番カウンタ
+    uint64_t unconfirmedUndoId_ = 0;            ///< メインループでの適用確認待ちにある確定取消ID (0はなし)
+    uint64_t unconfirmedUndoEpoch_ = 0;         ///< 適用確認待ちの確定取消が開始時に観測した境界世代
+    uint64_t unconfirmedUndoSurroundingSeq_ = 0;  ///< 適用確認待ちの確定取消が開始時に観測した周辺テキスト変化世代
+    std::optional<hazkey::frontend::LastCommitWindow> unconfirmedUndoWindow_;  ///< 適用確認待ちの確定窓
+    std::atomic<uint64_t> appliedUndoId_{0};    ///< メインループが実際に削除・復元を適用した最新の確定取消ID
     bool secureInput_ = false;                  ///< 安全入力中は周囲テキストと確定を抑止する
     std::atomic<bool> secureRequested_{false};  ///< メインループが通知した安全入力 (requestSecureInput())
     std::atomic<uint64_t> contentEpoch_{0};     ///< 入力コンテキスト切替世代 (任意スレッドから更新)
@@ -992,6 +1180,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     HotkeySpec acceptPredictionHotkey_{};       ///< 予測受入ホットキー
     HotkeySpec deleteLearningHotkey_{};         ///< 学習削除ホットキー
     HotkeySpec kanaCycleHotkey_{};              ///< カナ種切替ホットキー (無効時は照合しない)
+    HotkeySpec undoCommitHotkey_{};             ///< 確定取消ホットキー (無効時は照合しない)
     bool candidateDigitKeyMovesCursor_ = false; ///< 候補選択中の数字キーはカーソル移動のみか (falseは選択して確定)
     hazkey::config::Profile::KeypadInputMode keypadInputMode_ = hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの入力方法 (素通し・半角・全角)
     bool serverProfileLoaded_ = false;          ///< サーバプロファイルを読込済みか

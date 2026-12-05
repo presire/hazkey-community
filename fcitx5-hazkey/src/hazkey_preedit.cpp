@@ -43,6 +43,18 @@ std::string HazkeyPreedit::text() const {
     }
 }
 
+/**
+ * @brief 確定時にアプリへ送出するpreedit文字列を返す
+ * @return クライアントpreedit表示に対応する場合はその確定用文字列、非対応時はIME側preeditの確定用文字列
+ */
+std::string HazkeyPreedit::commitText() const {
+    if (ic_->capabilityFlags().test(CapabilityFlag::Preedit)) {
+        return ic_->inputPanel().clientPreedit().toStringForCommit();
+    } else {
+        return ic_->inputPanel().preedit().toStringForCommit();
+    }
+}
+
 void HazkeyPreedit::setPreedit(Text text) {
     if (ic_->capabilityFlags().test(CapabilityFlag::Preedit)) {
         ic_->inputPanel().setClientPreedit(text);
@@ -96,12 +108,7 @@ void HazkeyPreedit::setMultiSegmentPreedit(
 }
 
 void HazkeyPreedit::commitPreedit() {
-    if (ic_->capabilityFlags().test(CapabilityFlag::Preedit)) {
-        ic_->commitString(
-            ic_->inputPanel().clientPreedit().toStringForCommit());
-    } else {
-        ic_->commitString(ic_->inputPanel().preedit().toStringForCommit());
-    }
+    ic_->commitString(commitText());
 }
 
 }  // namespace fcitx

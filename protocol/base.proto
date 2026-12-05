@@ -41,6 +41,8 @@ message RequestEnvelope {
         hazkey.config.ReloadZenzaiModel reload_zenzai_model = 104;                          // Zenzaiのモデルを読み込み直す
         hazkey.config.GetLearningHistory get_learning_history = 105;                        // 入力履歴 (学習データ) の一覧を取得する
         hazkey.config.DeleteLearningEntries delete_learning_entries = 106;                  // 指定した入力履歴を削除する
+        hazkey.commands.CommitComposition commit_composition = 18;                          // 組成を確定する (全確定時は取消用のスナップショットを保持する)
+        hazkey.commands.UndoLastCommit undo_last_commit = 19;                               // 直前の全確定を取り消して確定前の入力状態へ戻す
     }
 }
 
@@ -72,6 +74,8 @@ message ResponseEnvelope {
         hazkey.config.CurrentConfig current_config = 100;                                               // 設定 (GetConfig / GetDefaultProfile)
         hazkey.config.GetLearningHistoryResult get_learning_history_result = 101;                       // 入力履歴の一覧 (GetLearningHistory)
         hazkey.config.DeleteLearningEntriesResult delete_learning_entries_result = 102;                 // 入力履歴削除の結果 (DeleteLearningEntries)
+        hazkey.commands.CommitCompositionResult commit_composition_result = 10;                         // 組成確定の結果 (CommitComposition)
+        hazkey.commands.UndoLastCommitResult undo_last_commit_result = 11;                              // 確定取消の結果 (UndoLastCommit)
     }
 
     // 保存済み設定のリビジョン番号 (単調増加)

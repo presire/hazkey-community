@@ -92,6 +92,8 @@ const char* requestType(const hazkey::RequestEnvelope& request) {
         case hazkey::RequestEnvelope::kClearAllHistory: return "clear_all_history";
         case hazkey::RequestEnvelope::kReloadZenzaiModel: return "reload_zenzai_model";
         case hazkey::RequestEnvelope::kToggleZenzai: return "toggle_zenzai";
+        case hazkey::RequestEnvelope::kCommitComposition: return "commit_composition";
+        case hazkey::RequestEnvelope::kUndoLastCommit: return "undo_last_commit";
         case hazkey::RequestEnvelope::kGetDefaultProfile: return "get_default_profile";
         case hazkey::RequestEnvelope::kGetLearningHistory: return "get_learning_history";
         case hazkey::RequestEnvelope::kDeleteLearningEntries: return "delete_learning_entries";
@@ -1037,6 +1039,91 @@ void HazkeyServerConnector::completePrefix(int index) {
         return;
     }
     return;
+}
+
+/**
+ * @brief 組成を確定して、確定文字列を照合した成功時だけ結果を返す
+ *
+ * 送信前に読み取りキャッシュを無効化する
+ * 確定文字列が一致しない応答は、古いレイアウトのサーバによる応答とみなして失敗にする
+ * 全確定が成功した場合はサーバ側の文脈が変わるため、送信済み文脈の記録を捨てる
+ *
+ * @param kind 確定の種類
+ * @param candidateIndex 候補位置 (候補が無い場合は-1)
+ * @param committedText アプリへ送出する確定文字列
+ * @return 成功時は確定結果、それ以外はstd::nullopt
+ */
+std::optional<hazkey::commands::CommitCompositionResult>
+HazkeyServerConnector::commitComposition(hazkey::commands::CommitKind kind,
+                                         int candidateIndex,
+                                         const std::string& committedText) {
+    invalidateCache();
+    hazkey::RequestEnvelope request;
+    auto* props = request.mutable_commit_composition();
+    props->set_kind(kind);
+    props->set_candidate_index(candidateIndex);
+    props->set_committed_text(committedText);
+    auto response = transact(request);
+    if (!response.has_value()) {
+        HAZKEY_LOG_ERROR() << "Error while transacting commitComposition().";
+        return std::nullopt;
+    }
+    const auto& responseVal = response.value();
+    if (responseVal.status() == hazkey::FAILED) {
+        HAZKEY_LOG_DEBUG() << "commitComposition: server rejected request: "
+                           << responseVal.error_message();
+        return std::nullopt;
+    }
+    if (responseVal.status() != hazkey::SUCCESS ||
+        !responseVal.has_commit_composition_result()) {
+        HAZKEY_LOG_ERROR() << "commitComposition: unexpected server response";
+        return std::nullopt;
+    }
+    const auto& result = responseVal.commit_composition_result();
+    if (result.committed_text() != committedText) {
+        HAZKEY_LOG_ERROR()
+            << "commitComposition: committed text in the response does not "
+               "match the request. The running hazkey-community-server may "
+               "be an incompatible build; restart it.";
+        return std::nullopt;
+    }
+    if (result.is_full_commit()) {
+        lastSentContext_.reset();
+    }
+    return result;
+}
+
+/**
+ * @brief 直前の全確定を取り消す
+ *
+ * 切断済みの接続では再接続せずに失敗を返す
+ * 取り消し後はサーバとクライアントの文脈が変わるため、送信済み文脈の記録を捨てる
+ *
+ * @param expectedCommittedText クライアントが期待する直前確定文字列
+ * @param restoreLiveConversion 復帰直後に1回だけauto_convert_min_charsを迂回するか
+ * @return 成功時は復帰結果、未接続・不一致・拒否時はstd::nullopt
+ */
+std::optional<hazkey::commands::UndoLastCommitResult>
+HazkeyServerConnector::undoLastCommit(const std::string& expectedCommittedText,
+                                      bool restoreLiveConversion) {
+    invalidateCache();
+    hazkey::RequestEnvelope request;
+    auto* props = request.mutable_undo_last_commit();
+    props->set_expected_committed_text(expectedCommittedText);
+    props->set_restore_live_conversion(restoreLiveConversion);
+    // 切断済み・別接続への再接続で取り消しを実行してはならない
+    auto response = transact(request, /*tryConnect=*/false);
+    if (!response.has_value()) {
+        return std::nullopt;
+    }
+    const auto& responseVal = response.value();
+    if (responseVal.status() != hazkey::SUCCESS ||
+        !responseVal.has_undo_last_commit_result()) {
+        HAZKEY_LOG_DEBUG() << "undoLastCommit: server request failed";
+        return std::nullopt;
+    }
+    lastSentContext_.reset();
+    return responseVal.undo_last_commit_result();
 }
 
 /**

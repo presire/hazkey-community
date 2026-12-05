@@ -8,7 +8,7 @@ GitHub Releasesのibus-hazkey-communityパッケージ (DEB / RPM) で導入す�
 ([README クイックスタート](../README.md#クイックスタート-github-releasesからインストール)参照)  
 
 ソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションを指定します。  
-(既定は**OFF**、**pkg-config ibus-1.0**が必要)  
+(デフォルトは**OFF**、**pkg-config ibus-1.0**が必要)  
 
 ```sh
 cmake -G Ninja \
@@ -50,7 +50,7 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
   (`hazkey-server/Sources/hazkey-server/socketManager.swift - SocketManager.maxClientCount`)  
   超過した新規接続は、accept直後にサーバが閉じ、既存セッションは保護されます。  
 - **停滞したクライアントが他方を巻き込みません。**  
-  ソケットI/Oは期限付きpollで待機 (デフォルトは10秒) するため、  
+  ソケットI/Oは期限付きpollで待機 (デフォルト：10秒) するため、  
   (`hazkey-server/Sources/hazkey-server/socketUtils.swift - readData(from:count:timeoutMs:)` / `writeData(to:data:timeoutMs:)`)、  
   応答を返さない/読み取らないクライアントは `hazkey-server/Sources/hazkey-server/socketUtils.swift - SocketError.ioTimeout` で切断され、  
   他のクライアントの処理が再開します。  
@@ -64,17 +64,26 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
 - **残差リスク**:  
   サーバは単一スレッドでリクエストを直列処理するため、片方のZenzai推論中はもう片方の同期RPC応答が遅延し得ます。  
   (クライアントのread timeoutは最大10秒以内、機能的な破綻はありません)  
-- **Fcitx 5版の主要な入力操作は、IBus版にも移植済みです。**  
+- **Fcitx 5版の主要な入力操作は、IBus版も対応しています。**  
   ライブ変換トグル、文節境界調整 (`[Shift] + [Left]` / `[Shift] + [Right]`)、予測候補受入、学習データの個別削除、Zenzaiトグル、  
   `[F6]`〜`[F10]` と `[Ctrl] + [U]` / `[Ctrl] + [I]` / `[Ctrl] + [O]` / `[Ctrl] + [P]` / `[Ctrl] + [T]` の直接変換、  
   `[Alt]` + 数字での候補選択、生ひらがな + カーソル位置の補助表示 (FcitxのAuxUp / AuxDown) を含みます。  
-  カナ種切替 (既定は`[無変換]`キー) もFcitx 5版と同様に動作し、組成中または候補の選択中に押下するたび、  
+  カナ種切替 (デフォルト：`[無変換]`キー) もFcitx 5版と同様に動作し、組成中または候補の選択中に押下するたび、  
   入力中の文字列全体を`[全角カタカナ]` → `[半角カタカナ]` → `[ひらがな]`の順に変換します。  
   
   (詳細は、[コミュニティ版の主な機能](./features.md#カナ種切替)を参照すること)  
   
   カナ種切替を別のキーへ割り当てた場合や無効にした場合も、`[無変換]`キーは組成中と候補の選択中に消費され、アプリケーションへは渡りません。  
   (未入力時は従来どおりアプリケーションへ渡ります)  
+  
+  確定取消 (デフォルト：`[Ctrl] + [Alt] + [U]`) にも対応しており、`[Enter]`または候補選択による直前の全確定1回分を`delete_surrounding_text`で取り消して、  
+  学習せずに確定前の入力状態へ復元します。  
+  (詳細は、[コミュニティ版の主な機能](./features.md#確定取消)を参照すること)  
+  
+  IBusフロントエンド固有の安全動作として、確定直後の周辺テキスト通知が未着の場合は最大50[ms]待機して照合し、  
+  削除送出の直前にもメインループ上で最新の周辺テキスト・フォーカス境界・ケーパビリティを再照合します。  
+  非BMP文字を含む場合や、待機中・RPC応答待ち中にカーソル移動 (元位置復帰を含む) やフォーカス移動が起きた場合は削除・復元表示・再確定を行いません。  
+  周辺テキスト非対応・不一致・タイムアウト時は何も削除せず、キーをそのままアプリケーションへ転送します。  
 - **パネルの入力モード表示 (IBusProperty) に対応しています。**  
   パネルに「あ」(通常入力) /「A」(直接入力) と、Zenzaiの状態を表示します。  
   言語バーの「あ / A」をクリックすると、直接入力をトグルできます。  
@@ -88,10 +97,9 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
   surrounding text非対応のクライアントでは、surrounding textの取得・送信を行いません。  
   capabilityを申告しないクライアントでは従来どおり動作します。  
 - **IBusに固有の未対応項目 (見送り)**:  
-  - surrounding textの書き込み経路 (`delete_surrounding_text` / `forward_key_event`) は、サーバ側の新規RPCが必要なため未対応です。  
   - Fcitx 5版の[Tabキーで選択]表示可否設定 (`showTabToSelect`) に相当するIBus側の設定経路はありません。  
-    Fcitx 5版の既定値は[表示]であり、IBusは組成中に常時表示するため実質同挙動です。  
-- **RPCは非同期化されており、`process_key_event` はサーバ応答でブロックしません。**  
+    Fcitx 5版のデフォルト値は[表示]であり、IBusは組成中に常時表示するため実質同挙動です。  
+- **RPCは非同期化されており、`process_key_event`はサーバ応答でブロックしません。**  
   IBus側の入力状態機械 (`hazkey::ibus::HazkeyState`) は専用ワーカースレッドで逐次実行され、  
   preedit・候補リスト・IBusProperty・補助テキストの更新はGLibメインループへ配送されて適用されます。  
   
@@ -99,6 +107,6 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
   既存のread timeout (最大10秒)・response 上限2[MB]・再接続・read-throughキャッシュ無効化・RPC順序は維持しています。  
   
   応答到着前に次のキーが入力された場合、consume / forwardの判定は直前の確定済み状態に基づくため、稀にサーバレイテンシ分だけ順序がずれることがあります。  
-  (未処理と判明したキーは `ibus_engine_forward_key_event` でアプリへ転送されるため、キーが失われることはありません)  
+  (未処理と判明したキーは、`ibus_engine_forward_key_event`でアプリへ転送されるため、キーが失われることはありません)  
   
   なお、Fcitx 5フロントエンドは従来どおり同期のままです。  

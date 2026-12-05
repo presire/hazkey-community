@@ -1109,4 +1109,18 @@ final class ConfigValidationTests: XCTestCase {
             XCTAssertFalse(profile.symbolConversionEffective)
         }
     }
+
+    func testNormalizeProfileDefaultsMissingUndoCommitHotkeyAndPreservesEmpty() throws {
+        var missing = HazkeyServerConfig.genDefaultConfig()
+        missing.clearUndoCommitHotkey()
+        var disabled = HazkeyServerConfig.genDefaultConfig()
+        disabled.undoCommitHotkey = ""
+
+        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
+        let normalizedDisabled = try HazkeyServerConfig.normalizeProfile(disabled)
+
+        XCTAssertEqual(normalizedMissing.undoCommitHotkey, "Control+Alt+U")
+        XCTAssertTrue(normalizedDisabled.hasUndoCommitHotkey)
+        XCTAssertEqual(normalizedDisabled.undoCommitHotkey, "")
+    }
 }

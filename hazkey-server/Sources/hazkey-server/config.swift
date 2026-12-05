@@ -197,6 +197,12 @@ class HazkeyServerConfig {
     var ggmlBackendDevices: [GGMLBackendDevice]
     /// GPU安全確認プローブの結果である
     let backendProbeOutcome: BackendProbeOutcome?
+    /// 設定の保存前に全接続の保留中確定を解決するフック
+    ///
+    /// サーバが設定の保存に先立って登録する
+    ///
+    /// - Note: テストでは任意の処理に差し替えられる
+    var onBeforeSaveConfig: (() -> Void)?
 
     /// サーバ設定を初期化する
     ///
@@ -517,6 +523,7 @@ class HazkeyServerConfig {
         newConf.acceptPredictionHotkey = "F5"
         newConf.zenzaiToggleHotkey = "Control+Alt+Z"
         newConf.kanaCycleHotkey = "Muhenkan"
+        newConf.undoCommitHotkey = "Control+Alt+U"
         newConf.auxTextMode = Hazkey_Config_Profile.AuxTextMode.auxTextShowWhenCursorNotAtEnd
         newConf.suggestionListMode =
             Hazkey_Config_Profile.SuggestionListMode.suggestionListShowPredictiveResults
@@ -643,6 +650,8 @@ class HazkeyServerConfig {
         // 保存に失敗した場合は、config.jsonを書き込まずにプロファイルの切替を中止して、
         // 未保存の学習データは旧プロファイルに属したまま残す (ディスクとメモリの状態が食い違わない)
         // 再度設定を適用すると、保存が再試行される
+        // 確定待ちの学習も保存の対象に含めるため、保存の前に保留中確定を解決する
+        onBeforeSaveConfig?()
         if let state {
             let commitResult = state.saveLearningData()
             guard commitResult.status == .success else {
@@ -938,6 +947,10 @@ class HazkeyServerConfig {
         // 空文字列はカナ種切替の無効化を表すため、フィールドが無い場合だけ既定値で補う
         if !normalized.hasKanaCycleHotkey {
             normalized.kanaCycleHotkey = defaults.kanaCycleHotkey
+        }
+        // 空文字列は確定取消の無効化を表すため、フィールドが無い場合だけ既定値で補う
+        if !normalized.hasUndoCommitHotkey {
+            normalized.undoCommitHotkey = defaults.undoCommitHotkey
         }
         if !normalized.specialConversionMode.hasHalfwidthKatakana {
             normalized.specialConversionMode.halfwidthKatakana =

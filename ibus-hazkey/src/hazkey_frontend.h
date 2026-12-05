@@ -148,6 +148,8 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
         HazkeyState::HotkeySpec acceptPrediction{};  ///< 予測受入のホットキー
         HazkeyState::HotkeySpec deleteLearning{};    ///< 学習削除のホットキー
         HazkeyState::HotkeySpec kanaCycle{};         ///< カナ種切替のホットキー
+        HazkeyState::HotkeySpec undoCommit{};        ///< 確定取消のホットキー
+        bool hasPendingUndo = false;                 ///< 直前全確定の取消窓を保持中か
         hazkey::config::Profile::KeypadInputMode keypadInputMode =
             hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの入力方法
     };
@@ -221,9 +223,10 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
        public:
         /** @brief 待機の段階 */
         enum class Phase {
-            Idle,      ///< 待機なし
-            Checking,  ///< 最初の入力をワーカーへ投入し、待機の要否の返答を待っている
-            Waiting,   ///< 周辺テキストの到着または期限切れを待っている
+            Idle,       ///< 待機なし
+            Checking,   ///< 最初の入力または確定取消をワーカーへ投入し、待機の要否の返答を待っている
+            Waiting,    ///< 周辺テキストの到着または期限切れを待っている
+            Resolving,  ///< 保留した確定取消をワーカーで再評価しており、結果確定まで後続操作を保持している
         };
         /** @brief ワーカーの判定結果に対して呼び出し側が取るべき動作 */
         enum class CheckAction {
@@ -252,10 +255,12 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
          * @brief ワーカーの判定結果を受ける
          *
          * @param generation 判定依頼に紐付けた待機世代
-         * @param gated ワーカーが最初の入力を保留した場合はtrue
+         * @param gated ワーカーが最初の入力または確定取消を保留した場合はtrue
+         * @param ignoreArrivedWhileChecking 判定中に届いた通知が確定前通知の再送であり、即時解決せず待機へ進める場合はtrue
          * @return 呼び出し側が取るべき動作
          */
-        CheckAction onChecked(uint64_t generation, bool gated);
+        CheckAction onChecked(uint64_t generation, bool gated,
+                              bool ignoreArrivedWhileChecking = false);
         /**
          * @brief 周辺テキストの通知を受ける
          *
@@ -277,10 +282,45 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
          *
          * @param isKey キーイベントならtrue (打ち切り時に再生しない)
          * @param run メインループ上で実行する投入処理
+         * @param undoRepeatSeq 未決着の確定取消候補と同一物理キーのリピート・解放なら追跡番号 (対象外は0)
+         * @param keyval 保持キーのキー値 (非キー操作は0)
+         * @param keycode 保持キーの物理キーコード (非キー操作は0)
+         * @param isRelease 保持キーが解放イベントならtrue
          */
-        void submitOrHold(bool isKey, std::function<void()> run);
+        void submitOrHold(bool isKey, std::function<void()> run,
+                          uint64_t undoRepeatSeq = 0, guint keyval = 0,
+                          guint keycode = 0, bool isRelease = false);
         /** @brief 待機を解決してIdleへ戻す。保持した操作は flush() で投入する */
         void resolve();
+        /**
+         * @brief 待機を解決中 (Resolving) へ進め、後続操作を保持したまま結果確定を待つ
+         *
+         * @return 解決処理に紐付ける新しい待機世代
+         */
+        uint64_t beginResolve();
+        /**
+         * @brief 解決中 (Resolving) を終えてIdleへ戻す
+         *
+         * @param generation beginResolve()が返した待機世代
+         * @return 現在の解決中世代と一致してIdleへ戻した場合はtrue
+         */
+        bool finishResolve(uint64_t generation);
+        /**
+         * @brief 指定した確定取消追跡番号に紐付く保持中のリピート・解放イベントを破棄する
+         *
+         * @param undoRepeatSeq 破棄対象の確定取消追跡番号
+         */
+        void discardUndoRepeats(uint64_t undoRepeatSeq);
+        /**
+         * @brief 既に保持済みの後続キーから、確定取消候補と同一物理キーの解放前リピート・解放へ追跡番号を付与する
+         *
+         * @param undoRepeatSeq 付与する確定取消追跡番号
+         * @param matchesKey 同一物理キーかを判定する述語 (keyval, keycode)
+         * @return 対応する解放イベントまで既に保持されていた場合はtrue
+         */
+        bool tagPendingUndoRepeats(
+            uint64_t undoRepeatSeq,
+            const std::function<bool(guint, guint)>& matchesKey);
         /** @brief 保持した操作を、待機が再び始まるまで到着順に実行する */
         void flush();
         /** @brief 待機を打ち切り、保持したキーは捨て、状態変更操作だけを到着順に実行する */
@@ -293,8 +333,12 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
        private:
         /** @brief 待機中に保持した操作 */
         struct HeldOp {
-            bool isKey = false;         ///< キーイベントならtrue
-            std::function<void()> run;  ///< 投入処理
+            bool isKey = false;          ///< キーイベントならtrue
+            uint64_t undoRepeatSeq = 0;  ///< 未決着確定取消キーのリピート・解放追跡番号 (対象外は0)
+            guint keyval = 0;            ///< 保持キーのキー値
+            guint keycode = 0;           ///< 保持キーの物理キーコード
+            bool isRelease = false;      ///< 保持キーが解放イベントならtrue
+            std::function<void()> run;   ///< 投入処理
         };
         Phase phase_ = Phase::Idle;      ///< 待機の段階
         uint64_t generation_ = 0;        ///< 待機世代
@@ -306,6 +350,8 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
     SurroundingGateMachine::Phase surroundingGatePhaseForTest() const {
         return gate_.phase();
     }
+    /** @brief 周辺テキスト待ちの期限タイマ (ミリ秒) をテスト用に差し替える */
+    static void setSurroundingGateTimeoutMsForTest(guint timeoutMs);
 #endif
 
    private:
@@ -326,10 +372,61 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
      * @param keycode 押下または解放されたキーコード
      * @param state 修飾子と解放フラグを含むイベント状態
      * @param consume 同期判定で消費すると決めた場合はTRUE
-     * @param gateCheck ワーカーに周辺テキスト待ちの判定を依頼する場合はtrue
+     * @param gateCheck ワーカーに周辺テキスト待ちの要否と用途区分の判定を依頼する場合はtrue
+     * @param undoCandidateSeq 確定取消候補の押下に紐付けた追跡番号 (対象外は0)
+     * @param acceptedBoundaryEpoch キーを受け付けた時点の境界世代 (省略時は現在値を採取する)
      */
-    void enqueueKeyOp(guint keyval, guint keycode, guint state, gboolean consume,
-                      bool gateCheck = false);
+    void enqueueKeyOp(
+        guint keyval, guint keycode, guint state, gboolean consume,
+        bool gateCheck = false, uint64_t undoCandidateSeq = 0,
+        std::optional<uint64_t> acceptedBoundaryEpoch = std::nullopt);
+    /**
+     * @brief ゲートに保持されていた投機消費済みキーを新規キーと同じゲート・確定取消追跡へ振り分ける
+     *
+     * @param keyval 保持されていたキー値
+     * @param keycode 保持されていた物理キーコード
+     * @param state 保持されていたイベント状態
+     * @param contentEpoch 受付時点の安全入力切替世代
+     * @param boundaryEpoch 受付時点のフォーカス境界世代
+     */
+    void dispatchHeldKeyEvent(guint keyval, guint keycode, guint state,
+                              uint64_t contentEpoch, uint64_t boundaryEpoch);
+    /** @brief 現在の確定取消ガード境界世代を返す */
+    uint64_t currentUndoBoundaryEpoch() const;
+    /**
+     * @brief 受信した周辺テキストが確定取消待機中の確定前通知の再送に留まるか判定する
+     *
+     * @param window 待機中の確定取消窓
+     * @param text 受信した周辺テキスト
+     * @param cursor カーソル位置 (符号点単位)
+     * @param anchor アンカー位置 (符号点単位)
+     * @param rawRangeValid 未破損UTF-8かつ範囲内位置ならtrue
+     * @return 確定前ライブ値または確定前基準文脈の再送であればtrue (元の期限まで待機を継続する)
+     */
+    static bool isStillStalePreCommitForGatedUndo(
+        const hazkey::frontend::LastCommitWindow& window,
+        const std::string& text, guint cursor, guint anchor,
+        bool rawRangeValid);
+    /**
+     * @brief 確定取消が成立した押下が未解放なら、対応する解放までの抑止を有効化する
+     *
+     * @param undoCandidateSeq 確定取消候補の押下に紐付けた追跡番号
+     */
+    void activateConsumedUndoKeyIfPending(uint64_t undoCandidateSeq);
+    /**
+     * @brief 判定が完了した確定取消候補の追跡状態を解除する
+     *
+     * @param undoCandidateSeq 解除対象の追跡番号
+     */
+    void clearPendingUndoCandidate(uint64_t undoCandidateSeq);
+    /** @brief 確定取消キーの解放・リピート抑止状態を初期化する */
+    void clearConsumedUndoKey();
+    /**
+     * @brief 確定取消ガードの境界世代を進めて取消窓を捨てる
+     *
+     * ibus-daemonは同じ周辺テキストを再転送しないため、周辺テキストの写しは消さない
+     */
+    void advanceUndoGuardBoundary();
     /**
      * @brief ワーカー完了後の状態要約で投機状態を整合させる
      *
@@ -343,9 +440,13 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
      * @brief ワーカーの判定結果を受けて待機を始めるか、保持した操作を再開する
      *
      * @param generation 判定を依頼した時点の待機世代
-     * @param gated ワーカーが最初の入力を保留した場合はtrue
+     * @param gateKind ワーカーが判定した周辺テキスト待ちの用途区分
+     * @param gatedUndoWindow UndoCommit待機時の確定取消窓 (それ以外はstd::nullopt)
      */
-    void onSurroundingGateChecked(uint64_t generation, bool gated);
+    void onSurroundingGateChecked(
+        uint64_t generation, HazkeyState::SurroundingGateKind gateKind,
+        const std::optional<hazkey::frontend::LastCommitWindow>&
+            gatedUndoWindow);
     /**
      * @brief 待機を解決し、保留した最初の入力と保持した操作を順序どおりに投入する
      *
@@ -367,8 +468,9 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
     static gboolean onSurroundingGateTimeout(gpointer data);
 
     // 共有所有
-    std::shared_ptr<HazkeyUi> ui_;        ///< メインループ専用の描画エンドポイント
-    std::shared_ptr<HazkeyState> state_;  ///< ワーカー側のIMEロジック
+    std::shared_ptr<HazkeyUi> ui_;                          ///< メインループ専用の描画エンドポイント
+    std::shared_ptr<HazkeyState::UndoLiveGuard> undoGuard_; ///< メインループとワーカー間で共有する確定取消ガード
+    std::shared_ptr<HazkeyState> state_;                    ///< ワーカー側のIMEロジック
     // 終了状態
     bool retired_ = false;                ///< 廃止済みで新規受付を止めた場合はtrue
     bool secureInput_ = false;             ///< 現在の入力コンテキストが安全入力か
@@ -386,14 +488,32 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
     HazkeyState::HotkeySpec acceptPrediction_{};  ///< 取込中の予測受入ホットキー
     HazkeyState::HotkeySpec deleteLearning_{};    ///< 取込中の学習削除ホットキー
     HazkeyState::HotkeySpec kanaCycle_{};         ///< 取込中のカナ種切替ホットキー
+    HazkeyState::HotkeySpec undoCommit_{};        ///< 取込中の確定取消ホットキー
+    bool specHasPendingUndo_ = false;             ///< 取込中の確定取消窓の保持状態
     hazkey::config::Profile::KeypadInputMode keypadInputMode_ = hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< 取込中のテンキーの入力方法
     bool surroundingGateHint_ = false;            ///< ワーカーが右文脈有効かつ周辺テキスト対応と報告したか
 
-    // 周辺テキスト待ち (新しい組成の最初の入力を、周辺テキストの到着または期限切れまで保留する)
+    // 周辺テキスト待ち (新しい組成の最初の入力または確定取消を、周辺テキストの到着または期限切れまで保留する)
     static constexpr guint kSurroundingGateTimeoutMs = 50;  ///< 待機の期限
     SurroundingGateMachine gate_;  ///< 待機の状態と保持した操作
-    guint gatedKeyval_ = 0;        ///< 保留した最初の入力のキー値
-    guint gatedState_ = 0;         ///< 保留した最初の入力の修飾子状態
+    HazkeyState::SurroundingGateKind gatedKind_ =
+        HazkeyState::SurroundingGateKind::None;  ///< ワーカーが確定した保留中の待機用途
+    guint gatedKeyval_ = 0;        ///< 保留したキーのキー値
+    guint gatedKeycode_ = 0;       ///< 保留したキーのキーコード
+    guint gatedState_ = 0;         ///< 保留したキーの修飾子状態
+    uint64_t gatedUndoSeq_ = 0;    ///< 保留した確定取消キーの追跡番号
+    uint64_t gatedBoundaryEpoch_ = 0;  ///< 保留したキーを受け付けた時点の境界世代
+    std::optional<hazkey::frontend::LastCommitWindow> gatedUndoWindow_;  ///< UndoCommit待機中の確定取消窓
+
+    // 消費済み確定取消キーのリピート・解放抑止 (フォーカス移動等の境界または対応解放で解除)
+    uint64_t nextUndoSeq_ = 0;             ///< 確定取消候補の押下追跡番号の採番カウンタ
+    uint64_t pendingUndoSeq_ = 0;          ///< 未解放のまま判定待ちの確定取消候補追跡番号
+    bool undoReleasePending_ = false;      ///< 判定待ちの確定取消キーがまだ解放されていないか
+    guint undoPendingKeyval_ = 0;          ///< 判定待ちの確定取消キーのキー値
+    guint undoPendingKeycode_ = 0;         ///< 判定待ちの確定取消キーの物理キーコード
+    bool undoKeyConsumed_ = false;         ///< 成立した確定取消キーの解放・リピート抑止フラグ
+    guint undoConsumedKeyval_ = 0;         ///< 抑止中の確定取消キーのキー値
+    guint undoConsumedKeycode_ = 0;        ///< 抑止中の確定取消キーの物理キーコード
 
     // 転送済み押下
     // 押下をアプリケーションへ転送済み (FALSEを返してフレームワークが転送した押下を含む) で、まだ解放を転送していないkeyval

@@ -16,6 +16,7 @@
 #ifndef HAZKEY_SURROUNDING_TEXT_SNAPSHOT_H
 #define HAZKEY_SURROUNDING_TEXT_SNAPSHOT_H
 
+#include <optional>
 #include <string>
 
 namespace hazkey::frontend {
@@ -90,15 +91,23 @@ class CompositionSurroundingFreeze {
      * @param liveCursor ライブのカーソル位置 (符号点単位)
      * @param liveAnchor ライブのアンカー位置 (符号点単位)
      * @param append カーソル位置へ挿入する確定文字列
+     * @param undoBase 新しく固定するときの確定取消の基準 (無ければ取消基準を持たない)
+     *
+     * @note 取消基準はZenzaiへ送る固定内容とは別に持ち、固定済みのときもappendを積む
+     * @note 取消基準のUTF-8が壊れているか、カーソルが範囲外なら取消基準を持たない
+     *
      * @return 送信用スナップショット
      */
-    SurroundingSnapshot resolve(const std::string& liveText, int liveCursor,
-                                int liveAnchor, const std::string& append);
+    SurroundingSnapshot resolve(
+        const std::string& liveText, int liveCursor, int liveAnchor,
+        const std::string& append,
+        std::optional<SurroundingSnapshot> undoBase = std::nullopt);
 
     /**
      * @brief 確定した文字列を、固定済みまたは持ち越し中の内容のカーソル位置へ積む
      *
      * サーバへ送らずに確定する経路 ([Enter]等) で、次の組成の左文脈へ確定文字を残すために呼ぶ
+     * 確定取消の基準を持っていれば、基準にも同じ確定文字を積む
      * 固定も持ち越しもしていなければ何もしない
      *
      * @param committed 確定した文字列
@@ -128,6 +137,26 @@ class CompositionSurroundingFreeze {
     /** @brief 固定済みか */
     bool frozen() const { return state_ == State::Frozen; }
 
+    /**
+     * @brief 確定取消の基準 (組成開始時の文脈と部分確定) を返す
+     *
+     * 固定済みで取消基準を持つときだけ値を返す
+     * 確定取消の窓を組み立てるときの確定前文脈として使う
+     */
+    std::optional<SurroundingSnapshot> undoBaseContext() const {
+        return state_ == State::Frozen ? undoBase_ : std::nullopt;
+    }
+
+    /**
+     * @brief 確定取消の後に、確定前の文脈を固定状態へ復元する
+     *
+     * 取消後の入力が確定前と同じ左文脈で変換されるように、固定内容とカーソルを置き換えて取消基準を有効にする
+     *
+     * @param text 復元する周辺テキスト
+     * @param cursor 復元するカーソル位置 (符号点単位)
+     */
+    void restoreContext(const std::string& text, int cursor);
+
    private:
     enum class State { Idle, Frozen, Carried };
 
@@ -142,7 +171,91 @@ class CompositionSurroundingFreeze {
     std::string carriedLiveText_;  // 持ち越し開始時点のライブの周辺テキスト
     int carriedLiveCursor_ = 0;    // 持ち越し開始時点のライブのカーソル位置
     int carriedLiveAnchor_ = 0;    // 持ち越し開始時点のライブのアンカー位置
+    std::optional<SurroundingSnapshot> undoBase_;  // 確定取消の基準 (Zenzaiへ送る固定内容とは別に持つ)
 };
+
+/**
+ * @brief 直前の全確定に対応する期待周辺テキストと取消用メタデータ
+ *
+ * 取消可能な窓は同時に1件だけ保持する
+ * 確定前のライブ値は、確定前通知と確定後通知を取り違えないための識別に使う
+ * preCommitFrozenContextは呼び出し側が確定前の固定文脈を設定する復元用の領域である
+ */
+struct LastCommitWindow {
+    std::string committedText;                             ///< 確定して取消対象になった文字列
+    int deleteCodePoints = 0;                              ///< 取消時にアプリから削除する符号点数
+    std::string expectedPostCommitText;                    ///< 確定後にアプリが報告すべき周辺テキスト
+    int expectedPostCommitCursor = 0;                      ///< 確定後にアプリが報告すべきカーソル位置
+    SurroundingSnapshot preCommitFrozenContext;            ///< 確定前の固定文脈 (呼び出し側が設定する)
+    std::string preCommitLiveText;                         ///< 確定直前のライブ周辺テキスト
+    int preCommitLiveCursor = 0;                           ///< 確定直前のライブのカーソル位置
+    int preCommitLiveAnchor = 0;                           ///< 確定直前のライブのアンカー位置
+};
+
+/**
+ * @brief 確定前の周辺テキストと確定文字列から、確定後に期待される周辺テキスト窓を作る
+ *
+ * 空の確定・選択範囲あり・範囲外カーソル・不正UTF-8・rejectNonBmp時の非BMP符号点はstd::nulloptを返す
+ *
+ * @param preCommitText 確定前の周辺テキスト
+ * @param preCommitCursor 確定前のカーソル位置 (符号点単位)
+ * @param preCommitAnchor 確定前のアンカー位置 (符号点単位)
+ * @param committedText 確定する文字列
+ * @param rejectNonBmp 非BMP符号点を含む値を対象外にするか
+ * @return 確定後の期待値を持つ窓、対象外ならstd::nullopt
+ */
+std::optional<LastCommitWindow> makeLastCommitWindow(
+    const std::string& preCommitText, int preCommitCursor, int preCommitAnchor,
+    const std::string& committedText, bool rejectNonBmp);
+
+/**
+ * @brief 確定前の基準文脈と確定直前ライブ値から周辺テキスト窓を作る
+ *
+ * 確定直前ライブ値は、確定後の通知が届く前の古い値を見分けるために窓へ記録する
+ * 確定後の期待値が確定直前ライブ値と同じでも窓を作る (組成中のpreeditを周辺テキストに含めるアプリのため)
+ *
+ * @param preCommitText 確定前の周辺テキスト
+ * @param preCommitCursor 確定前のカーソル位置 (符号点単位)
+ * @param preCommitAnchor 確定前のアンカー位置 (符号点単位)
+ * @param committedText 確定する文字列
+ * @param rejectNonBmp 非BMP符号点を含む値を対象外にするか
+ * @param preCommitLiveText 確定直前のライブ周辺テキスト
+ * @param preCommitLiveCursor 確定直前のライブのカーソル位置 (符号点単位)
+ * @param preCommitLiveAnchor 確定直前のライブのアンカー位置 (符号点単位)
+ * @return 確定後の期待値を持つ窓、対象外ならstd::nullopt
+ */
+std::optional<LastCommitWindow> makeLastCommitWindow(
+    const std::string& preCommitText, int preCommitCursor, int preCommitAnchor,
+    const std::string& committedText, bool rejectNonBmp,
+    const std::string& preCommitLiveText, int preCommitLiveCursor,
+    int preCommitLiveAnchor);
+
+/**
+ * @brief 現在のライブ周辺テキストが直前全確定の期待結果と完全一致するか検証する
+ *
+ * @param window 判定対象の確定窓
+ * @param liveText 現在のライブ周辺テキスト
+ * @param liveCursor 現在のカーソル位置 (符号点単位)
+ * @param liveAnchor 現在のアンカー位置 (符号点単位)
+ * @param rejectNonBmp 非BMP符号点を含む値を拒否するか
+ * @return 表記とカーソルが期待結果に一致し、選択が無ければtrue
+ */
+bool matchesPostCommitSurrounding(const LastCommitWindow& window,
+                                  const std::string& liveText, int liveCursor,
+                                  int liveAnchor, bool rejectNonBmp);
+
+/**
+ * @brief 現在のライブ周辺テキストが確定前の値のまま (確定後通知が未着) か判定する
+ *
+ * @param window 判定対象の確定窓
+ * @param liveText 現在のライブ周辺テキスト
+ * @param liveCursor 現在のカーソル位置 (符号点単位)
+ * @param liveAnchor 現在のアンカー位置 (符号点単位)
+ * @return 確定前のライブ値と完全に一致すればtrue
+ */
+bool isStalePreCommitSurrounding(const LastCommitWindow& window,
+                                 const std::string& liveText, int liveCursor,
+                                 int liveAnchor);
 
 }  // namespace hazkey::frontend
 

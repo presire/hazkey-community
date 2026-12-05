@@ -245,6 +245,18 @@ class DelayableFakeServer {
         closeAfterLength_.insert(connIndex);
     }
 
+    /** @brief 指定接続の要求受信後に応答を送らず切断する */
+    void setDropResponse(int connIndex) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dropResponse_.insert(connIndex);
+    }
+
+    /** @brief 指定接続へ返すカスタム応答を設定する */
+    void setCustomResponse(int connIndex, hazkey::ResponseEnvelope response) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        customResponses_[connIndex] = std::move(response);
+    }
+
     /** @brief 受け付けた接続の数を返す */
     int connectionCount() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -332,12 +344,22 @@ class DelayableFakeServer {
         }
 
         hazkey::ResponseEnvelope response;
-        response.set_status(hazkey::SUCCESS);
-        auto* candidates = response.mutable_candidates();
-        candidates->add_candidates()->set_text("STAMP-" +
-                                                std::to_string(connIndex));
-        candidates->set_live_text("L" + std::to_string(connIndex));
-        candidates->set_page_size(1);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (dropResponse_.count(connIndex) != 0) return;
+            auto it = customResponses_.find(connIndex);
+            if (it != customResponses_.end()) {
+                response = it->second;
+            }
+        }
+        if (response.status() == hazkey::UNSPECIFIED) {
+            response.set_status(hazkey::SUCCESS);
+            auto* candidates = response.mutable_candidates();
+            candidates->add_candidates()->set_text("STAMP-" +
+                                                   std::to_string(connIndex));
+            candidates->set_live_text("L" + std::to_string(connIndex));
+            candidates->set_page_size(1);
+        }
 
         std::string responseWire;
         CHECK(response.SerializeToString(&responseWire));
@@ -359,6 +381,8 @@ class DelayableFakeServer {
     std::vector<std::thread> workers_;  ///< 接続別作業スレッドの一覧
     std::map<int, int> delaysMs_;       ///< 接続番号別の応答遅延設定
     std::set<int> closeAfterLength_;    ///< 要求長の受信直後に閉じる接続番号
+    std::set<int> dropResponse_;        ///< 要求受信後に応答を送らず切断する接続番号
+    std::map<int, hazkey::ResponseEnvelope> customResponses_;  ///< 接続番号別のカスタム応答
     std::vector<hazkey::RequestEnvelope::PayloadCase> receivedPayloads_;  ///< 受信順の要求種別
     int connCount_ = 0;                 ///< 受付順の接続番号
     std::atomic<int> closedConnections_{0};  ///< 閉じた接続の数
@@ -759,6 +783,77 @@ void transactionWorksWithHighSocketDescriptor() {
     std::cout << "[PASS] transaction works with socket fd above FD_SETSIZE\n";
 }
 
+/**
+ * @brief 確定要求は確定文字列を照合した成功時だけ結果を返すことを検証する
+ *
+ * 成功した全確定・stale候補として拒否された要求・確定文字列が空の応答・応答が失われた要求を別々の接続で発生させ、結果の有無を確認する
+ * 確定文字列が空の応答は、同じバージョン番号のまま常駐した古いレイアウトのサーバの応答を新しいクライアントが読んだ形である
+ * 応答が失われた接続で取消を要求しても、再接続せずに失敗することをあわせて確認する
+ */
+void commitCompositionReturnsResultOnlyWhenEchoMatches() {
+    char directoryTemplate[] = "/tmp/hazkey-commit-outcome-test-XXXXXX";
+    char* directory = mkdtemp(directoryTemplate);
+    CHECK(directory != nullptr);
+    const std::string root(directory);
+    const std::string socketPath =
+        hazkey::frontend::serverSocketPath(root, getuid());
+    CHECK(setenv("XDG_RUNTIME_DIR", root.c_str(), 1) == 0);
+    HazkeyServerConnector::setTestReadTimeoutSeconds(1);
+
+    {
+        DelayableFakeServer server(socketPath);
+        // 接続1は全確定として成功する
+        hazkey::ResponseEnvelope okResp;
+        okResp.set_status(hazkey::SUCCESS);
+        okResp.mutable_commit_composition_result()->set_is_full_commit(true);
+        okResp.mutable_commit_composition_result()->set_committed_text("漢字");
+        server.setCustomResponse(1, okResp);
+        // 接続2は古い候補として明示的に拒否する
+        hazkey::ResponseEnvelope rejectedResp;
+        rejectedResp.set_status(hazkey::FAILED);
+        rejectedResp.set_error_message("Candidates are stale");
+        server.setCustomResponse(2, rejectedResp);
+        // 接続3は成功を返すが確定文字列が空になっている
+        hazkey::ResponseEnvelope emptyEchoResp;
+        emptyEchoResp.set_status(hazkey::SUCCESS);
+        emptyEchoResp.mutable_commit_composition_result()->set_is_full_commit(
+            true);
+        server.setCustomResponse(3, emptyEchoResp);
+        // 接続4は要求受信後に応答せず切断され、応答が失われる
+        server.setDropResponse(4);
+
+        HazkeyServerConnector c1;
+        auto r1 = c1.commitComposition(hazkey::commands::COMMIT_CANDIDATE, 0,
+                                       "漢字");
+        CHECK(r1.has_value() && r1->is_full_commit() &&
+              r1->committed_text() == "漢字");
+
+        HazkeyServerConnector c2;
+        CHECK(!c2.commitComposition(hazkey::commands::COMMIT_CANDIDATE, 0,
+                                    "漢字")
+                   .has_value());
+
+        HazkeyServerConnector c3;
+        CHECK(!c3.commitComposition(hazkey::commands::COMMIT_RAW, -1, "漢字")
+                   .has_value());
+
+        HazkeyServerConnector c4;
+        CHECK(!c4.commitComposition(hazkey::commands::COMMIT_CANDIDATE, 0,
+                                    "漢字")
+                   .has_value());
+
+        // 切断済みの接続ではundoLastCommitが再接続しない
+        const int connsBeforeUndo = server.connectionCount();
+        CHECK(!c4.undoLastCommit("漢字", false).has_value());
+        CHECK(server.connectionCount() == connsBeforeUndo);
+    }
+
+    HazkeyServerConnector::clearTestHooks();
+    std::filesystem::remove_all(root);
+    std::cout << "[PASS] commitComposition returns a result only when the "
+                 "echoed text matches (and undoLastCommit never reconnects)\n";
+}
+
 }  // namespace
 
 /**
@@ -779,6 +874,7 @@ int main() {
     saveWithoutReconnectNeverStartsServer();
     writeFailureBranchesHonorTryConnect();
     saveWithoutReconnectStillSendsOnLiveConnection();
+    commitCompositionReturnsResultOnlyWhenEchoMatches();
 
     std::cout
         << "[PASS] hazkey_client_transact_safety_test: all scenarios green"

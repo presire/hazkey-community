@@ -253,6 +253,11 @@ message Profile {
     //
     // - Note: フィールドが無い場合とUNSPECIFIEDは、IMEを素通りする (KEYPAD_INPUT_PASSTHROUGH) 扱い
     optional KeypadInputMode keypad_input_mode = 135;
+
+    // 直前の全確定を取り消して確定前の入力状態へ戻すホットキー
+    //
+    // - Note: フィールドが無い場合は[Control] + [Alt] + [U]キー (Control+Alt+U)、空文字列の場合は無効
+    optional string undo_commit_hotkey = 136;
 }
 
 // リクエスト用メッセージ

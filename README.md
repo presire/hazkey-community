@@ -15,7 +15,7 @@ Hazkey Communityは、Linux向けデスクトップ環境のインプットメ�
 [AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)を変換エンジンに採用し、  
 オプションでニューラル変換 (Zenzai、llama.cppバックエンド、Vulkan GPU / CPU対応) を利用でき、標準のzenz系列に加えてQwen3ベースの**jinen-v2**モデルにも対応しています。  
 
-Fcitx 5フロントエンド (fcitx5-hazkey-community) に加えて、実験的なIBusフロントエンド (ibus-hazkey-community) を同梱します。  
+Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロントエンド (ibus-hazkey-community) を同梱します。  
 
 > IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルトはOFF)  
 > バイナリパッケージは両フロントエンド分を頒布します。  
@@ -62,15 +62,16 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 | **ライブ変換トグル** | `[Ctrl] + [Shift] + [L]` | - | ライブ変換のON / OFFを即座に切替 |
 | **予測候補の先頭表記固定** | `[F5]` | - | サジェスト候補で押下すると、その表記を固定して続きを入力 |
 | **カナ種切替** | `[無変換]` | - | 入力中の文字列全体を、全角カタカナ → 半角カタカナ → ひらがなの順に切替 |
+| **確定取消** | `[Ctrl] + [Alt] + [U]` | - | `[Enter]`または候補選択による直前の全確定1回分を取り消し、学習せずに確定前の入力状態へ復元<br>(Fcitx 5・IBus対応、周辺テキストの取得・削除および照合が成立するアプリケーションのみ)<br><br>(詳細は、[docs/features.md](./docs/features.md#確定取消)を参照) |
 | **誤字の訂正候補** | - | `OFF` | 打ち間違いを訂正した読みの変換候補を提示 |
 | **候補ウィンドウのマウス選択** | マウスクリック | - | 変換候補をマウスクリックで選択 |
-| **テンキー入力設定** | - | `直接入力` | テンキーの数字・記号を直接入力 (既定) にするか、半角または全角でIME入力するかを切替<br>設定画面の[UI]タブの[テンキー]で設定 (詳細は[docs/features.md](./docs/features.md#テンキー入力設定)を参照) |
+| **テンキー入力設定** | - | `直接入力` | テンキーの数字・記号を直接入力 (既定) にするか、半角または全角でIME入力するかを切替<br>設定画面の[UI]タブの[テンキー]で設定<br><br>(詳細は、[docs/features.md](./docs/features.md#テンキー入力設定)を参照) |
 
 ### 辞書
 
 | 機能 | 初期状態 | 概要 |
 |:---|:---:|:---|
-| **ユーザ辞書 (品詞・動詞活用対応)** | - | TSV形式で単語を登録<br>品詞 (固有名詞・人名・地名・動詞) 指定に対応し、設定UIから編集・インポート・エクスポートが可能 |
+| **ユーザ辞書 (品詞・動詞活用対応)** | - | TSV形式で単語を登録<br>品詞 (固有名詞・人名・地名・動詞) 指定に対応し、設定画面から編集・インポート・エクスポートが可能 |
 | **動詞活用エンジン** | - | ユーザ辞書の動詞から、五段活用・一段活用・サ行変格の全活用形を自動生成 |
 | **Emoji 17直接変換** | `ON` | Emoji 17.0辞書による絵文字の直接変換候補 |
 | **日本全国の地名辞書** | `OFF` | 難読地名47,934件を組み込み辞書として収録 |
@@ -82,7 +83,7 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 
 | 機能 | 操作 (変更可) | 概要 |
 |:---|:---|:---|
-| **学習データの削除・履歴管理** | `[Ctrl] + [D]` | 候補の学習データを削除<br>設定UIから入力履歴の管理も可能 |
+| **学習データの削除・履歴管理** | `[Ctrl] + [D]` | 候補の学習データを削除<br>設定画面から入力履歴の管理も可能 |
 | **プロファイルごとの履歴分離** | - | プロファイルごとに学習データを分離して保存可能 |
 
 ### ニューラル変換 (Zenzai / Jinen)
@@ -122,8 +123,8 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 
 | フレームワーク | パッケージ名 | 備考 |
 |:---|:---|:---|
-| **Fcitx 5** | `fcitx5-hazkey-community` | 通常はこちら |
-| **IBus** | `ibus-hazkey-community` | 実験的 |
+| **Fcitx 5** | `fcitx5-hazkey-community` | |
+| **IBus** | `ibus-hazkey-community` | |
 
 | ディストリビューション | パッケージ形式 |
 |:---|:---:|
@@ -170,8 +171,12 @@ sudo apt install ./ibus-hazkey-community_*.deb       # IBus用
 インストール後、「[初回の有効化](#初回の有効化)」の手順に従ってフレームワークを再起動し、入力メソッド**Hazkey Community**を登録します。  
 
 > [!NOTE]  
-> 設定UI (hazkey-community-settings) とサーバ (hazkey-community-server) は同じパッケージに含まれるため、常に同じバージョンになります。  
-> アップデート後にクライアントとサーバのバージョンが一致しない場合は、hazkey-community-serverが自動的に再起動されます。  
+> 設定画面 (hazkey-community-settings) とサーバ (hazkey-community-server) は同じパッケージに含まれるため、常に同じバージョンになります。  
+> Fcitx 5版は、アップデートでバージョン番号が変わると、hazkey-community-serverを自動的に再起動します。  
+>  
+> IBus版と、同じバージョン番号のまま再ビルドしてインストールした場合は、起動中のサーバが入れ替わりません。  
+> この場合は、`pkill -u $USER -f '^([^ ]*/)?hazkey-community-server( |$)'`コマンドでサーバを終了してから、  
+> フレームワークを再起動してください。  
 
 ### Fcitx 5とIBusを両方インストールする場合
 
@@ -306,7 +311,7 @@ v0.2.30-communityより前のバージョンからアップグレードする場
    hazkey-community-settings
    ```
 
-### IBusに登録 (実験的)
+### IBusに登録
 
 1. ibus-daemonを再起動します。  
    
@@ -341,7 +346,7 @@ Hazkey Communityは、インストール先、実行ファイル名、ユーザ�
 
 | 用途 | 上流版Hazkey | Hazkey Community |
 |:---|:---|:---|
-| **サーバ / 設定UI** | `/usr/bin/hazkey-server`<br>`/usr/bin/hazkey-settings` | `/usr/bin/hazkey-community-server`<br>`/usr/bin/hazkey-community-settings` |
+| **サーバ / 設定画面** | `/usr/bin/hazkey-server`<br>`/usr/bin/hazkey-settings` | `/usr/bin/hazkey-community-server`<br>`/usr/bin/hazkey-community-settings` |
 | **プログラム / データ** | `/usr/lib*/hazkey/`<br>`/usr/share/hazkey/` | `/usr/lib*/hazkey-community/`<br>`/usr/share/hazkey-community/` |
 | **Fcitx 5アドオン** | `fcitx5-hazkey.so`<br>`addon/hazkey.conf`・`inputmethod/hazkey.conf` | `fcitx5-hazkey-community.so`<br>`addon/hazkey-community.conf`・`inputmethod/hazkey-community.conf` |
 | **IBusエンジン** | `ibus-hazkey.xml`<br>`libexec/ibus-hazkey/ibus-engine-hazkey` | `ibus-hazkey-community.xml`<br>`libexec/ibus-hazkey-community/ibus-engine-hazkey-community` |
@@ -360,9 +365,9 @@ Hazkey Communityは、インストール先、実行ファイル名、ユーザ�
 
 <br>
 
-## IBusフロントエンド (実験的)
+## IBusフロントエンド
 
-Fcitx 5と同じhazkey-community-serverを利用する、実験的なIBusフロントエンド (ibus-hazkey-community) です。  
+Fcitx 5と同じhazkey-community-serverを利用するIBusフロントエンド (ibus-hazkey-community) です。  
 GitHub Releasesのibus-hazkey-communityパッケージ (DEB / RPM) で導入できます。(上記「クイックスタート」参照)  
 
 Fcitx 5とIBusは同時に有効化して使用できます。  

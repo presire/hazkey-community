@@ -354,6 +354,31 @@ Clear the field to disable it.</string>
                  </property>
                 </widget>
                </item>
+               <item row="9" column="0">
+                <widget class="QLabel" name="undoCommitHotkeyLabel">
+                 <property name="minimumSize">
+                  <size>
+                   <width>200</width>
+                   <height>0</height>
+                  </size>
+                 </property>
+                 <property name="text">
+                  <string>Undo commit hotkey</string>
+                 </property>
+                </widget>
+               </item>
+               <item row="9" column="1">
+                <widget class="QKeySequenceEdit" name="undoCommitHotkey">
+                 <property name="toolTip">
+                  <string>Undoes the last full commit and restores the composing text without learning it.
+(Surrounding-text apps only)
+Clear the field to disable it.</string>
+                 </property>
+                 <property name="clearButtonEnabled">
+                  <bool>true</bool>
+                 </property>
+                </widget>
+               </item>
              </layout>
            </item>
            <item>

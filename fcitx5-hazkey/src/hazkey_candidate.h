@@ -13,8 +13,12 @@
 #include "candidate_annotation.h"
 #include "commands.pb.h"
 
+class HazkeyServerConnector;
+
 namespace fcitx {
 
+class HazkeyCandidateList;
+class HazkeyPreedit;
 class HazkeyState;
 
 /// 候補選択に使う数字キーを、候補表示順に並べた一覧
@@ -67,7 +71,7 @@ class HazkeyCandidateWord : public CandidateWord {
         // 誤字の訂正候補には注記を付ける (確定・preeditには表記だけを使う)
         // 表記との間隔は、一覧内の訂正候補で注記の位置が揃うように空白で埋めた後に全角空白2個で空け、翻訳文字列には含めない
         // 注記の色は入力メソッドから指定できず、Fcitx 5のテーマ (CandidateCommentColor) に従う
-        // 注記「*[訂正]*」だけを斜体にする (classicui は斜体を描画し、Kimpanel 等は書式を捨てて文字列のみ表示する)
+        // 注記「*[訂正]*」だけを斜体にする (ClassicUIは斜体を描画し、Kimpanel等は書式を捨てて文字列のみ表示する)
         if (isTypoCorrection_) {
             Text comment(hazkey::frontend::annotationGap(data.text(), annotationAlignColumns));
             comment.append(_("*[訂正]*"), TextFormatFlag::Italic);
@@ -81,6 +85,12 @@ class HazkeyCandidateWord : public CandidateWord {
 
     /// 候補の表記と、存在する場合は対応するひらがなを返す
     std::vector<std::string> getPreedit() const;
+    /**
+     * @brief 確定RPCの失敗時のフォールバック送出に使う確定文字列を返す
+     * @return 候補の表記と、存在すれば対応する残りの読みを連結した文字列
+     * @note 確定RPCが失敗した場合 (通信断・拒否・互換性のない応答) に、選択した候補をそのまま1回だけ送出するために使用する
+     */
+    std::string fallbackCommitText() const;
     /// 学習データを持つ候補かを返す
     bool hasLearningEntry() const { return hasLearningEntry_; }
     /// 誤字の訂正候補かを返す
@@ -147,6 +157,38 @@ class HazkeyCandidateList : public CommonCandidateList {
    private:
     SelectionHandler selectionHandler_; ///< 候補選択時の通知先
 };
+
+/**
+ * @brief 候補確定RPCと失敗時フォールバックの処理結果区分
+ */
+enum class CandidateCommitAction {
+    PartialCommitted,   ///< 部分確定が受理された
+    FullCommitted,      ///< 全確定が受理された
+    FallbackCommitted,  ///< 確定RPCが失敗したため選択候補と残り読みを1回送出した
+};
+
+/**
+ * @brief 候補確定のディスパッチ結果
+ *
+ * actionで呼び出し側の後処理を選び、committedTextはアプリケーションへ送出した確定文字列を表す
+ */
+struct CandidateCommitDispatchResult {
+    CandidateCommitAction action = CandidateCommitAction::FallbackCommitted;  ///< 実行した確定処理の区分
+    std::string committedText;  ///< アプリケーションへ送出した確定文字列
+};
+
+/**
+ * @brief 選択候補の確定RPCを実行し、失敗時は選択候補と残り読みを1回だけ送出する
+ * @param ic 確定文字列を送出する入力コンテキスト
+ * @param server 確定RPCを送るサーバ接続
+ * @param candidateList 選択中の候補一覧
+ * @param preedit 現在のpreedit (本処理では未使用)
+ * @return 実行した確定処理の区分とアプリケーションへ送出した確定文字列
+ * @note 確定RPCの失敗時 (通信断・拒否・互換性のない応答) は確定RPCを再送しない
+ */
+CandidateCommitDispatchResult executeCandidateCommit(
+    InputContext* ic, HazkeyServerConnector& server,
+    const HazkeyCandidateList& candidateList, const HazkeyPreedit& preedit);
 
 }  // namespace fcitx
 

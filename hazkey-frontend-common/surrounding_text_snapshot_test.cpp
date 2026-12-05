@@ -23,6 +23,9 @@ namespace {
 
 using hazkey::frontend::buildSurroundingSnapshot;
 using hazkey::frontend::CompositionSurroundingFreeze;
+using hazkey::frontend::LastCommitWindow;
+using hazkey::frontend::makeLastCommitWindow;
+using hazkey::frontend::matchesPostCommitSurrounding;
 using hazkey::frontend::SurroundingSnapshot;
 
 int checks = 0;    ///< 検証した条件の総数
@@ -422,12 +425,179 @@ void testLiveThatIsNotLaggingWins() {
            shorter.resolve("今日", 2, 2, ""), "今日", 2);
 }
 
+/**
+ * @brief 真偽値が期待どおりかを検証する
+ *
+ * 不一致の場合は、検証名と実際値と期待値を出力して失敗数を数える
+ *
+ * @param label 検証名
+ * @param got 実際の値
+ * @param want 期待する値
+ */
+void expectBool(const std::string& label, bool got, bool want) {
+    ++checks;
+    if (got != want) {
+        ++failures;
+        std::cerr << "FAIL [" << label << "] got " << got << " want " << want
+                  << "\n";
+    }
+}
+
+/**
+ * @brief 確定取消の窓生成と確定後一致判定と文脈復元を検証する
+ *
+ * 正常一致・古い通知・カーソル移動・選択あり・不正UTF-8・非BMP拒否・取消基準の有効性を網羅する
+ * Kate等のpreedit混入と部分確定直後の連続確定で、確定後の正常通知と一致する窓を作れることも確認する
+ */
+void testLastCommitWindowMatchingAndRejections() {
+    // 正常に一致する入力 (ASCII・日本語・文中カーソル)
+    struct MatchCase {
+        const char* label;      ///< 検証名
+        std::string preText;    ///< 確定前の周辺テキスト
+        int preCursor;          ///< 確定前のカーソル位置
+        std::string committed;  ///< 確定する文字列
+        std::string liveText;   ///< 判定するライブ周辺テキスト
+        int liveCursor;         ///< 判定するカーソル位置
+        int liveAnchor;         ///< 判定するアンカー位置
+        bool rejectNonBmp;      ///< 非BMP符号点を拒否するか
+        bool wantMatch;         ///< 期待する一致判定
+    };
+    const MatchCase cases[] = {
+        {"ascii tail", "abc", 3, "def", "abcdef", 6, 6, false, true},
+        {"japanese tail", "今日は", 3, "天気", "今日は天気", 5, 5, false, true},
+        {"mid cursor", "前後", 1, "中", "前中後", 2, 2, false, true},
+        // 同じ語が確定前から直前にある古い通知は末尾だけ一致しても全文が一致しないため拒否する
+        {"stale repeated suffix", "天気", 2, "天気", "天気", 2, 2, false, false},
+        {"cursor moved", "今日は", 3, "天気", "今日は天気", 4, 4, false, false},
+        {"selection active", "今日は", 3, "天気", "今日は天気", 5, 3, false, false},
+        {"invalid utf8 live", "今日は", 3, "天気", "\xff", 1, 1, false, false},
+        {"emoji allowed when rejectNonBmp=false", "あ", 1, "\xF0\x9F\x98\x80",
+         "あ\xF0\x9F\x98\x80", 2, 2, false, true},
+    };
+    for (const auto& tc : cases) {
+        auto win = makeLastCommitWindow(tc.preText, tc.preCursor, tc.preCursor,
+                                        tc.committed, tc.rejectNonBmp);
+        expectBool(std::string(tc.label) + " window created", win.has_value(),
+                   true);
+        if (win) {
+            expectBool(tc.label,
+                       matchesPostCommitSurrounding(*win, tc.liveText,
+                                                    tc.liveCursor,
+                                                    tc.liveAnchor,
+                                                    tc.rejectNonBmp),
+                       tc.wantMatch);
+        }
+    }
+
+    // 空の確定・選択あり・範囲外カーソル・不正UTF-8・rejectNonBmp時の非BMP符号点では窓を作らない
+    expectBool("empty commit rejected",
+               makeLastCommitWindow("abc", 3, 3, "", false).has_value(), false);
+    expectBool("selection pre-commit rejected",
+               makeLastCommitWindow("abc", 1, 2, "x", false).has_value(), false);
+    expectBool("negative cursor rejected",
+               makeLastCommitWindow("abc", -1, -1, "x", false).has_value(), false);
+    expectBool("overflow cursor rejected",
+               makeLastCommitWindow("abc", 4, 4, "x", false).has_value(), false);
+    expectBool("invalid utf8 preText rejected",
+               makeLastCommitWindow("\xff", 0, 0, "x", false).has_value(), false);
+    expectBool("invalid utf8 commit rejected",
+               makeLastCommitWindow("abc", 3, 3, "\xff", false).has_value(), false);
+    expectBool("non-BMP in preText rejected when rejectNonBmp=true",
+               makeLastCommitWindow("\xF0\x9F\x98\x80", 1, 1, "あ", true).has_value(),
+               false);
+    expectBool("non-BMP in commit rejected when rejectNonBmp=true",
+               makeLastCommitWindow("あ", 1, 1, "\xF0\x9F\x98\x80", true).has_value(),
+               false);
+
+    // 判定するライブ周辺テキストに非BMP符号点が現れた場合も、rejectNonBmpがtrueなら拒否する
+    auto bmpWin = makeLastCommitWindow("あ", 1, 1, "い", true);
+    expectBool("bmp window created", bmpWin.has_value(), true);
+    if (bmpWin) {
+        expectBool("non-BMP in live rejected when rejectNonBmp=true",
+                   matchesPostCommitSurrounding(*bmpWin, "あい\xF0\x9F\x98\x80",
+                                                3, 3, true),
+                   false);
+    }
+
+    // restoreContextで確定前の固定文脈と取消の基準へ戻せることを確認する
+    CompositionSurroundingFreeze freeze;
+    freeze.resolve("今日は", 3, 3, "");
+    freeze.appendCommitted("誤変換");
+    freeze.finish(true, "今日は誤変換", 6, 6);
+    freeze.restoreContext("今日は", 3);
+    expectBool("restoreContext sets frozen", freeze.frozen(), true);
+    expectBool("restoreContext sets undo base",
+               freeze.undoBaseContext().has_value(), true);
+    expect("restoreContext preserves pre-commit context",
+           freeze.resolve("無視されるライブ値", 0, 0, ""), "今日は", 3);
+
+    // Kate等のpreedit混入と部分確定直後の連続確定では、
+    // 組成開始時の基準に部分確定を積んだ値が確定後の正常通知と完全一致する
+    CompositionSurroundingFreeze kateFreeze;
+    kateFreeze.resolve("前の文", 3, 3, "", SurroundingSnapshot{"前の文", 3});
+    // 部分確定「今日」を積む
+    kateFreeze.resolve("前の文きょうてんき", 3, 3, "今日");
+    const auto kateBase = kateFreeze.undoBaseContext();
+    expectBool("partial commit keeps undo base", kateBase.has_value(), true);
+    if (kateBase) {
+        expect("partial commit is appended to undo base", *kateBase,
+               "前の文今日", 5);
+        auto kateWindow = makeLastCommitWindow(kateBase->text, kateBase->anchor,
+                                               kateBase->anchor, "天気", false,
+                                               "前の文今日てんき", 5, 5);
+        expectBool("kate frozen window valid", kateWindow.has_value(), true);
+        if (kateWindow) {
+            expectBool("kate post-commit notification matches",
+                       matchesPostCommitSurrounding(*kateWindow, "前の文今日天気",
+                                                    7, 7, false),
+                       true);
+            expectBool("kate stale pre-commit live is identified as stale",
+                       isStalePreCommitSurrounding(*kateWindow,
+                                                   "前の文今日てんき", 5, 5),
+                       true);
+            expectBool("cursor moved away is not stale",
+                       isStalePreCommitSurrounding(*kateWindow, "前の文今日天気",
+                                                   0, 0),
+                       false);
+        }
+    }
+
+    // 確定前のライブ値が確定後の期待値と同一 (Kateのpreedit混入) でも窓を作る
+    // 取消は確定後の期待値との完全一致を条件とし、確定前通知の再送とは区別して扱う
+    auto sameAsPreWindow = makeLastCommitWindow(
+        "前の文", 3, 3, "てんき", false, "前の文てんき", 6, 6);
+    expectBool("window is created when pre-commit live equals expected",
+               sameAsPreWindow.has_value(), true);
+
+    // ライブ値が未着のときは呼び出し側が渡した写しを取消の基準にする
+    // ライブ値 (Zenzaiへ送る文脈) は空のままにする
+    CompositionSurroundingFreeze mirrorFreeze;
+    expect("mirror does not leak into context",
+           mirrorFreeze.resolve("", 0, 0, "", SurroundingSnapshot{"前", 1}), "",
+           0);
+    const auto mirrorBase = mirrorFreeze.undoBaseContext();
+    expectBool("mirror becomes undo base", mirrorBase.has_value(), true);
+    if (mirrorBase) {
+        expect("mirror undo base", *mirrorBase, "前", 1);
+    }
+
+    // 取消の基準を渡さない、または範囲外の基準は取消の基準にしない
+    CompositionSurroundingFreeze noBaseFreeze;
+    noBaseFreeze.resolve("abcdef", 1, 4, "");
+    expectBool("no undo base without candidate",
+               noBaseFreeze.undoBaseContext().has_value(), false);
+    CompositionSurroundingFreeze invalidBaseFreeze;
+    invalidBaseFreeze.resolve("", 0, 0, "", SurroundingSnapshot{"ab", 5});
+    expectBool("out-of-range undo base rejected",
+               invalidBaseFreeze.undoBaseContext().has_value(), false);
+}
+
 }  // namespace
 
 /**
  * @brief 全ての周辺テキストスナップショット検証を順に実行する
  *
- * (a)から(v)までの各条件を実行し、失敗が無ければ成功を報告して終了する
+ * (a)から(w)までの各条件を実行し、失敗が無ければ成功を報告して終了する
  */
 int main() {
     runCase("(a) tail cursor, no selection, no append", testTailCursorNoSelectionNoAppend);
@@ -452,6 +622,8 @@ int main() {
     runCase("(t) delayed contaminated live uses carry", testDelayedContaminatedLiveUsesCarry);
     runCase("(u) carried append survives finish", testCarriedAppendSurvivesFinish);
     runCase("(v) live that is not lagging wins", testLiveThatIsNotLaggingWins);
+    runCase("(w) last commit window matching, rejections, and restoreContext",
+            testLastCommitWindowMatchingAndRejections);
 
     std::cout << "surrounding_text_snapshot_test: " << checks << " checks, "
               << failures << " failures\n";

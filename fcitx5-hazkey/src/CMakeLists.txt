@@ -55,7 +55,7 @@ if(BUILD_TESTING)
         COMMAND candidate_refresh_coalescer_test)
 
     add_executable(hazkey_candidate_selection_test
-        hazkey_candidate_selection_test.cpp hazkey_candidate.cpp)
+        hazkey_candidate_selection_test.cpp hazkey_candidate.cpp hazkey_preedit.cpp)
     target_link_libraries(hazkey_candidate_selection_test PRIVATE
         Fcitx5::Core hazkey-frontend-common)
     target_compile_definitions(hazkey_candidate_selection_test PRIVATE

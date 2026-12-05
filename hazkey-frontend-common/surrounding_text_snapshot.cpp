@@ -116,6 +116,43 @@ bool splitCodePoints(const std::string& text,
     return true;
 }
 
+/**
+ * @brief 符号点列に非BMPの符号点が含まれるか調べる
+ *
+ * UTF-8で4バイトになる符号点を非BMPとみなす
+ * 非BMP符号点の位置を正しく扱えないフロントエンドがあるため、呼び出し側の指定で取消の基準から除外する
+ *
+ * @param codePoints 符号点単位に分割した文字列
+ * @return 非BMPの符号点を含めばtrue
+ */
+bool hasNonBmp(const std::vector<std::string>& codePoints) {
+    for (const auto& cp : codePoints) {
+        if (cp.size() == 4) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief 取消基準のカーソル位置へ文字列を挿入する
+ *
+ * 挿入する文字列が不正なUTF-8の場合は、空の文脈を取消基準にしないよう基準を持たない
+ *
+ * @param base 検証済みの取消基準
+ * @param append カーソル位置へ挿入する文字列
+ * @return 挿入後の取消基準、挿入できない場合はstd::nullopt
+ */
+std::optional<SurroundingSnapshot> appendToUndoBase(
+    const SurroundingSnapshot& base, const std::string& append) {
+    std::vector<std::string> appendPoints;
+    if (!splitCodePoints(append, &appendPoints)) {
+        return std::nullopt;
+    }
+    return buildSurroundingSnapshot(base.text, base.anchor, base.anchor,
+                                    append);
+}
+
 }  // namespace
 
 SurroundingSnapshot buildSurroundingSnapshot(const std::string& text, int cursor,
@@ -169,7 +206,7 @@ bool CompositionSurroundingFreeze::liveLagsBehindCarry(
 
 SurroundingSnapshot CompositionSurroundingFreeze::resolve(
     const std::string& liveText, int liveCursor, int liveAnchor,
-    const std::string& append) {
+    const std::string& append, std::optional<SurroundingSnapshot> undoBase) {
     // 持ち越し中でも、アプリケーションが終了後に周辺テキストを報告し直していれば、新しいライブ値を優先する
     const bool useStored =
         state_ == State::Frozen ||
@@ -181,9 +218,22 @@ SurroundingSnapshot CompositionSurroundingFreeze::resolve(
         useStored ? buildSurroundingSnapshot(text_, cursor_, cursor_, append)
                   : buildSurroundingSnapshot(liveText, liveCursor, liveAnchor,
                                              append);
-    if (!useStored) {
+    if (useStored) {
+        if (undoBase_.has_value()) {
+            undoBase_ = appendToUndoBase(*undoBase_, append);
+        }
+    } else {
         baseCursor_ =
             buildSurroundingSnapshot(liveText, liveCursor, liveAnchor, "").anchor;
+        // 取消基準は、壊れていない本文と範囲内のカーソルのときだけ持つ
+        std::vector<std::string> basePoints;
+        undoBase_.reset();
+        if (undoBase.has_value() &&
+            splitCodePoints(undoBase->text, &basePoints) &&
+            undoBase->anchor >= 0 &&
+            undoBase->anchor <= static_cast<int>(basePoints.size())) {
+            undoBase_ = appendToUndoBase(*undoBase, append);
+        }
     }
     state_ = State::Frozen;
     text_ = snapshot.text;
@@ -203,6 +253,9 @@ void CompositionSurroundingFreeze::appendCommitted(
         buildSurroundingSnapshot(text_, cursor_, cursor_, committed);
     text_ = snapshot.text;
     cursor_ = snapshot.anchor;
+    if (undoBase_.has_value()) {
+        undoBase_ = appendToUndoBase(*undoBase_, committed);
+    }
 }
 
 void CompositionSurroundingFreeze::finish(bool liveAvailable,
@@ -229,6 +282,99 @@ void CompositionSurroundingFreeze::release() {
     carriedLiveText_.clear();
     carriedLiveCursor_ = 0;
     carriedLiveAnchor_ = 0;
+    undoBase_.reset();
+}
+
+void CompositionSurroundingFreeze::restoreContext(const std::string& text,
+                                                  int cursor) {
+    const SurroundingSnapshot snapshot =
+        buildSurroundingSnapshot(text, cursor, cursor, "");
+    state_ = State::Frozen;
+    text_ = snapshot.text;
+    cursor_ = snapshot.anchor;
+    baseCursor_ = snapshot.anchor;
+    carriedLiveText_.clear();
+    carriedLiveCursor_ = 0;
+    carriedLiveAnchor_ = 0;
+    undoBase_ = snapshot;
+}
+
+std::optional<LastCommitWindow> makeLastCommitWindow(
+    const std::string& preCommitText, int preCommitCursor, int preCommitAnchor,
+    const std::string& committedText, bool rejectNonBmp) {
+    return makeLastCommitWindow(preCommitText, preCommitCursor, preCommitAnchor,
+                                committedText, rejectNonBmp, preCommitText,
+                                preCommitCursor, preCommitAnchor);
+}
+
+std::optional<LastCommitWindow> makeLastCommitWindow(
+    const std::string& preCommitText, int preCommitCursor, int preCommitAnchor,
+    const std::string& committedText, bool rejectNonBmp,
+    const std::string& preCommitLiveText, int preCommitLiveCursor,
+    int preCommitLiveAnchor) {
+    if (committedText.empty() || preCommitCursor != preCommitAnchor) {
+        return std::nullopt;
+    }
+    std::vector<std::string> prePoints;
+    std::vector<std::string> commitPoints;
+    if (!splitCodePoints(preCommitText, &prePoints) ||
+        !splitCodePoints(committedText, &commitPoints)) {
+        return std::nullopt;
+    }
+    const int preCount = static_cast<int>(prePoints.size());
+    if (preCommitCursor < 0 || preCommitCursor > preCount) {
+        return std::nullopt;
+    }
+    if (rejectNonBmp && (hasNonBmp(prePoints) || hasNonBmp(commitPoints))) {
+        return std::nullopt;
+    }
+
+    std::string expected;
+    expected.reserve(preCommitText.size() + committedText.size());
+    for (int i = 0; i < preCommitCursor; ++i) {
+        expected += prePoints[static_cast<std::size_t>(i)];
+    }
+    expected += committedText;
+    for (int i = preCommitCursor; i < preCount; ++i) {
+        expected += prePoints[static_cast<std::size_t>(i)];
+    }
+
+    const int deleteCount = static_cast<int>(commitPoints.size());
+    const int expectedCursor = preCommitCursor + deleteCount;
+    LastCommitWindow window;
+    window.committedText = committedText;
+    window.deleteCodePoints = deleteCount;
+    window.expectedPostCommitText = std::move(expected);
+    window.expectedPostCommitCursor = expectedCursor;
+    window.preCommitLiveText = preCommitLiveText;
+    window.preCommitLiveCursor = preCommitLiveCursor;
+    window.preCommitLiveAnchor = preCommitLiveAnchor;
+    return window;
+}
+
+bool matchesPostCommitSurrounding(const LastCommitWindow& window,
+                                  const std::string& liveText, int liveCursor,
+                                  int liveAnchor, bool rejectNonBmp) {
+    if (liveCursor != liveAnchor) {
+        return false;
+    }
+    std::vector<std::string> livePoints;
+    if (!splitCodePoints(liveText, &livePoints)) {
+        return false;
+    }
+    if (rejectNonBmp && hasNonBmp(livePoints)) {
+        return false;
+    }
+    return liveText == window.expectedPostCommitText &&
+           liveCursor == window.expectedPostCommitCursor;
+}
+
+bool isStalePreCommitSurrounding(const LastCommitWindow& window,
+                                 const std::string& liveText, int liveCursor,
+                                 int liveAnchor) {
+    return liveText == window.preCommitLiveText &&
+           liveCursor == window.preCommitLiveCursor &&
+           liveAnchor == window.preCommitLiveAnchor;
 }
 
 }  // namespace hazkey::frontend

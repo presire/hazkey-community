@@ -131,6 +131,14 @@ class ProtocolHandler {
             response = state.deleteCandidateLearningData(candidateIndex: Int(req.index))
         case .toggleZenzai:
             response = state.serverConfig.toggleZenzai()
+        case .commitComposition(let req):
+            response = state.commitComposition(
+                kind: req.kind, candidateIndex: Int(req.candidateIndex),
+                committedText: req.committedText)
+        case .undoLastCommit(let req):
+            response = state.undoLastCommit(
+                expectedCommittedText: req.expectedCommittedText,
+                restoreLiveConversion: req.restoreLiveConversion)
         case .none:
             NSLog("Payload not specified")
             response = Hazkey_ResponseEnvelope.with {
@@ -199,6 +207,8 @@ class ProtocolHandler {
         case .deleteLearningEntriesResult: return "deleteLearningEntriesResult"
         case .deleteCandidateLearningDataResult: return "deleteCandidateLearningDataResult"
         case .toggleZenzaiResult: return "toggleZenzaiResult"
+        case .commitCompositionResult: return "commitCompositionResult"
+        case .undoLastCommitResult: return "undoLastCommitResult"
         case .none: return "none"
         }
     }

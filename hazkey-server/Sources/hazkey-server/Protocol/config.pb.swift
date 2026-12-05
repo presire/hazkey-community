@@ -646,6 +646,18 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `keypadInputMode`. Subsequent reads from it will return its default value.
   mutating func clearKeypadInputMode() {_uniqueStorage()._keypadInputMode = nil}
 
+  /// 直前の全確定を取り消して確定前の入力状態へ戻すホットキー
+  ///
+  /// - Note: フィールドが無い場合は[Control] + [Alt] + [U]キー (Control+Alt+U)、空文字列の場合は無効
+  var undoCommitHotkey: String {
+    get {_storage._undoCommitHotkey ?? String()}
+    set {_uniqueStorage()._undoCommitHotkey = newValue}
+  }
+  /// Returns true if `undoCommitHotkey` has been explicitly set.
+  var hasUndoCommitHotkey: Bool {_storage._undoCommitHotkey != nil}
+  /// Clears the value of `undoCommitHotkey`. Subsequent reads from it will return its default value.
+  mutating func clearUndoCommitHotkey() {_uniqueStorage()._undoCommitHotkey = nil}
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// ライブ変換 (入力中に変換結果を表示する機能) の動作
@@ -1544,7 +1556,7 @@ nonisolated extension Hazkey_Config_BackendDevice: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Profile"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0")
 
   fileprivate class _StorageClass {
     var _serverVersion: String? = nil
@@ -1596,6 +1608,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
     var _candidateDigitKeyAction: Hazkey_Config_Profile.CandidateDigitKeyAction? = nil
     var _usePostalCodeConversion: Bool? = nil
     var _keypadInputMode: Hazkey_Config_Profile.KeypadInputMode? = nil
+    var _undoCommitHotkey: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1655,6 +1668,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       _candidateDigitKeyAction = source._candidateDigitKeyAction
       _usePostalCodeConversion = source._usePostalCodeConversion
       _keypadInputMode = source._keypadInputMode
+      _undoCommitHotkey = source._undoCommitHotkey
     }
   }
 
@@ -1722,6 +1736,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         case 133: try { try decoder.decodeSingularEnumField(value: &_storage._candidateDigitKeyAction) }()
         case 134: try { try decoder.decodeSingularBoolField(value: &_storage._usePostalCodeConversion) }()
         case 135: try { try decoder.decodeSingularEnumField(value: &_storage._keypadInputMode) }()
+        case 136: try { try decoder.decodeSingularStringField(value: &_storage._undoCommitHotkey) }()
         default: break
         }
       }
@@ -1881,6 +1896,9 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       try { if let v = _storage._keypadInputMode {
         try visitor.visitSingularEnumField(value: v, fieldNumber: 135)
       } }()
+      try { if let v = _storage._undoCommitHotkey {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 136)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1939,6 +1957,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         if _storage._candidateDigitKeyAction != rhs_storage._candidateDigitKeyAction {return false}
         if _storage._usePostalCodeConversion != rhs_storage._usePostalCodeConversion {return false}
         if _storage._keypadInputMode != rhs_storage._keypadInputMode {return false}
+        if _storage._undoCommitHotkey != rhs_storage._undoCommitHotkey {return false}
         return true
       }
       if !storagesAreEqual {return false}

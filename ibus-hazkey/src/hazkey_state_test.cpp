@@ -1102,6 +1102,28 @@ void testSurroundingGateMachine() {
         log.clear();
     }
 
+    // 確定取消の解決中 (Resolving) と同一物理キーのリピート破棄
+    {
+        Machine gate;
+        const uint64_t g = gate.beginCheck();
+        assert(gate.onChecked(g, true) == Action::Wait);
+        gate.submitOrHold(true, op("undo-repeat"), /*undoRepeatSeq=*/42);
+        gate.submitOrHold(true, op("undo-release"), /*undoRepeatSeq=*/42);
+        gate.submitOrHold(true, op("next-key"), /*undoRepeatSeq=*/0);
+        const uint64_t rg = gate.beginResolve();
+        assert(gate.phase() == Phase::Resolving);
+        assert(gate.active());
+        assert(!gate.onSurroundingArrived());
+        gate.submitOrHold(true, op("while-resolving"), /*undoRepeatSeq=*/0);
+        gate.discardUndoRepeats(42);
+        assert(!gate.finishResolve(rg - 1));
+        assert(gate.finishResolve(rg));
+        assert(!gate.active());
+        gate.flush();
+        assert((log == std::vector<std::string>{"next-key", "while-resolving"}));
+        log.clear();
+    }
+
     std::cout << "[PASS] surrounding gate state machine and held-op ordering\n";
 }
 
@@ -1177,6 +1199,35 @@ class SurroundingFakeServer {
     void blockNextContext() {
         std::lock_guard<std::mutex> lock(mutex_);
         blockNextContext_ = true;
+    }
+
+    void blockNextConfig() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        blockNextConfig_ = true;
+    }
+
+    void blockNextCommit() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        blockNextCommit_ = true;
+    }
+
+    void blockNextUndo() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        blockNextUndo_ = true;
+        undoBlocked_ = false;
+        releaseUndo_ = false;
+    }
+
+    bool waitForBlockedUndo(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return contextCondition_.wait_for(lock, timeout,
+                                          [this] { return undoBlocked_; });
+    }
+
+    void releaseBlockedUndo() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        releaseUndo_ = true;
+        contextCondition_.notify_all();
     }
 
     void setKanaCycleHotkey(std::optional<std::string> hotkey) {
@@ -1277,6 +1328,37 @@ class SurroundingFakeServer {
         return prefixCompletions_;
     }
 
+    int commitCompositionRequests() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return commitCompositionRequests_;
+    }
+
+    int undoLastCommitRequests() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return undoLastCommitRequests_;
+    }
+
+    void setRejectNextCommit(bool reject) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        rejectNextCommit_ = reject;
+    }
+
+    void setDropNextCommitResponse(bool drop) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dropNextCommitResponse_ = drop;
+    }
+
+    void setEmptyEchoNextCommit(bool empty) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        emptyEchoNextCommit_ = empty;
+    }
+
+    void setUndoCommitHotkey(std::optional<std::string> hotkey) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        undoCommitHotkey_ = std::move(hotkey);
+        ++revision_;
+    }
+
     std::vector<int> completedCandidateIndices() {
         std::lock_guard<std::mutex> lock(mutex_);
         return completedCandidateIndices_;
@@ -1361,6 +1443,19 @@ class SurroundingFakeServer {
                 }
                 hazkey::RequestEnvelope request;
                 assert(request.ParseFromString(wire));
+                bool dropResponse = false;
+                if (request.payload_case() ==
+                    hazkey::RequestEnvelope::kCommitComposition) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (dropNextCommitResponse_) {
+                        dropNextCommitResponse_ = false;
+                        ++commitCompositionRequests_;
+                        dropResponse = true;
+                    }
+                }
+                if (dropResponse) {
+                    break;
+                }
                 std::string reply;
                 assert(respond(request).SerializeToString(&reply));
                 const uint32_t replyLength = htonl(static_cast<uint32_t>(reply.size()));
@@ -1417,6 +1512,7 @@ class SurroundingFakeServer {
         switch (request.payload_case()) {
             case hazkey::RequestEnvelope::kPrefixComplete:
                 ++prefixCompletions_;
+                pendingUndo_.reset();
                 completedCandidateIndices_.push_back(
                     request.prefix_complete().index());
                 if (request.prefix_complete().index() >= 0 &&
@@ -1432,7 +1528,103 @@ class SurroundingFakeServer {
                     cursor_ = 0;
                 }
                 break;
+            case hazkey::RequestEnvelope::kCommitComposition: {
+                ++commitCompositionRequests_;
+                if (rejectNextCommit_) {
+                    rejectNextCommit_ = false;
+                    response.set_status(hazkey::FAILED);
+                    response.set_error_message("Candidates are stale");
+                    break;
+                }
+                const auto& req = request.commit_composition();
+                if (req.kind() == hazkey::commands::COMMIT_CANDIDATE ||
+                    (req.kind() == hazkey::commands::COMMIT_LIVE &&
+                     req.candidate_index() >= 0)) {
+                    ++prefixCompletions_;
+                    completedCandidateIndices_.push_back(req.candidate_index());
+                }
+                bool isFull = true;
+                const std::string preRomaji = romaji_;
+                const size_t preCursor = cursor_;
+                if (req.kind() == hazkey::commands::COMMIT_CANDIDATE &&
+                    req.candidate_index() >= 0 &&
+                    req.candidate_index() <
+                        static_cast<int>(customCandidates_.size()) &&
+                    !customCandidates_[static_cast<size_t>(
+                         req.candidate_index())].second.empty()) {
+                    romaji_ = customCandidates_[static_cast<size_t>(
+                        req.candidate_index())].second;
+                    cursor_ = romaji_.size();
+                    isFull = false;
+                    pendingUndo_.reset();
+                } else {
+                    romaji_.clear();
+                    cursor_ = 0;
+                    const glong cp = g_utf8_strlen(req.committed_text().c_str(), -1);
+                    pendingUndo_ = PendingUndo{
+                        req.committed_text(), preRomaji, preCursor,
+                        static_cast<int>(cp), req.kind()};
+                }
+                auto* res = response.mutable_commit_composition_result();
+                res->set_is_full_commit(isFull);
+                res->set_committed_text(req.committed_text());
+                if (emptyEchoNextCommit_) {
+                    emptyEchoNextCommit_ = false;
+                    res->clear_committed_text();
+                }
+                if (blockNextCommit_) {
+                    blockNextCommit_ = false;
+                    contextBlocked_ = true;
+                    contextCondition_.notify_all();
+                    contextCondition_.wait(lock, [this] {
+                        return releaseContext_ || stop_.load();
+                    });
+                    contextBlocked_ = false;
+                    releaseContext_ = false;
+                }
+                break;
+            }
+            case hazkey::RequestEnvelope::kUndoLastCommit: {
+                ++undoLastCommitRequests_;
+                const auto& req = request.undo_last_commit();
+                if (!pendingUndo_.has_value() ||
+                    req.expected_committed_text().empty() ||
+                    pendingUndo_->committedText != req.expected_committed_text()) {
+                    response.set_status(hazkey::FAILED);
+                    response.set_error_message("No matching pending commit");
+                    break;
+                }
+                const PendingUndo snap = *pendingUndo_;
+                pendingUndo_.reset();
+                romaji_ = snap.romaji;
+                cursor_ = snap.cursor;
+                auto* res = response.mutable_undo_last_commit_result();
+                auto* hwc = res->mutable_hiragana_with_cursor();
+                hwc->set_beforecursosr(kanaOf(romaji_.substr(0, cursor_), false));
+                if (cursor_ < romaji_.size()) {
+                    hwc->set_oncursor(kanaOf(romaji_.substr(cursor_, 1), false));
+                    hwc->set_aftercursor(kanaOf(romaji_.substr(cursor_ + 1), false));
+                }
+                res->set_restored_input_mode(
+                    hazkey::commands::CurrentInputModeInfo_InputMode_NORMAL);
+                res->set_original_commit_kind(snap.kind);
+                res->set_committed_text(snap.committedText);
+                res->set_delete_code_points(snap.deleteCodePoints);
+                if (blockNextUndo_) {
+                    // サーバ側が組成を復元した直後に応答だけを止め、待機中のカーソル移動・フォーカス離脱を再現する
+                    blockNextUndo_ = false;
+                    undoBlocked_ = true;
+                    contextCondition_.notify_all();
+                    contextCondition_.wait(lock, [this] {
+                        return releaseUndo_ || stop_.load();
+                    });
+                    undoBlocked_ = false;
+                    releaseUndo_ = false;
+                }
+                break;
+            }
             case hazkey::RequestEnvelope::kNewComposingText:
+                pendingUndo_.reset();
                 romaji_.clear();
                 cursor_ = 0;
                 break;
@@ -1463,6 +1655,7 @@ class SurroundingFakeServer {
                 }
                 break;
             case hazkey::RequestEnvelope::kInputChar:
+                pendingUndo_.reset();
                 ++inputChars_;
                 inputCharRequests_.emplace_back(request.input_char().text(),
                                                 request.input_char().bypass_keymap());
@@ -1563,6 +1756,16 @@ class SurroundingFakeServer {
                     hazkey::commands::CurrentInputModeInfo_InputMode_NORMAL);
                 break;
             case hazkey::RequestEnvelope::kGetConfig: {
+                if (blockNextConfig_) {
+                    blockNextConfig_ = false;
+                    contextBlocked_ = true;
+                    contextCondition_.notify_all();
+                    contextCondition_.wait(lock, [this] {
+                        return releaseContext_ || stop_.load();
+                    });
+                    contextBlocked_ = false;
+                    releaseContext_ = false;
+                }
                 auto* profile = response.mutable_current_config()->add_profiles();
                 profile->set_auto_convert_mode(autoConvertMode_);
                 profile->set_zenzai_right_context(rightContext_);
@@ -1578,6 +1781,9 @@ class SurroundingFakeServer {
                 }
                 if (kanaCycleHotkey_.has_value()) {
                     profile->set_kana_cycle_hotkey(*kanaCycleHotkey_);
+                }
+                if (undoCommitHotkey_.has_value()) {
+                    profile->set_undo_commit_hotkey(*undoCommitHotkey_);
                 }
                 if (keypadInputMode_.has_value()) {
                     profile->set_keypad_input_mode(*keypadInputMode_);
@@ -1610,11 +1816,30 @@ class SurroundingFakeServer {
     int candidatePageSize_ = 9;
     int suggestCandidateRequests_ = 0;
     bool blockNextContext_ = false;
+    bool blockNextConfig_ = false;
+    bool blockNextCommit_ = false;
+    bool blockNextUndo_ = false;
     bool contextBlocked_ = false;
     bool releaseContext_ = false;
+    bool undoBlocked_ = false;
+    bool releaseUndo_ = false;
     std::optional<std::string> kanaCycleHotkey_;
+    std::optional<std::string> undoCommitHotkey_;
     bool kanaCycleFails_ = false;
     int kanaCycleRequests_ = 0;
+    int commitCompositionRequests_ = 0;
+    int undoLastCommitRequests_ = 0;
+    bool rejectNextCommit_ = false;
+    bool dropNextCommitResponse_ = false;
+    bool emptyEchoNextCommit_ = false;  ///< 次の確定応答の確定文字列を空にする
+    struct PendingUndo {
+        std::string committedText;
+        std::string romaji;
+        size_t cursor = 0;
+        int deleteCodePoints = 0;
+        hazkey::commands::CommitKind kind = hazkey::commands::COMMIT_LIVE;
+    };
+    std::optional<PendingUndo> pendingUndo_;
     std::optional<hazkey::config::Profile::KeypadInputMode> keypadInputMode_;
     std::vector<std::pair<std::string, bool>> inputCharRequests_;
     uint64_t revision_ = 1;
@@ -1977,7 +2202,8 @@ void testCompleteCandidateDoesNotCompleteAfterSecureRequest() {
         typeKey(executor, state, IBUS_KEY_a);
         typeKey(executor, state, IBUS_KEY_Tab);
 
-        server.blockNextContext();
+        runOnWorker(executor, [&] { state->invalidateServerProfile(); });
+        server.blockNextConfig();
         executor.submit([&] {
             state->processKeyEvent(IBUS_KEY_Return, 0, 0);
         });
@@ -2212,6 +2438,13 @@ class EngineSignalRecorder {
             std::lock_guard<std::mutex> lock(self->mutex_);
             ++self->hideLookupTableCount_;
             self->uiSignals_.push_back({UiKind::HideLookup, {}, {}});
+        } else if (g_strcmp0(member, "DeleteSurroundingText") == 0) {
+            gint offset = 0;
+            guint nchars = 0;
+            g_variant_get(g_dbus_message_get_body(message), "(iu)", &offset,
+                          &nchars);
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->deleteSurroundings_.emplace_back(offset, nchars);
         } else if (g_strcmp0(member, "UpdateAuxiliaryText") == 0 ||
                    g_strcmp0(member, "HideAuxiliaryText") == 0) {
             std::lock_guard<std::mutex> lock(self->mutex_);
@@ -2273,6 +2506,12 @@ class EngineSignalRecorder {
         return lastSyncBarrier_;
     }
 
+    /** @brief DeleteSurroundingTextシグナルの受信履歴 (offset, nchars) を返す */
+    std::vector<std::pair<gint, guint>> deleteSurroundings() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return deleteSurroundings_;
+    }
+
     /** @brief 受信順に記録したUI系シグナル一覧のコピーを返す */
     std::vector<UiSignal> uiSignals() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2291,6 +2530,7 @@ class EngineSignalRecorder {
     int auxEventCount_ = 0;          ///< Aux更新・非表示シグナルの累計受信回数
     guint lastSyncBarrier_ = 0;      ///< 最後に受信したTestSyncBarrierの連番
     std::vector<UiSignal> uiSignals_;  ///< 受信順に記録したUI系シグナル列
+    std::vector<std::pair<gint, guint>> deleteSurroundings_;  ///< 受信したDeleteSurroundingTextの (offset, nchars) 一覧
 };
 
 bool pumpMainLoopUntil(const std::function<bool()>& done, std::chrono::milliseconds timeout) {
@@ -3728,6 +3968,885 @@ void testPreeditCursorPositionUiWiring() {
     std::cout << "preedit cursor position UI wiring: OK\n";
 }
 
+/**
+ * @brief 確定取消ホットキーの同期消費判定を検証する
+ *
+ * 取消窓保持中のアイドル時だけ投機的に消費し、窓なし・組成中・無効化時は消費しないことを確認する
+ */
+void testUndoCommitConsumeDecision() {
+    HazkeyFrontend::DecisionInput in;
+    in.profileLoaded = true;
+    in.undoCommit = HazkeyState::parseHotkey("", "Control+Alt+U");
+
+    // 取消窓が無ければアイドル時でも消費しない
+    in.hasPendingUndo = false;
+    assert(HazkeyFrontend::decideConsumeKey(
+               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
+
+    // 取消窓保持中のアイドル時は投機的に消費する
+    in.hasPendingUndo = true;
+    assert(HazkeyFrontend::decideConsumeKey(
+               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == TRUE);
+
+    // 組成中や候補フォーカス中は確定取消ホットキーとして消費しない
+    in.composing = true;
+    assert(HazkeyFrontend::decideConsumeKey(
+               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
+    in.composing = false;
+    in.listFocused = true;
+    assert(HazkeyFrontend::decideConsumeKey(
+               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
+    in.listFocused = false;
+
+    // 空設定 (無効化) では取消窓があっても消費しない
+    in.undoCommit = HazkeyState::HotkeySpec{};
+    assert(HazkeyFrontend::decideConsumeKey(
+               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
+    std::cout << "undo commit consume decision: OK\n";
+}
+
+/**
+ * @brief 実IBusEngineとpeer D-Bus接続でIBus確定取消の配線・非同期ゲート・競合保護・拒否/通信断を検証する
+ *
+ * 以下の系統を検証する
+ * 1. 全確定→確定後周辺テキスト一致→[Ctrl]+[Alt]+[U]でDeleteSurroundingTextと復元、リピート/解放抑止 (Escape後も維持)
+ * 2. 確定直後に確定後周辺テキストが未着でもゲートで待機し、遅延到着後にUndoと後続打鍵を順序どおり処理する
+ * 3. 別位置・非BMP・タイムアウト未着では削除せず転送して取消窓を失効させる
+ * 4. 候補選択時のstale拒否ではCommitTextせず再描画し、応答喪失では選択候補B+残り読みを1回だけ送出し再送しない
+ * 5. focusOutとパスワード欄切替がそれぞれ独立した有効な取消窓を破棄し、通常欄復帰でも復活しないこと
+ * 6. マウス移動で元位置へ戻しても取消窓が失効していること
+ * 7. Undo RPC待機中またはメインループ適用直前のカーソル移動・focusOutで削除・復元表示・再確定せずサーバ組成を破棄すること
+ * 8. ゲート待機中に届いたUndoキーのリピートがUndo成功時に抑止され漏れないこと
+ * 9. 右文脈ON＋無修飾の独自Undoキーでワーカー判定に従いUndoまたは通常入力となり、通常入力のリピートを落とさないこと
+ */
+void testUndoCommitUiAndAsyncGateWiring() {
+    char rootTemplate[] = "/tmp/hazkey-ibus-undo-ui-XXXXXX";
+    const char* root = mkdtemp(rootTemplate);
+    assert(root != nullptr);
+    setenv("XDG_RUNTIME_DIR", root, 1);
+    signal(SIGPIPE, SIG_IGN);
+    hazkey::frontend::setServerSpawner([](bool) {});
+    const std::string socketPath =
+        std::string(root) + "/hazkey-community-server." +
+        std::to_string(getuid()) + ".sock";
+
+    ibus_init();
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    GDBusConnection* connections[2] = {nullptr, nullptr};
+    for (int index = 0; index < 2; ++index) {
+        GError* error = nullptr;
+        GSocket* socket = g_socket_new_from_fd(fds[index], &error);
+        assert(socket != nullptr);
+        GSocketConnection* stream =
+            g_socket_connection_factory_create_connection(socket);
+        g_object_unref(socket);
+        gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
+        g_dbus_connection_new(
+            G_IO_STREAM(stream), guid,
+            index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
+                       : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
+            nullptr, nullptr,
+            [](GObject*, GAsyncResult* result, gpointer data) {
+                *static_cast<GDBusConnection**>(data) =
+                    g_dbus_connection_new_finish(result, nullptr);
+            },
+            &connections[index]);
+        g_free(guid);
+        g_object_unref(stream);
+    }
+    assert(pumpMainLoopUntil(
+        [&] { return connections[0] != nullptr && connections[1] != nullptr; },
+        std::chrono::milliseconds(5000)));
+
+    EngineSignalRecorder recorder;
+    const guint filterId = g_dbus_connection_add_filter(
+        connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
+    IBusEngine* engine = ibus_engine_new(
+        "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
+    assert(engine != nullptr);
+    struct MainLoopHold {
+        std::mutex mutex;
+        bool hold = false;
+        std::vector<std::function<void()>> held;
+    };
+    auto mainLoopHold = std::make_shared<MainLoopHold>();
+    auto scheduleOnIdle = [](std::function<void()> task) {
+        auto* heap = new std::function<void()>(std::move(task));
+        g_idle_add(
+            [](gpointer data) -> gboolean {
+                auto* fn = static_cast<std::function<void()>*>(data);
+                (*fn)();
+                delete fn;
+                return G_SOURCE_REMOVE;
+            },
+            heap);
+    };
+    hazkey::frontend::setMainLoopPoster(
+        [mainLoopHold, scheduleOnIdle](std::function<void()> task) {
+            {
+                std::lock_guard<std::mutex> lock(mainLoopHold->mutex);
+                if (mainLoopHold->hold) {
+                    mainLoopHold->held.push_back(std::move(task));
+                    return;
+                }
+            }
+            scheduleOnIdle(std::move(task));
+        });
+
+    {
+        SurroundingFakeServer server(socketPath);
+        server.setRightContext(false);
+        auto frontend = std::make_shared<HazkeyFrontend>(engine);
+        guint nextBarrier = 1;
+        const auto syncBarrier = [&] {
+            assert(pumpMainLoopUntil(
+                [&] { return frontend->pendingOpsForTest() == 0; },
+                std::chrono::milliseconds(5000)));
+            const guint id = nextBarrier++;
+            g_dbus_connection_emit_signal(
+                connections[0], nullptr, "/org/freedesktop/IBus/Engine/1",
+                "org.freedesktop.IBus.Engine", "TestSyncBarrier",
+                g_variant_new("(u)", id), nullptr);
+            assert(pumpMainLoopUntil(
+                [&] { return recorder.lastSyncBarrier() >= id; },
+                std::chrono::milliseconds(5000)));
+        };
+        const auto sendSurrounding = [&](const std::string& text, guint cursor,
+                                         guint anchor) {
+            IBusText* t = ibus_text_new_from_string(text.c_str());
+            g_object_ref_sink(t);
+            frontend->setSurroundingText(t, cursor, anchor);
+            g_object_unref(t);
+        };
+        const auto pressAndRelease = [&](guint keyval, guint keycode,
+                                         guint state = 0) {
+            const gboolean consumed =
+                frontend->processKeyEvent(keyval, keycode, state);
+            syncBarrier();
+            frontend->processKeyEvent(keyval, keycode,
+                                      state | IBUS_RELEASE_MASK);
+            syncBarrier();
+            return consumed;
+        };
+
+        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
+                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
+                                  IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
+        frontend->focusIn();
+        syncBarrier();
+
+        // 1. 全確定→純修飾キー維持→確定後周辺テキスト一致→[Ctrl]+[Alt]+[U]で削除・復元・Escape後も解放抑止
+        sendSurrounding("前", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        assert(recorder.commitTexts().size() == 1);
+        assert(recorder.commitTexts().back() == "愛");
+
+        // [Control_L]・[Alt_L]単独押下では取消窓を消さない
+        assert(frontend->processKeyEvent(IBUS_KEY_Control_L, 37, 0) == FALSE);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_Alt_L, 64, IBUS_CONTROL_MASK) == FALSE);
+        syncBarrier();
+        sendSurrounding("前愛", 2, 2);
+        syncBarrier();
+
+        // [Ctrl]+[Alt]+[U] 押下で即Undo成立
+        const guint undoMods = IBUS_CONTROL_MASK | IBUS_MOD1_MASK;
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 1);
+        assert(recorder.deleteSurroundings().back() == std::make_pair(-1, 1u));
+        assert(recorder.events().empty());
+        assert(server.romaji() == "ai");
+        // 押下中のリピートと、[Escape]を挟んだ後の解放もアプリへ漏れない
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        pressAndRelease(IBUS_KEY_Escape, 9);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        assert(recorder.events().empty());
+
+        // 2. 非同期周辺テキスト待ちゲート: 確定直後に確定前周辺テキストのまま[Ctrl]+[Alt]+[U]を押し、
+        //    待機中に後続キー[u]を打鍵してから遅延到着した確定後周辺テキストでUndoと後続打鍵が順に処理される
+        sendSurrounding("文", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        assert(recorder.commitTexts().back() == "愛");
+        // 確定後通知はまだ未着 ("文", 1, 1 のまま) で [Ctrl]+[Alt]+[U]
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(pumpMainLoopUntil(
+            [&] {
+                return frontend->surroundingGatePhaseForTest() ==
+                       HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+            },
+            std::chrono::milliseconds(5000)));
+        // 待機中に後続キー[u]を押下・解放 (ゲートキューに保持される)
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, IBUS_RELEASE_MASK) == TRUE);
+        // 確定後の周辺テキストが遅延到着 → Undo後に後続[u]が"ai"へ繋がり"aiu"になる
+        sendSurrounding("文愛", 2, 2);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 2);
+        assert(recorder.deleteSurroundings().back() == std::make_pair(-1, 1u));
+        assert(server.romaji() == "aiu");
+        assert(recorder.events().empty());
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        // 3. 確実な別位置・タイムアウト未着・非BMP絵文字では削除せず転送して窓を失効させる
+        sendSurrounding("文", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        sendSurrounding("文愛", 0, 0);  // カーソルが別位置 → setSurroundingTextの時点で取消窓が失効する
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == FALSE);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == FALSE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 2);  // 増えない
+        assert(recorder.events().empty());
+        // 窓が失効しているため、元の正しい位置へ戻ってもUndoは発動しない
+        sendSurrounding("文愛", 2, 2);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == FALSE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 2);
+
+        // バリア中に別位置の周辺テキスト通知と同時にUndoキーが押された場合は投機消費後にForwardKeyEventで転送する
+        sendSurrounding("文", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        sendSurrounding("文愛", 0, 0);  // syncBarrier前なのでpendingOps_ > 0 (バリア)
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == FALSE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 2);
+        assert(recorder.events().size() == 1);
+        assert(recorder.events()[0].keyval == IBUS_KEY_u);
+        assert((recorder.events()[0].state & IBUS_RELEASE_MASK) == 0);
+
+        // タイムアウト未着: 確定後通知が届かないまま50ms経過したら削除せず押下・解放を転送して窓を失効させる
+        sendSurrounding("遅", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        const size_t eventsBeforeTimeout = recorder.events().size();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(pumpMainLoopUntil(
+            [&] {
+                return frontend->surroundingGatePhaseForTest() ==
+                       HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+            },
+            std::chrono::milliseconds(5000)));
+        // ゲート待機中に解放も届く → タイムアウト後に押下・解放が順序どおりForwardKeyEventで転送される
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        assert(pumpMainLoopUntil(
+            [&] {
+                return frontend->surroundingGatePhaseForTest() ==
+                           HazkeyFrontend::SurroundingGateMachine::Phase::Idle &&
+                       frontend->pendingOpsForTest() == 0;
+            },
+            std::chrono::milliseconds(5000)));
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 2);
+        assert(recorder.events().size() == eventsBeforeTimeout + 2);
+        assert((recorder.events()[eventsBeforeTimeout].state &
+                IBUS_RELEASE_MASK) == 0);
+        assert((recorder.events()[eventsBeforeTimeout + 1].state &
+                IBUS_RELEASE_MASK) != 0);
+
+        // 非BMP絵文字を含む周辺テキストでは窓を作らず削除しない
+        sendSurrounding("😀", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        sendSurrounding("😀愛", 2, 2);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == FALSE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == 2);
+
+        // 4. 確定RPCの拒否・応答喪失・確定文字列が空の応答では、見えている文字列を1回だけ送出し、確定RPCを再送しない
+        // 確定文字列が空の応答は、同じバージョン番号のまま常駐した古いレイアウトのサーバの応答を新しいクライアントが読んだ形である
+        const auto expectSingleFallbackCommit =
+            [&](const std::function<void()>& injectFailure,
+                const std::function<void()>& commitKeys,
+                const std::string& expected) {
+                const size_t commitsBefore = recorder.commitTexts().size();
+                const int requestsBefore = server.commitCompositionRequests();
+                injectFailure();
+                commitKeys();
+                assert(recorder.commitTexts().size() == commitsBefore + 1);
+                assert(recorder.commitTexts().back() == expected);
+                assert(server.commitCompositionRequests() == requestsBefore + 1);
+            };
+        sendSurrounding("", 0, 0);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        expectSingleFallbackCommit(
+            [&] { server.setEmptyEchoNextCommit(true); },
+            [&] { pressAndRelease(IBUS_KEY_Return, 36); }, "愛");
+
+        server.setCandidates({{"候補A", "のこり"}, {"候補B", "のこり"}});
+        server.setSelectableCandidates(true);
+        const auto selectSecondCandidate = [&] {
+            pressAndRelease(IBUS_KEY_a, 38);
+            pressAndRelease(IBUS_KEY_Tab, 23);
+            pressAndRelease(IBUS_KEY_2, 11);
+        };
+        expectSingleFallbackCommit([&] { server.setRejectNextCommit(true); },
+                                   selectSecondCandidate, "候補Bのこり");
+        expectSingleFallbackCommit(
+            [&] { server.setDropNextCommitResponse(true); },
+            selectSecondCandidate, "候補Bのこり");
+        expectSingleFallbackCommit(
+            [&] { server.setEmptyEchoNextCommit(true); },
+            selectSecondCandidate, "候補Bのこり");
+
+        // 5. focusOut / パスワード欄切替はそれぞれ独立した有効な取消窓を破棄する
+        server.setCandidates({});
+        server.setSelectableCandidates(false);
+        const auto commitWithValidWindow = [&](const std::string& prefix) {
+            sendSurrounding(prefix, 1, 1);
+            syncBarrier();
+            pressAndRelease(IBUS_KEY_a, 38);
+            pressAndRelease(IBUS_KEY_i, 31);
+            pressAndRelease(IBUS_KEY_Return, 36);
+            sendSurrounding(prefix + "愛", 2, 2);
+            syncBarrier();
+        };
+
+        // 5a. focusOutで取消窓が破棄される
+        commitWithValidWindow("末");
+        frontend->focusOut();
+        syncBarrier();
+        frontend->focusIn();
+        syncBarrier();
+        sendSurrounding("末愛", 2, 2);
+        syncBarrier();
+        assert(pressAndRelease(IBUS_KEY_u, 30, undoMods) == FALSE);
+        assert(recorder.deleteSurroundings().size() == 2);
+
+        // 5b. 独立した有効な取消窓からパスワード欄へ切り替えると破棄され、通常欄へ戻っても復活しない
+        commitWithValidWindow("秘");
+        frontend->setContentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == FALSE);
+        assert(recorder.deleteSurroundings().size() == 2);
+        frontend->setContentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+        syncBarrier();
+        sendSurrounding("秘愛", 2, 2);
+        syncBarrier();
+        assert(pressAndRelease(IBUS_KEY_u, 30, undoMods) == FALSE);
+        assert(recorder.deleteSurroundings().size() == 2);
+
+        // 6. マウスによるカーソル移動で元位置へ戻しても取消窓は既に失効している
+        commitWithValidWindow("移");
+        sendSurrounding("移愛", 0, 0);
+        syncBarrier();
+        sendSurrounding("移愛", 2, 2);
+        syncBarrier();
+        assert(pressAndRelease(IBUS_KEY_u, 30, undoMods) == FALSE);
+        assert(recorder.deleteSurroundings().size() == 2);
+
+        // 7a. Undo RPC応答待ち中のカーソル移動 (別位置のまま / 同期なしで元位置へ復帰) と同フォーカス中止時の解放抑止
+        const auto runUndoRpcMoveRace = [&](const std::string& prefix,
+                                            bool moveBack) {
+            commitWithValidWindow(prefix);
+            const size_t deletesBefore = recorder.deleteSurroundings().size();
+            const size_t commitsBefore = recorder.commitTexts().size();
+            const size_t uiBefore = recorder.uiSignals().size();
+            const size_t eventsBefore = recorder.events().size();
+            server.blockNextUndo();
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+            assert(server.waitForBlockedUndo(std::chrono::milliseconds(5000)));
+            sendSurrounding(prefix + "愛", 0, 0);
+            if (moveBack) {
+                sendSurrounding(prefix + "愛", 2, 2);
+            }
+            server.releaseBlockedUndo();
+            syncBarrier();
+            // 同じ入力欄での押下中止では解放も抑止し、アプリへ漏らさない
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                             undoMods | IBUS_RELEASE_MASK) == TRUE);
+            syncBarrier();
+            assert(recorder.deleteSurroundings().size() == deletesBefore);
+            assert(recorder.commitTexts().size() == commitsBefore);
+            assert(recorder.uiSignals().size() == uiBefore);
+            assert(recorder.events().size() == eventsBefore);
+            assert(server.romaji().empty());
+            frontend->focusOut();
+            syncBarrier();
+            assert(recorder.commitTexts().size() == commitsBefore);
+            frontend->focusIn();
+            syncBarrier();
+        };
+        runUndoRpcMoveRace("競", /*moveBack=*/false);
+        runUndoRpcMoveRace("戻", /*moveBack=*/true);
+
+        // 7b. Undo RPC応答待ち中のfocusOutは削除・復元表示・再確定・転送せずサーバ組成を破棄する
+        commitWithValidWindow("離");
+        const size_t deletesBeforeFocusRace = recorder.deleteSurroundings().size();
+        const size_t commitsBeforeFocusRace = recorder.commitTexts().size();
+        const size_t uiBeforeFocusRace = recorder.uiSignals().size();
+        const size_t eventsBeforeFocusRace = recorder.events().size();
+        server.blockNextUndo();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(server.waitForBlockedUndo(std::chrono::milliseconds(5000)));
+        frontend->focusOut();
+        server.releaseBlockedUndo();
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforeFocusRace);
+        assert(recorder.commitTexts().size() == commitsBeforeFocusRace);
+        assert(recorder.events().size() == eventsBeforeFocusRace);
+        const auto focusRaceUi = recorder.uiSignals();
+        for (size_t i = uiBeforeFocusRace; i < focusRaceUi.size(); ++i) {
+            assert(focusRaceUi[i].kind == EngineSignalRecorder::UiKind::HideLookup ||
+                   focusRaceUi[i].kind == EngineSignalRecorder::UiKind::HidePreedit);
+        }
+        assert(server.romaji().empty());
+        frontend->focusIn();
+        syncBarrier();
+
+        // 7c. メインループidle適用直前のカーソル移動 (別位置のまま / 同期なしで元位置へ復帰)
+        const auto runUndoIdleMoveRace = [&](const std::string& prefix,
+                                             bool moveBack) {
+            commitWithValidWindow(prefix);
+            const size_t deletesBefore = recorder.deleteSurroundings().size();
+            const size_t commitsBefore = recorder.commitTexts().size();
+            const size_t uiBefore = recorder.uiSignals().size();
+            const size_t eventsBefore = recorder.events().size();
+            {
+                std::lock_guard<std::mutex> lock(mainLoopHold->mutex);
+                mainLoopHold->hold = true;
+                mainLoopHold->held.clear();
+            }
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+            assert(pumpMainLoopUntil(
+                [&] {
+                    std::lock_guard<std::mutex> lock(mainLoopHold->mutex);
+                    return mainLoopHold->held.size() >= 2;
+                },
+                std::chrono::milliseconds(5000)));
+            sendSurrounding(prefix + "愛", 0, 0);
+            if (moveBack) {
+                sendSurrounding(prefix + "愛", 2, 2);
+            }
+            std::vector<std::function<void()>> heldTasks;
+            {
+                std::lock_guard<std::mutex> lock(mainLoopHold->mutex);
+                mainLoopHold->hold = false;
+                heldTasks.swap(mainLoopHold->held);
+            }
+            for (auto& task : heldTasks) {
+                scheduleOnIdle(std::move(task));
+            }
+            syncBarrier();
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                             undoMods | IBUS_RELEASE_MASK) == TRUE);
+            syncBarrier();
+            assert(recorder.deleteSurroundings().size() == deletesBefore);
+            assert(recorder.commitTexts().size() == commitsBefore);
+            assert(recorder.uiSignals().size() == uiBefore);
+            assert(recorder.events().size() == eventsBefore);
+            assert(server.romaji().empty());
+            frontend->focusOut();
+            syncBarrier();
+            assert(recorder.commitTexts().size() == commitsBefore);
+            frontend->focusIn();
+            syncBarrier();
+        };
+        runUndoIdleMoveRace("遅", /*moveBack=*/false);
+        runUndoIdleMoveRace("復", /*moveBack=*/true);
+
+        // 7d. Undo受付後・RPC開始前にfocusInまたはカーソル往復が入った場合はUndo RPC・削除・復元表示・転送を一切行わない
+        //     移動なしの対照ケースではUndoが成立する
+        const auto commitWithConfigReload = [&](const std::string& prefix,
+                                                uint64_t rev) {
+            sendSurrounding(prefix, 1, 1);
+            syncBarrier();
+            pressAndRelease(IBUS_KEY_a, 38);
+            pressAndRelease(IBUS_KEY_i, 31);
+            server.setRevision(rev);  // 次応答で設定再読込を発生させ、Undo開始前のワーカーを止める
+            pressAndRelease(IBUS_KEY_Return, 36);
+            sendSurrounding(prefix + "愛", 2, 2);
+            syncBarrier();
+        };
+        commitWithConfigReload("境", 100);
+        const int undoReqsBeforeBoundary = server.undoLastCommitRequests();
+        const size_t deletesBeforeBoundary = recorder.deleteSurroundings().size();
+        const size_t uiBeforeBoundary = recorder.uiSignals().size();
+        const size_t eventsBeforeBoundary = recorder.events().size();
+        server.blockNextConfig();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(server.waitForBlockedContext(std::chrono::milliseconds(5000)));
+        frontend->focusIn();
+        server.releaseBlockedContext();
+        syncBarrier();
+        assert(server.undoLastCommitRequests() == undoReqsBeforeBoundary);
+        assert(recorder.deleteSurroundings().size() == deletesBeforeBoundary);
+        assert(recorder.events().size() == eventsBeforeBoundary);
+        const auto boundaryUi = recorder.uiSignals();
+        for (size_t i = uiBeforeBoundary; i < boundaryUi.size(); ++i) {
+            assert(boundaryUi[i].kind == EngineSignalRecorder::UiKind::HideLookup ||
+                   boundaryUi[i].kind == EngineSignalRecorder::UiKind::HidePreedit);
+        }
+
+        // 7e. RPC開始前のカーソル往復 (A→B→A) ではUndo RPC・削除・復元表示・転送ゼロ、移動なしなら成立
+        commitWithConfigReload("往", 101);
+        const int undoReqsBeforePreRpcMove = server.undoLastCommitRequests();
+        const size_t deletesBeforePreRpcMove = recorder.deleteSurroundings().size();
+        const size_t uiBeforePreRpcMove = recorder.uiSignals().size();
+        const size_t eventsBeforePreRpcMove = recorder.events().size();
+        server.blockNextConfig();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(server.waitForBlockedContext(std::chrono::milliseconds(5000)));
+        sendSurrounding("往愛", 0, 0);
+        sendSurrounding("往愛", 2, 2);
+        server.releaseBlockedContext();
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        assert(server.undoLastCommitRequests() == undoReqsBeforePreRpcMove);
+        assert(recorder.deleteSurroundings().size() == deletesBeforePreRpcMove);
+        assert(recorder.uiSignals().size() == uiBeforePreRpcMove);
+        assert(recorder.events().size() == eventsBeforePreRpcMove);
+
+        // 対照: 同じblockNextConfig経路で移動なしならUndoが成立する
+        commitWithConfigReload("無", 102);
+        const size_t deletesBeforePreRpcControl = recorder.deleteSurroundings().size();
+        server.blockNextConfig();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(server.waitForBlockedContext(std::chrono::milliseconds(5000)));
+        server.releaseBlockedContext();
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforePreRpcControl + 1);
+        assert(server.romaji() == "ai");
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        // 7f. 設定変更直後の新しいUndoキー ([Ctrl]+[Alt]+[J]) は素通しと削除が両立しない (投機消費してUndoする)
+        sendSurrounding("変", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        server.setUndoCommitHotkey(std::string("Control+Alt+J"));  // revisionも進む
+        pressAndRelease(IBUS_KEY_Return, 36);
+        sendSurrounding("変愛", 2, 2);
+        syncBarrier();
+        const size_t deletesBeforeRebind = recorder.deleteSurroundings().size();
+        const size_t eventsBeforeRebind = recorder.events().size();
+        assert(frontend->processKeyEvent(IBUS_KEY_j, 44, undoMods) == TRUE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforeRebind + 1);
+        assert(server.romaji() == "ai");
+        assert(frontend->processKeyEvent(IBUS_KEY_j, 44,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        assert(recorder.events().size() == eventsBeforeRebind);
+        pressAndRelease(IBUS_KEY_Escape, 9);
+        // 確定後に設定が変わって同期判定がFALSEで素通ししたキーでは、ワーカーもUndoを実行しない
+        commitWithValidWindow("素");
+        server.setUndoCommitHotkey(std::string("Control+Alt+K"));
+        const size_t deletesBeforePassthrough = recorder.deleteSurroundings().size();
+        assert(frontend->processKeyEvent(IBUS_KEY_k, 45, undoMods) == FALSE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforePassthrough);
+
+        // 確定応答の完了通知より前 (pendingOps_>0・旧ホットキーのまま) に新Undoキーとリピート・解放が届いた場合:
+        // 未着ならUndoCommit待機へ入り、一致済みなら1回だけ削除してリピート・解放を転送しない
+        struct ScopedGateTimeout {
+            explicit ScopedGateTimeout(guint ms) {
+                HazkeyFrontend::setSurroundingGateTimeoutMsForTest(ms);
+            }
+            ~ScopedGateTimeout() {
+                HazkeyFrontend::setSurroundingGateTimeoutMsForTest(0);
+            }
+        };
+        const auto runBlockedCommitRebind = [&](const std::string& prefix,
+                                                bool preSendPostCommit) {
+            ScopedGateTimeout longTimeout(5000);
+            server.setUndoCommitHotkey(std::string("Control+Alt+U"));
+            frontend->focusOut();
+            syncBarrier();
+            frontend->focusIn();
+            syncBarrier();
+            sendSurrounding(prefix, 1, 1);
+            syncBarrier();
+            pressAndRelease(IBUS_KEY_a, 38);
+            pressAndRelease(IBUS_KEY_i, 31);
+            server.setUndoCommitHotkey(std::string("Control+Alt+J"));
+            server.blockNextCommit();
+            const size_t deletesBefore = recorder.deleteSurroundings().size();
+            const size_t eventsBefore = recorder.events().size();
+            assert(frontend->processKeyEvent(IBUS_KEY_Return, 36, 0) == TRUE);
+            assert(server.waitForBlockedContext(std::chrono::milliseconds(5000)));
+            assert(frontend->processKeyEvent(IBUS_KEY_Return, 36,
+                                             IBUS_RELEASE_MASK) == TRUE);
+            if (preSendPostCommit) {
+                sendSurrounding(prefix + "愛", 2, 2);
+            }
+            // 確定完了通知がメインループへ戻る前に新ホットキー[Ctrl]+[Alt]+[J]とリピート・解放を投入する
+            assert(frontend->processKeyEvent(IBUS_KEY_j, 44, undoMods) == TRUE);
+            assert(frontend->processKeyEvent(IBUS_KEY_j, 44, undoMods) == TRUE);
+            assert(frontend->processKeyEvent(IBUS_KEY_j, 44,
+                                             undoMods | IBUS_RELEASE_MASK) == TRUE);
+            server.releaseBlockedContext();
+            if (!preSendPostCommit) {
+                assert(pumpMainLoopUntil(
+                    [&] {
+                        return frontend->surroundingGatePhaseForTest() ==
+                               HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+                    },
+                    std::chrono::milliseconds(5000)));
+                sendSurrounding(prefix + "愛", 2, 2);
+            }
+            syncBarrier();
+            assert(recorder.deleteSurroundings().size() == deletesBefore + 1);
+            assert(server.romaji() == "ai");
+            assert(recorder.events().size() == eventsBefore);
+            pressAndRelease(IBUS_KEY_Escape, 9);
+        };
+        runBlockedCommitRebind("切", /*preSendPostCommit=*/false);
+        runBlockedCommitRebind("即", /*preSendPostCommit=*/true);
+
+        // 元の既定ホットキーへ戻す
+        server.setUndoCommitHotkey(std::string("Control+Alt+U"));
+        frontend->focusOut();
+        syncBarrier();
+        frontend->focusIn();
+        syncBarrier();
+
+        // 8. ゲート待機中のUndoリピート抑止と、確定前通知の再送で待機を継続すること (制御可能な期限で検証)
+        {
+            ScopedGateTimeout longTimeout(5000);
+
+            sendSurrounding("重", 1, 1);
+            syncBarrier();
+            pressAndRelease(IBUS_KEY_a, 38);
+            pressAndRelease(IBUS_KEY_i, 31);
+            pressAndRelease(IBUS_KEY_Return, 36);
+            const size_t eventsBeforeGatedRepeat = recorder.events().size();
+            const size_t deletesBeforeGatedRepeat = recorder.deleteSurroundings().size();
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+            assert(pumpMainLoopUntil(
+                [&] {
+                    return frontend->surroundingGatePhaseForTest() ==
+                           HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+                },
+                std::chrono::milliseconds(5000)));
+            // 確定前通知の再送が届いても待機を継続する
+            sendSurrounding("重", 1, 1);
+            while (g_main_context_iteration(nullptr, FALSE)) {
+            }
+            assert(frontend->surroundingGatePhaseForTest() ==
+                   HazkeyFrontend::SurroundingGateMachine::Phase::Waiting);
+            // 確定後周辺テキストが到着する前にリピート押下が届く
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+            sendSurrounding("重愛", 2, 2);
+            syncBarrier();
+            assert(recorder.deleteSurroundings().size() == deletesBeforeGatedRepeat + 1);
+            assert(server.romaji() == "ai");
+            // 成功後にさらに届くリピートと解放も抑止される
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+            assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                             undoMods | IBUS_RELEASE_MASK) == TRUE);
+            syncBarrier();
+            assert(recorder.events().size() == eventsBeforeGatedRepeat);
+            pressAndRelease(IBUS_KEY_Escape, 9);
+        }
+
+        // 10. 最初のChecking中にEnter→Undo→リピート→解放を投入してもUndo待機と抑止が機能する
+        frontend->focusOut();
+        syncBarrier();
+        const size_t deletesBeforeHeldUndo = recorder.deleteSurroundings().size();
+        const size_t eventsBeforeHeldUndo = recorder.events().size();
+        frontend->focusIn();  // syncBarrier前なのでprofileLoaded_==false
+        sendSurrounding("組", 1, 1);
+        assert(frontend->processKeyEvent(IBUS_KEY_a, 38, 0) == TRUE);
+        assert(frontend->surroundingGatePhaseForTest() ==
+               HazkeyFrontend::SurroundingGateMachine::Phase::Checking);
+        assert(frontend->processKeyEvent(IBUS_KEY_a, 38, IBUS_RELEASE_MASK) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_i, 31, 0) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_i, 31, IBUS_RELEASE_MASK) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_Return, 36, 0) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_Return, 36, IBUS_RELEASE_MASK) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, undoMods) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30,
+                                         undoMods | IBUS_RELEASE_MASK) == TRUE);
+        assert(pumpMainLoopUntil(
+            [&] {
+                return frontend->surroundingGatePhaseForTest() ==
+                       HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+            },
+            std::chrono::milliseconds(5000)));
+        sendSurrounding("組愛", 2, 2);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforeHeldUndo + 1);
+        assert(server.romaji() == "ai");
+        assert(recorder.events().size() == eventsBeforeHeldUndo);
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        // 9. 右文脈ON + 無修飾の独自Undoキー("u"): 待機後はワーカー判定に従いUndoが走り、
+        //    取消窓が無いバリア中の通常入力ではリピートを飲み込まない
+        server.setRightContext(true);
+        server.setUndoCommitHotkey(std::string("u"));
+        frontend->focusOut();
+        syncBarrier();
+        frontend->focusIn();
+        syncBarrier();
+        sendSurrounding("右", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        const size_t deletesBeforeCustomUndo = recorder.deleteSurroundings().size();
+        // 確定前通知のまま無修飾[u]を押下 → ワーカーがUndoCommit待機を返し、遅延到着後にUndoが走る
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        assert(pumpMainLoopUntil(
+            [&] {
+                return frontend->surroundingGatePhaseForTest() ==
+                       HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+            },
+            std::chrono::milliseconds(5000)));
+        sendSurrounding("右愛", 2, 2);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforeCustomUndo + 1);
+        assert(server.romaji() == "ai");
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        // 取消窓が無い状態でバリア中に無修飾[u]を通常入力＋リピートしても、リピートが飲み込まれず"uu"になる
+        sendSurrounding("右", 1, 1);
+        syncBarrier();
+        frontend->setCursorLocation(10, 20, 1, 16);  // pendingOps_ > 0 でバリアを作る
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        assert(server.romaji() == "uu");
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        // 右文脈ON・周辺テキスト未着・取消窓なしでは無修飾[u]がFirstInput待機になり通常入力される
+        frontend->reset();
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        assert(pumpMainLoopUntil(
+            [&] {
+                return frontend->surroundingGatePhaseForTest() ==
+                       HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+            },
+            std::chrono::milliseconds(5000)));
+        sendSurrounding("先", 1, 1);
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, IBUS_RELEASE_MASK) == FALSE);
+        syncBarrier();
+        assert(server.romaji() == "u");
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        // 11. ibus-daemonは前回と同じ周辺テキストを再転送しないため、境界の後に値が届かなくても
+        //     最後に届いた値の写しを基準に取消できる
+        //     (a) 空の文書: 境界の後に何も届かず、右文脈の待機が期限切れになってから組成を始める
+        const auto waitGateIdleAfterWaiting = [&] {
+            assert(pumpMainLoopUntil(
+                [&] {
+                    return frontend->surroundingGatePhaseForTest() ==
+                           HazkeyFrontend::SurroundingGateMachine::Phase::Waiting;
+                },
+                std::chrono::milliseconds(5000)));
+            assert(pumpMainLoopUntil(
+                [&] {
+                    return frontend->surroundingGatePhaseForTest() ==
+                           HazkeyFrontend::SurroundingGateMachine::Phase::Idle;
+                },
+                std::chrono::milliseconds(5000)));
+            syncBarrier();
+        };
+        sendSurrounding("", 0, 0);
+        syncBarrier();
+        frontend->reset();
+        syncBarrier();
+        assert(frontend->processKeyEvent(IBUS_KEY_a, 38, 0) == TRUE);
+        waitGateIdleAfterWaiting();
+        frontend->processKeyEvent(IBUS_KEY_a, 38, IBUS_RELEASE_MASK);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        assert(recorder.commitTexts().back() == "愛");
+        sendSurrounding("愛", 1, 1);
+        syncBarrier();
+        const size_t deletesBeforeMirrorUndo = recorder.deleteSurroundings().size();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforeMirrorUndo + 1);
+        assert(recorder.deleteSurroundings().back() == std::make_pair(-1, 1u));
+        assert(server.romaji() == "ai");
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        //     (b) Kate型: 組成中の通知にpreeditが混入し、確定直前の値が確定後の期待値と同じになる
+        //         確定後はpreeditを除いた中間の値が届いてから、確定後の値が届く
+        sendSurrounding("前", 1, 1);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        sendSurrounding("前愛", 2, 2);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_Return, 36);
+        assert(recorder.commitTexts().back() == "愛");
+        sendSurrounding("前", 1, 1);
+        syncBarrier();
+        sendSurrounding("前愛", 2, 2);
+        syncBarrier();
+        const size_t deletesBeforeKateUndo = recorder.deleteSurroundings().size();
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, 0) == TRUE);
+        syncBarrier();
+        assert(recorder.deleteSurroundings().size() == deletesBeforeKateUndo + 1);
+        assert(recorder.deleteSurroundings().back() == std::make_pair(-1, 1u));
+        assert(server.romaji() == "ai");
+        assert(frontend->processKeyEvent(IBUS_KEY_u, 30, IBUS_RELEASE_MASK) == TRUE);
+        syncBarrier();
+        pressAndRelease(IBUS_KEY_Escape, 9);
+
+        frontend->focusOut();
+        syncBarrier();
+        frontend->retire();
+        syncBarrier();
+    }
+    hazkey::frontend::setMainLoopPoster(nullptr);
+    g_dbus_connection_remove_filter(connections[1], filterId);
+    g_object_unref(engine);
+    for (GDBusConnection* connection : connections) {
+        g_dbus_connection_close_sync(connection, nullptr, nullptr);
+        g_object_unref(connection);
+    }
+    rmdir(root);
+    std::cout << "undo commit UI and async gate wiring: OK\n";
+}
+
 }  // namespace
 
 /**
@@ -3779,6 +4898,8 @@ int main() {
     testKeypadInputWiring();
     testKeypadPassthroughCommitUiWiring();
     testPreeditCursorPositionUiWiring();
+    testUndoCommitConsumeDecision();
+    testUndoCommitUiAndAsyncGateWiring();
     std::cout << "\nAll HazkeyState candidate-index tests passed.\n";
     return 0;
 }

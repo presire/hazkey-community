@@ -101,6 +101,8 @@ final class PerfProbe: @unchecked Sendable {
         case .reloadZenzaiModel: return "reloadZenzaiModel"
         case .getDefaultProfile: return "getDefaultProfile"
         case .toggleZenzai: return "toggleZenzai"
+        case .commitComposition: return "commitComposition"
+        case .undoLastCommit: return "undoLastCommit"
         case .getLearningHistory, .deleteLearningEntries, .deleteCandidateLearningData, .none:
             return "none"
         }

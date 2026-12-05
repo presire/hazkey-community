@@ -48,6 +48,15 @@ LiveSurroundingText readLiveSurroundingText(InputContext* ic) {
     return live;
 }
 
+/** @brief 選択が無いライブ値を確定取消の基準にする (使えなければ基準を持たない) */
+std::optional<hazkey::frontend::SurroundingSnapshot> undoBaseFromLive(
+    const LiveSurroundingText& live) {
+    if (!live.available || live.cursor != live.anchor) {
+        return std::nullopt;
+    }
+    return hazkey::frontend::SurroundingSnapshot{live.text, live.cursor};
+}
+
 }  // namespace
 
 /** @brief 入力状態を初期化して、サーバ側の組成を開始する */
@@ -125,6 +134,26 @@ void HazkeyState::keyEvent(KeyEvent& event) {
     secureInputDiscarded_ = false;
     FCITX_DEBUG() << "HazkeyState keyEvent";
 
+    // 確定取消に使ったキーは解放まで押下・リピートを消費し、アプリケーションへ素通ししない
+    if (undoKeyConsumed_) {
+        const uint32_t code =
+            static_cast<uint32_t>(std::max(0, event.rawKey().code()));
+        const bool sameKey =
+            (undoKeyCode_ != 0 && code != 0)
+                ? (code == undoKeyCode_)
+                : (undoKeySym_ != FcitxKey_None &&
+                   event.key().sym() == undoKeySym_);
+        if (sameKey) {
+            if (event.isRelease()) {
+                undoKeyConsumed_ = false;
+                undoKeyCode_ = 0;
+                undoKeySym_ = FcitxKey_None;
+            }
+            event.filterAndAccept();
+            return;
+        }
+    }
+
     if (!event.isRelease() && event.key().sym() != FcitxKey_Shift_L && event.key().sym() != FcitxKey_Shift_R) {
         shiftPressedAlone_ = false;
     }
@@ -141,6 +170,27 @@ void HazkeyState::keyEvent(KeyEvent& event) {
         if (event.key().check(zenzaiToggleHotkey_)) {
             handleZenzaiToggle();
             event.filterAndAccept();
+            return;
+        }
+        const bool hasActiveComposition =
+            !preedit_.text().empty() ||
+            ic_->inputPanel().candidateList() != nullptr;
+        if (undoCommitHotkey_.isValid() &&
+            event.key().check(undoCommitHotkey_) && lastCommit_.has_value() &&
+            !hasActiveComposition && !isSecureInput()) {
+            const auto live = readLiveSurroundingText(ic_);
+            if (live.available &&
+                hazkey::frontend::matchesPostCommitSurrounding(
+                    *lastCommit_, live.text, live.cursor, live.anchor,
+                    shouldRejectNonBmpForUndo())) {
+                handleUndoLastCommit(event);
+            } else if (!live.available || live.cursor != live.anchor ||
+                       !hazkey::frontend::isStalePreCommitSurrounding(
+                           *lastCommit_, live.text, live.cursor, live.anchor)) {
+                // 非対応・選択あり・カーソル位置や内容の変化が確実な場合は取消窓を失効させる
+                // 確定前のライブ値のままの未着通知だけは窓を維持する
+                lastCommit_.reset();
+            }
             return;
         }
     }
@@ -232,12 +282,16 @@ void HazkeyState::noPreeditKeyEvent(KeyEvent& event) {
         default:
             // IMEの素通りのテンキーの文字キーは、入力可能なキーとして扱わずにアプリケーションへ渡す
             if (const auto input = composingInputForEvent(event)) {
+                lastCommit_.reset();
                 updateSurroundingText();
                 engine_->server().inputChar(input->text, input->bypassKeymap);
                 // 表示専用の更新を間引き、連続入力時の候補再描画をまとめる
                 // 状態を変更するinputCharは同期実行し、遅延させない
                 scheduleCandidateRefresh(/*isSuggest=*/true);
                 setHiraganaAUX();
+            } else if (event.key().isModifier()) {
+                // [Ctrl]や[Alt]等の純修飾キー単独押下では取消窓と持ち越し文脈を維持する
+                return event.filter();
             } else {
                 reset();
                 // 転送したキーで入力先のカーソルや内容が変わり得るため、確定時から持ち越した周辺テキストを捨てる
@@ -271,14 +325,32 @@ void HazkeyState::preeditKeyEvent(
         case FcitxKey_KP_Enter: {
             // 古いpreeditではなく最新の組成を確定できるよう、保留中の更新を反映する
             flushPendingRefresh();
-            const std::string committed = preedit_.text();
-            preedit_.commitPreedit();
-            if (livePreeditIndex_ >= 0) {
-                engine_->server().completePrefix(livePreeditIndex_);
+            const std::string committed = preedit_.commitText();
+            const auto preLive = readLiveSurroundingText(ic_);
+            const auto preUndoBase = surroundingFreeze_.frozen()
+                                         ? surroundingFreeze_.undoBaseContext()
+                                         : undoBaseFromLive(preLive);
+            const auto kind = (livePreeditIndex_ >= 0)
+                                  ? hazkey::commands::COMMIT_LIVE
+                                  : hazkey::commands::COMMIT_RAW;
+            const auto result = engine_->server().commitComposition(
+                kind, livePreeditIndex_, committed);
+            if (result && result->is_full_commit()) {
+                finishFullCommit(committed, preLive.text, preLive.cursor,
+                                 preLive.anchor, preLive.available,
+                                 preUndoBase);
+            } else if (result) {
+                ic_->commitString(committed);
+                surroundingFreeze_.appendCommitted(committed);
+                lastCommit_.reset();
+                isClauseBoundaryAdjusting_ = false;
+                showNonPredictCandidateList(false);
+            } else {
+                // 確定RPCが失敗した場合は再送せず、表示中の全体文字列を送出して初期化する
+                ic_->commitString(committed);
+                surroundingFreeze_.appendCommitted(committed);
+                reset();
             }
-            // 確定直後のアプリの周辺テキストは確定を反映していないため、次の組成の左文脈へ確定文字を残す
-            surroundingFreeze_.appendCommitted(committed);
-            reset();
             break;
         }
         case FcitxKey_BackSpace:
@@ -586,17 +658,31 @@ void HazkeyState::candidateKeyEvent(
 /** @brief 選択候補の先頭文節を確定して、残りの組成を更新する */
 void HazkeyState::candidateCompleteHandler(
     std::shared_ptr<HazkeyCandidateList> candidateList) {
-    auto preedit =
-        candidateList->getCandidate(candidateList->cursorIndex()).getPreedit();
-    // 確定直後は周辺テキストを正しく取得できないため、確定前に文字列を追加して反映する
-    updateSurroundingText(preedit[0]);
-    engine_->server().completePrefix(candidateList->globalCursorIndex());
-    ic_->commitString(preedit[0]);
-    if (preedit.size() > 1) {
-        isClauseBoundaryAdjusting_ = false;
-        showNonPredictCandidateList(false);
-    } else {
-        reset();
+    const auto preLive = readLiveSurroundingText(ic_);
+    const auto preUndoBase = surroundingFreeze_.frozen()
+                                 ? surroundingFreeze_.undoBaseContext()
+                                 : undoBaseFromLive(preLive);
+    const auto dispatch = executeCandidateCommit(
+        ic_, engine_->server(), *candidateList, preedit_);
+    switch (dispatch.action) {
+        case CandidateCommitAction::PartialCommitted:
+            // 部分確定では残り組成のZenzai左文脈を更新して次文節の候補へ進む
+            updateSurroundingText(dispatch.committedText);
+            ic_->commitString(dispatch.committedText);
+            lastCommit_.reset();
+            isClauseBoundaryAdjusting_ = false;
+            showNonPredictCandidateList(false);
+            break;
+        case CandidateCommitAction::FullCommitted:
+            finishFullCommit(dispatch.committedText, preLive.text,
+                             preLive.cursor, preLive.anchor, preLive.available,
+                             preUndoBase);
+            break;
+        case CandidateCommitAction::FallbackCommitted:
+            // executeCandidateCommit内で選択候補と残り読みを1回だけ送出済み
+            surroundingFreeze_.appendCommitted(dispatch.committedText);
+            reset();
+            break;
     }
 }
 
@@ -608,7 +694,8 @@ void HazkeyState::updateSurroundingText(std::string appendText) {
     // 組成開始時に未着の場合は空の内容で固定して、後から届くpreedit混入済みの値を採用しない
     // cursor() / anchor()は符号点単位のため、選択範囲の除去とappendの挿入を行い、符号点単位のアンカーを共通の純関数で求める
     const auto live = readLiveSurroundingText(ic_);
-    const auto snapshot = surroundingFreeze_.resolve(live.text, live.cursor, live.anchor, appendText);
+    const auto snapshot = surroundingFreeze_.resolve(
+        live.text, live.cursor, live.anchor, appendText, undoBaseFromLive(live));
     engine_->server().setContext(snapshot.text, snapshot.anchor);
 }
 
@@ -636,6 +723,10 @@ void HazkeyState::loadServerProfile() {
     kanaCycleHotkey_ = profile.has_kana_cycle_hotkey()
                            ? Key(profile.kana_cycle_hotkey())
                            : Key("Muhenkan");
+    // 確定取消キーも同様に、欠落時は既定値を使い、空文字列の場合は無効にする
+    undoCommitHotkey_ = profile.has_undo_commit_hotkey()
+                            ? Key(profile.undo_commit_hotkey())
+                            : Key("Control+Alt+U");
     candidateDigitSelectAndCommit_ = true;
     if (profile.has_candidate_digit_key_action()) {
         switch (profile.candidate_digit_key_action()) {
@@ -691,6 +782,7 @@ void HazkeyState::handleLiveConvertToggle([[maybe_unused]] KeyEvent& event) {
         sharedRemembered = prevRemembered;
         return;
     }
+    lastCommit_.reset();
 
 #if defined(HAZKEY_HAS_SHOW_CUSTOM_IM_INFO)
     // 一時通知APIは、Fcitx 5.1.11以降で利用できる
@@ -721,6 +813,7 @@ void HazkeyState::handleZenzaiToggle() {
     if (!enabled.has_value()) {
         return;
     }
+    lastCommit_.reset();
 #if defined(HAZKEY_HAS_SHOW_CUSTOM_IM_INFO)
     engine_->instance()->showCustomInputMethodInformation(ic_, enabled.value() ? _("Neural conversion enabled") : _("Neural conversion disabled"));
 #else
@@ -1227,24 +1320,132 @@ void HazkeyState::setHiraganaAUX() {
     ic_->inputPanel().setAuxUp(composingTextWithCursorToFcitxText(parts));
 }
 
-/** @brief 組成・候補表示・保留中の表示更新を初期状態へ戻す */
-void HazkeyState::reset() {
-    FCITX_DEBUG() << "HazkeyState reset";
+/** @brief パスワード・機密入力欄かどうかを返す */
+bool HazkeyState::isSecureInput() const {
+    const auto flags = ic_->capabilityFlags();
+    return flags.test(CapabilityFlag::Password) ||
+           flags.test(CapabilityFlag::Sensitive);
+}
 
+/** @brief 確定取消で非BMP符号点を拒否すべきフロントエンドかを返す */
+bool HazkeyState::shouldRejectNonBmpForUndo() const {
+    const auto frontend = ic_->frontendName();
+    return frontend.empty() || frontend == "ibus" || frontend == "fcitx4";
+}
+
+/** @brief 全確定後の送出・UIリセット・取消窓記録を共通処理する */
+void HazkeyState::finishFullCommit(
+    const std::string& outText, const std::string& preLiveText,
+    int preLiveCursor, int preLiveAnchor, bool preLiveAvailable,
+    const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase) {
+    ic_->commitString(outText);
+    surroundingFreeze_.appendCommitted(outText);
+    resetUiKeepPendingCommit();
+    lastCommit_.reset();
+    if (!isSecureInput() && preLiveAvailable &&
+        preLiveCursor == preLiveAnchor && preUndoBase.has_value()) {
+        // 組成開始時に固定し部分確定も積んだ文脈を基準にする (Kate等のpreedit混入や部分確定直後の通知遅延に備える)
+        lastCommit_ = hazkey::frontend::makeLastCommitWindow(
+            preUndoBase->text, preUndoBase->anchor, preUndoBase->anchor,
+            outText, shouldRejectNonBmpForUndo(), preLiveText, preLiveCursor,
+            preLiveAnchor);
+        if (lastCommit_) {
+            lastCommit_->preCommitFrozenContext = *preUndoBase;
+        }
+    }
+}
+
+/** @brief 直前の全確定を取り消し、確定前の組成状態へ復元する */
+bool HazkeyState::handleUndoLastCommit(KeyEvent& event) {
+    if (!lastCommit_.has_value()) {
+        return false;
+    }
+    const bool liveConvertEnabled =
+        cachedAutoConvertMode_ !=
+        hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED;
+    auto res = engine_->server().undoLastCommit(lastCommit_->committedText,
+                                                liveConvertEnabled);
+    if (!res.has_value() ||
+        res->committed_text() != lastCommit_->committedText ||
+        res->delete_code_points() != lastCommit_->deleteCodePoints) {
+        lastCommit_.reset();
+        return false;
+    }
+
+    const auto window = *lastCommit_;
+    lastCommit_.reset();
+    ic_->deleteSurroundingText(-window.deleteCodePoints,
+                               window.deleteCodePoints);
+    surroundingFreeze_.restoreContext(window.preCommitFrozenContext.text,
+                                      window.preCommitFrozenContext.anchor);
+
+    hazkey::frontend::ComposingTextWithCursor parts;
+    parts.before = res->hiragana_with_cursor().beforecursosr();
+    parts.onCursor = res->hiragana_with_cursor().oncursor();
+    parts.after = res->hiragana_with_cursor().aftercursor();
+
+    isDirectConversionMode_ = false;
+    isClauseBoundaryAdjusting_ = false;
+    livePreeditIndex_ = -1;
+    cancelPendingRefresh();
+    ic_->inputPanel().reset();
+    preedit_.setRawPreeditWithCaret(
+        hazkey::frontend::composingTextOf(parts),
+        static_cast<int>(hazkey::frontend::caretByteOffset(parts)));
+
+    const bool isNormalMode =
+        res->restored_input_mode() !=
+        hazkey::commands::CurrentInputModeInfo_InputMode_DIRECT;
+    if (liveConvertEnabled && isNormalMode &&
+        hazkey::frontend::cursorAtEnd(parts)) {
+        auto suggest = engine_->server().getCandidates(/*isSuggest=*/true);
+        if (!suggest.live_text().empty() || suggest.candidates_size() > 0) {
+            currentListIsSuggest_ = true;
+            if (showCandidateList(suggest) &&
+                engine_->config().showTabToSelect.value()) {
+                setAuxDownText(std::string(_("[Press Tab to Select]")));
+            } else {
+                setAuxDownText(std::nullopt);
+            }
+        } else {
+            setAuxDownText(std::nullopt);
+        }
+    } else {
+        setAuxDownText(std::nullopt);
+    }
+    setHiraganaAUX();
+
+    undoKeyConsumed_ = true;
+    undoKeyCode_ = static_cast<uint32_t>(std::max(0, event.rawKey().code()));
+    undoKeySym_ = event.key().sym();
+    event.filterAndAccept();
+    return true;
+}
+
+/** @brief サーバ側の保留確定を維持したままUIとローカル状態をリセットする */
+void HazkeyState::resetUiKeepPendingCommit() {
     isDirectConversionMode_ = false;
     livePreeditIndex_ = -1;
     isClauseBoundaryAdjusting_ = false;
     currentListIsSuggest_ = false;
 
-    // reset()は、オブジェクト破棄なしに多数のキー処理やactivate() / deactivate()から呼ばれる
+    // reset()はオブジェクト破棄なしに多数のキー処理やactivate()/deactivate()から呼ばれる
     // RAIIだけに頼らず保留中の更新を明示的に取り消す
     cancelPendingRefresh();
     // 確定直後のアプリの周辺テキストは確定を反映しておらず、Kateでは組成中のpreedit混入済みの値のままのことがある
     // 固定内容 (確定文字を含む) を次の組成へ持ち越して、アプリが周辺テキストを報告し直したらライブ値を使用する
     const auto live = readLiveSurroundingText(ic_);
     surroundingFreeze_.finish(live.available, live.text, live.cursor, live.anchor);
-    engine_->server().newComposingText();
     ic_->inputPanel().reset();
+}
+
+/** @brief 組成・候補表示・保留中の表示更新を初期状態へ戻す */
+void HazkeyState::reset() {
+    FCITX_DEBUG() << "HazkeyState reset";
+
+    lastCommit_.reset();
+    resetUiKeepPendingCommit();
+    engine_->server().newComposingText();
 }
 
 bool HazkeyState::discardForSecureInput() {

@@ -57,6 +57,25 @@ enum DisplayedCandidate {
     ///
     /// 学習は行わず、共有の学習dirtyフラグも変更しない
     case fromSymbol(word: String, composingCount: ComposingCount)
+
+    /// クライアントへ返した候補表記
+    ///
+    /// CommitCompositionの一致検証で、クライアントが指定した確定文字列と比較する
+    ///
+    /// - Note: 変換エンジン由来の候補は候補の表記を返し、注入候補は注入した単語を返す
+    var surfaceText: String {
+        switch self {
+        case .fromConverter(let candidate): return candidate.text
+        case .fromTypoCorrection(let candidate, _, _): return candidate.text
+        case .fromUserDict(let word),
+             .fromDateProvider(let word, _),
+             .fromKanaNumberProvider(let word, _),
+             .fromEmoji(let word, _),
+             .fromPostalCode(let word, _),
+             .fromSymbol(let word, _):
+            return word
+        }
+    }
 }
 
 /// 郵便番号辞書の読み込み状態
@@ -310,6 +329,26 @@ class HazkeySharedResources {
     /// 学習削除時は要求元だけでなく全セッションの変換キャッシュを無効化して、削除済みエントリが他のクライアントの候補に再び現れないようにする
     private var liveConversionSessionIDs: Set<KanaKanjiConverter.ConversionSessionID> = []
 
+    /// 弱参照で保持する接続ごとのサーバ状態
+    ///
+    /// 全接続の保留中確定を一括で解決・破棄するために使う
+    ///
+    /// - Note: 切断済みの接続を解放できるよう、サーバ状態は強参照で保持しない
+    private final class WeakServerState {
+        /// 弱参照で保持する接続先のサーバ状態
+        weak var value: HazkeyServerState?
+
+        /// サーバ状態を弱参照で保持する
+        ///
+        /// - Parameter value: 保持するサーバ状態
+        init(_ value: HazkeyServerState) { self.value = value }
+    }
+
+    /// 接続中の全サーバ状態
+    ///
+    /// 参照は弱参照のため、切断済みの接続は次の一括処理で取り除かれる
+    private var activeStates: [WeakServerState] = []
+
     // MARK: ログの間引き
 
     /// 学習メモリ照会の失敗を最後にログへ出力した時刻
@@ -434,6 +473,9 @@ class HazkeySharedResources {
             ),
             options: learningInitializationOptions
         )
+        self.serverConfig.onBeforeSaveConfig = { [weak self] in
+            self?.settleAllPendingCommits()
+        }
     }
 
     /// 接続の変換セッションを、学習削除時のキャッシュ無効化対象として登録する
@@ -448,6 +490,47 @@ class HazkeySharedResources {
     /// - Parameter id: 登録を解除する変換セッションID
     func unregisterConversionSession(_ id: KanaKanjiConverter.ConversionSessionID) {
         liveConversionSessionIDs.remove(id)
+    }
+
+    /// 接続セッションを全接続一括解決の対象へ登録する
+    ///
+    /// 同じ接続が既に登録済みの場合は、重複させずに1件へまとめる
+    ///
+    /// - Parameter state: 登録する接続のサーバ状態
+    func registerServerState(_ state: HazkeyServerState) {
+        activeStates.removeAll { $0.value == nil || $0.value === state }
+        activeStates.append(WeakServerState(state))
+    }
+
+    /// 切断した接続セッションを全接続一括解決の対象から外す
+    ///
+    /// - Parameter state: 登録を解除する接続のサーバ状態
+    func unregisterServerState(_ state: HazkeyServerState) {
+        activeStates.removeAll { $0.value == nil || $0.value === state }
+    }
+
+    /// 全接続の保留中確定を解決し、保留していた学習を反映する
+    ///
+    /// 設定の保存・学習履歴の削除・明示的な学習データの保存の前に呼び、確定待ちの学習を取りこぼさない
+    ///
+    /// - Note: 解決済みの接続と切断済みの接続では何もしない
+    func settleAllPendingCommits() {
+        activeStates.removeAll { $0.value == nil }
+        for ref in activeStates {
+            ref.value?.settlePendingCommit()
+        }
+    }
+
+    /// 全接続の保留中確定を学習せず破棄する
+    ///
+    /// 学習履歴の全削除の前に呼び、削除したはずの学習が確定待ちから書き戻されないようにする
+    ///
+    /// - Note: 解決済みの接続と切断済みの接続では何もしない
+    func discardAllPendingCommits() {
+        activeStates.removeAll { $0.value == nil }
+        for ref in activeStates {
+            ref.value?.discardPendingCommit()
+        }
     }
 
 }
@@ -577,15 +660,30 @@ extension HazkeySharedResources {
                 memoryURL: baseConvertRequestOptions.memoryDirectoryURL))
     }
 
-    /// 保留中の学習データを永続化する
+    /// 全接続の保留確定を解決して、保留中の学習データを永続化する
     ///
-    /// 永続化する学習データが無い場合は、何もせずに成功を返す
+    /// 明示的なsave_learning_data RPCとサーバの正常終了から呼ぶ
     ///
     /// - Returns: 成功時は.success、保存に失敗した場合は.failedとエラーメッセージを含むレスポンス
     /// - Important: 保存に失敗した場合は、learningDataNeedsCommitを維持して、次の契機 (save_learning_data RPC・切断・設定変更) で再試行する
     ///
     ///   ここでフラグを消すと、ディスクに書き込まれていない学習データを通知なく破棄してしまう
     func saveLearningData() -> Hazkey_ResponseEnvelope {
+        settleAllPendingCommits()
+        return persistLearningData()
+    }
+
+    /// 解決済みの学習データだけを永続化する
+    ///
+    /// 他の接続の保留中確定は解決しない
+    ///
+    /// クライアント切断時は当該接続だけをclose()で解決してから、このメソッドで永続化する
+    ///
+    /// - Returns: 成功時は.success、保存に失敗した場合は.failedとエラーメッセージを含むレスポンス
+    /// - Important: 保存に失敗した場合は、learningDataNeedsCommitを維持して、次の契機で再試行する
+    ///
+    ///   永続化する学習データが無い場合は、何もせずに成功を返す
+    func persistLearningData() -> Hazkey_ResponseEnvelope {
         guard learningDataNeedsCommit else {
             return Hazkey_ResponseEnvelope.with { $0.status = .success }
         }
@@ -671,7 +769,10 @@ extension HazkeySharedResources {
     /// 変換エンジンの学習メモリとdirtyフラグ、全接続の変換セッションのキャッシュをリセットして、[プロファイル非依存の入力履歴]が無効の場合は、プロファイル専用の学習ディレクトリも作り直す
     ///
     /// - Returns: 成功時は.success、ディレクトリの削除・作成に失敗した場合は、.failedを含むレスポンス
+    /// - Note: 全接続の保留中確定は学習せずに破棄してから消去する
     func clearProfileLearningData() -> Hazkey_ResponseEnvelope {
+        // 確定待ちの学習を残すと、消去した学習が確定時に書き戻される
+        discardAllPendingCommits()
         // ディレクトリだけを削除しても変換エンジンの未コミット一時メモリ、キャッシュ済みmemory LOUDS、dirtyフラグは残る
         // そのため次のコミットで保留エントリが、消去したばかりのディレクトリへ書き戻される
         // どちらの分岐でも変換エンジンの状態とフラグをリセットする
@@ -766,9 +867,11 @@ extension HazkeySharedResources {
     /// - Throws: 存在しないキーが含まれる場合はLearningHistoryError.unknownEntry、
     ///   CIDがIntで表せない場合はLearningHistoryError.unsupportedCID、照会・削除に失敗した場合は変換エンジンのエラー
     /// - Note: 変換エンジンの削除は直ちにディスクへ反映され、各接続の組成テキストは変更しない
+    ///   削除の前に全接続の保留中確定を解決し、確定待ちの学習を削除の対象に含める
     func forgetLearningEntries(
         _ keys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)]
     ) throws -> UInt32 {
+        settleAllPendingCommits()
         guard keys.count <= Self.learningDeletionLimit else { throw LearningHistoryError.tooManyDeletionEntries }
         return try forgetResolvedLearningEntries(keys)
     }
@@ -847,7 +950,9 @@ extension HazkeySharedResources {
     /// - Parameter surfaces: 削除する読みと表記の組
     /// - Returns: 実際に削除したエントリ数 (CID違いを個別に数える)
     /// - Throws: 学習メモリの照会・削除に失敗した場合はそのエラー
+    /// - Note: 削除の前に全接続の保留中確定を解決し、確定待ちの学習を削除の対象に含める
     func forgetLearningSurfaces(_ surfaces: [(reading: String, word: String)]) throws -> UInt32 {
+        settleAllPendingCommits()
         guard surfaces.count <= Self.learningDeletionLimit else { throw LearningHistoryError.tooManyDeletionEntries }
         protectedLearnedWords.remove(surfaces)
         var requestedSurfaces: Set<LearningSurfaceKey> = []
@@ -1060,6 +1165,45 @@ class HazkeyServerState {
 
     // MARK: 組成テキストと候補リスト
 
+    /// 全確定後に確定取消されるまで保留する学習アクション
+    ///
+    /// 確定取消が可能な間は学習を確定せず、この内容を確定時に反映する
+    struct PendingLearningAction {
+        /// 確定した候補
+        let candidate: Candidate
+        /// 確定時に学習するかどうか
+        let learns: Bool
+        /// 保護対象の学習語を記録するときの左文脈
+        let leftContextForProtectedWord: String
+        /// 誤字訂正による候補かどうか
+        let isTypoCorrection: Bool
+    }
+
+    /// 接続ごとに1件だけ保持する、直前の全確定スナップショット
+    ///
+    /// 確定取消で確定前の入力状態へ戻すために使う
+    struct PendingCommitSnapshot {
+        /// 確定の種類
+        let commitKind: Hazkey_Commands_CommitKind
+        /// クライアントが確定した文字列
+        let committedText: String
+        /// 確定前の組成テキスト
+        let composingText: ComposingText
+        /// 確定前のサブ入力モード
+        let isSubInputMode: Bool
+        /// 確定前のZenzaiの左文脈
+        let zenzaiLeftContext: String
+        /// 確定前のZenzaiの右文脈
+        let zenzaiRightContext: String
+        /// 確定取消が行われるまで保留する学習アクション
+        let learningAction: PendingLearningAction?
+    }
+
+    /// 確定取消待ちの直前全確定スナップショット
+    var pendingCommit: PendingCommitSnapshot?
+    /// 確定取消の復帰直後に1回だけauto_convert_min_charsを迂回する対象の読み
+    private var restoreLiveConversionComposition: String?
+
     /// 入力中の組成テキスト
     var composingText: ComposingTextBox = ComposingTextBox()
     /// 最後にクライアントへ返した候補リスト (確定・予測受入・学習削除で候補の位置から引く)
@@ -1264,11 +1408,16 @@ class HazkeyServerState {
     /// 選び直して確定した学習語を、確定時の左文脈とともに記録する
     ///
     /// 学習を保存しない設定 (入力履歴を使わない、新しい履歴を保存しない) では記録しない
-    func recordProtectedLearnedWord(_ candidate: Candidate) {
+    ///
+    /// - Parameters:
+    ///   - candidate: 確定した候補
+    ///   - leftContext: 記録する左文脈 (nilの場合は候補リストを作成した時点の左文脈)
+    func recordProtectedLearnedWord(_ candidate: Candidate, leftContext: String? = nil) {
         let profile = serverConfig.currentProfile
         guard profile.useInputHistory, !profile.stopStoreNewHistory else { return }
         shared.protectedLearnedWords.record(
-            leftContext: candidateLeftContextSnapshot ?? zenzaiLeftContextForModel, data: candidate.data)
+            leftContext: leftContext ?? candidateLeftContextSnapshot ?? zenzaiLeftContextForModel,
+            data: candidate.data)
     }
 
     /// 共有リソースを新しく生成して、接続セッションを生成する (主にテスト用)
@@ -1290,6 +1439,7 @@ class HazkeyServerState {
         self.shared = shared
         self.conversionSessionID = shared.converter.createSession()
         shared.registerConversionSession(conversionSessionID)
+        shared.registerServerState(self)
     }
 
     /// この接続の変換セッションを解放する
@@ -1297,7 +1447,9 @@ class HazkeyServerState {
     /// - Note: 冪等であり、切断処理とファイル記述子の再利用時の解放が重なって2回呼ばれても安全
     func close() {
         guard !isClosed else { return }
+        settlePendingCommit()
         isClosed = true
+        shared.unregisterServerState(self)
         shared.unregisterConversionSession(conversionSessionID)
         converter.removeSession(conversionSessionID)
         // 訂正用の補助セッションも主セッションと同様に解放する
@@ -1332,6 +1484,7 @@ class HazkeyServerState {
     /// - Note: 他の接続の組成状態はリセットしない
     func reinitializeConfiguration() {
         NSLog("Reinitializing state configuration...")
+        settlePendingCommit()
         shared.reinitializeConfiguration()
 
         self.composingText = ComposingTextBox()
@@ -1342,6 +1495,7 @@ class HazkeyServerState {
         self.zenzaiLeftContext = ""
         self.zenzaiRightContext = ""
         self.lastSurroundingContext = nil
+        self.restoreLiveConversionComposition = nil
 
         NSLog("State configuration reinitialized successfully")
     }
@@ -1433,6 +1587,7 @@ class HazkeyServerState {
     ///
     /// - Returns: 常に.successを含むレスポンス
     func createComposingTextInstanse() -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         composingText = ComposingTextBox()
         currentCandidateList = nil
         zenzaiLeftContext = ""
@@ -1441,6 +1596,7 @@ class HazkeyServerState {
         isSubInputMode = false
         isShiftPressedAlone = false
         shiftPressedAt = nil
+        restoreLiveConversionComposition = nil
         // 新しい組成の開始時にこの接続の変換セッションを破棄して、同じ入力でも前の組成のラティスを再利用して新たに学習した候補が隠れないようにする
         // 1つの組成内での逐次変換ではセッションを引き続き再利用する
         _ = withConversionSession { converter.stopComposition() }
@@ -1476,6 +1632,8 @@ class HazkeyServerState {
     ///
     ///   [.direct]で挿入すると、誤字訂正と記号変換が組成全体で無効になり、入力テーブルの規則も適用されないため使用しない
     func inputChar(inputString: String, bypassKeymap: Bool = false) -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
+        restoreLiveConversionComposition = nil
         guard composingText.value.convertTarget.count < Self.maxComposingCharacters else {
             return Self.composingLimitFailure()
         }
@@ -1548,9 +1706,11 @@ class HazkeyServerState {
                 if isShiftPressedAlone {
                     if let start = shiftPressedAt {
                         if ContinuousClock.now - start < Self.shiftTapMaxDuration {
+                            settlePendingCommit()
                             isSubInputMode.toggle()
                         }
                     } else {
+                        settlePendingCommit()
                         isSubInputMode.toggle()
                     }
                     isShiftPressedAlone = false
@@ -1612,6 +1772,7 @@ class HazkeyServerState {
     ///
     /// - Returns: 成功時は[.success]、上限を超えた項目が縮小しない場合は[.failed]を含むレスポンス
     func deleteLeft() -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         var next = composingText.value
         next.deleteBackwardFromCursorPosition(count: 1)
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
@@ -1627,6 +1788,7 @@ class HazkeyServerState {
     ///
     /// - Returns: 成功時は[.success]、上限を超えた項目が縮小しない場合は[.failed]を含むレスポンス
     func deleteRight() -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         var next = composingText.value
         next.deleteForwardFromCursorPosition(count: 1)
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
@@ -1645,52 +1807,343 @@ class HazkeyServerState {
     /// - Parameter candidateIndex: 候補リスト内の確定する候補の位置
     /// - Returns: 成功時は[.success]、候補が見つからない場合や古い場合、部分確定が保持上限に抵触する場合は[.failed]を含むレスポンス
     func completePrefix(candidateIndex: Int) -> Hazkey_ResponseEnvelope {
-        if let failure = staleCandidateFailure() { return failure }
+        settlePendingCommit()
+        switch applyCandidatePrefix(candidateIndex: candidateIndex, deferFullCommitLearning: false) {
+        case .failed(let errorResponse):
+            return errorResponse
+        case .applied:
+            return Hazkey_ResponseEnvelope.with {
+                $0.status = .success
+            }
+        }
+    }
+
+    /// クライアントが確定した組成を、確定の種類に応じてサーバへ反映する
+    ///
+    /// 全確定の場合は確定取消に備えてスナップショットを保持し、学習とセッションの終了を確定取消の期限まで遅延する
+    ///
+    /// 部分確定・全確定とも、確定した文字列が候補の表記とUTF-8バイト列で一致する場合だけ反映する
+    ///
+    /// 不正な要求は既存の保留中確定を解決する前 (副作用の前) に拒否する
+    ///
+    /// - Parameters:
+    ///   - kind: 確定の種類
+    ///   - candidateIndex: 確定する候補の位置 (候補を使わない種類では無視する)
+    ///   - committedText: クライアントが確定した文字列
+    /// - Returns: 成功時は[.success]、要求が不正な場合は[.failed]を含むレスポンス
+    /// - Note: 直前の保留中確定は、この要求を受け付けた時点で解決する
+    func commitComposition(
+        kind: Hazkey_Commands_CommitKind,
+        candidateIndex: Int,
+        committedText: String
+    ) -> Hazkey_ResponseEnvelope {
+        // 不正要求は副作用 (旧pendingCommitの解決を含む) を起こす前に拒否する
+        guard !committedText.isEmpty else {
+            return Hazkey_ResponseEnvelope.with {
+                $0.status = .failed
+                $0.errorMessage = "Committed text must not be empty."
+            }
+        }
+        switch kind {
+        case .unspecified, .UNRECOGNIZED:
+            return Hazkey_ResponseEnvelope.with {
+                $0.status = .failed
+                $0.errorMessage = "Unsupported commit kind."
+            }
+        case .commitRaw:
+            guard !composingText.value.isEmpty else {
+                return Hazkey_ResponseEnvelope.with {
+                    $0.status = .failed
+                    $0.errorMessage = "No active composing text to commit."
+                }
+            }
+        case .commitLive where candidateIndex < 0:
+            guard !composingText.value.isEmpty else {
+                return Hazkey_ResponseEnvelope.with {
+                    $0.status = .failed
+                    $0.errorMessage = "No active composing text to commit."
+                }
+            }
+        case .commitCandidate, .commitLive:
+            if let failure = staleCandidateFailure() { return failure }
+            guard let list = currentCandidateList, list.indices.contains(candidateIndex) else {
+                return Hazkey_ResponseEnvelope.with {
+                    $0.status = .failed
+                    $0.errorMessage = "Candidate index \(candidateIndex) not found."
+                }
+            }
+            let entry = list[candidateIndex]
+            guard entry.surfaceText.utf8.elementsEqual(committedText.utf8) else {
+                return Hazkey_ResponseEnvelope.with {
+                    $0.status = .failed
+                    $0.errorMessage = "Committed text does not match candidate."
+                }
+            }
+            if kind == .commitLive {
+                guard case .fromConverter(let candidate) = entry else {
+                    return Hazkey_ResponseEnvelope.with {
+                        $0.status = .failed
+                        $0.errorMessage = "Live commit candidate must be a converter candidate."
+                    }
+                }
+                var preview = composingText.value
+                preview.prefixComplete(composingCount: candidate.composingCount)
+                guard preview.isEmpty else {
+                    return Hazkey_ResponseEnvelope.with {
+                        $0.status = .failed
+                        $0.errorMessage = "Live commit candidate does not consume entire composition."
+                    }
+                }
+            }
+        }
+
+        settlePendingCommit()
+
+        let preCommitComposing = composingText.value
+        let preCommitSubMode = isSubInputMode
+        let preCommitLeftContext = zenzaiLeftContext
+        let preCommitRightContext = zenzaiRightContext
+
+        let isFullCommit: Bool
+        let learningAction: PendingLearningAction?
+
+        switch kind {
+        case .commitCandidate:
+            switch applyCandidatePrefix(candidateIndex: candidateIndex, deferFullCommitLearning: true) {
+            case .failed(let errorResponse):
+                return errorResponse
+            case .applied(let full, let action):
+                isFullCommit = full
+                learningAction = action
+            }
+        case .commitLive where candidateIndex >= 0:
+            switch applyCandidatePrefix(candidateIndex: candidateIndex, deferFullCommitLearning: true) {
+            case .failed(let errorResponse):
+                return errorResponse
+            case .applied(let full, let action):
+                isFullCommit = full
+                learningAction = action
+            }
+        case .commitRaw, .commitLive:
+            composingText = ComposingTextBox()
+            resetTypoCorrectionSessions()
+            currentCandidateList = nil
+            isFullCommit = true
+            learningAction = nil
+        case .unspecified, .UNRECOGNIZED:
+            return Hazkey_ResponseEnvelope.with {
+                $0.status = .failed
+                $0.errorMessage = "Unsupported commit kind."
+            }
+        }
+
+        if isFullCommit {
+            composingText = ComposingTextBox()
+            currentCandidateList = nil
+            isSubInputMode = false
+            isShiftPressedAlone = false
+            shiftPressedAt = nil
+            zenzaiLeftContext = ""
+            zenzaiRightContext = ""
+            lastSurroundingContext = nil
+            restoreLiveConversionComposition = nil
+            resetTypoCorrectionSessions()
+            pendingCommit = PendingCommitSnapshot(
+                commitKind: kind,
+                committedText: committedText,
+                composingText: preCommitComposing,
+                isSubInputMode: preCommitSubMode,
+                zenzaiLeftContext: preCommitLeftContext,
+                zenzaiRightContext: preCommitRightContext,
+                learningAction: learningAction)
+        }
+
+        return Hazkey_ResponseEnvelope.with {
+            $0.status = .success
+            $0.commitCompositionResult = Hazkey_Commands_CommitCompositionResult.with {
+                $0.isFullCommit = isFullCommit
+                $0.committedText = committedText
+            }
+        }
+    }
+
+    /// 直前の全確定を取り消し、確定前の組成・入力モード・文脈を復元する
+    ///
+    /// 保留中の学習は実行せず破棄する
+    ///
+    /// - Parameters:
+    ///   - expectedCommittedText: 取り消す確定の文字列 (保留中の確定とUTF-8バイト列で一致する場合だけ取り消す)
+    ///   - restoreLiveConversion: 復帰後にライブ変換の表示を戻すかどうか
+    /// - Returns: 成功時は[.success]、取り消せる保留中確定が無い場合は[.failed]を含むレスポンス
+    /// - Note: 文字列が正準等価でもバイト列が異なる場合は取り消さない
+    func undoLastCommit(
+        expectedCommittedText: String,
+        restoreLiveConversion: Bool
+    ) -> Hazkey_ResponseEnvelope {
+        guard let snap = pendingCommit,
+            !expectedCommittedText.isEmpty,
+            snap.committedText.utf8.elementsEqual(expectedCommittedText.utf8)
+        else {
+            return Hazkey_ResponseEnvelope.with {
+                $0.status = .failed
+                $0.errorMessage = "No matching pending commit to undo."
+            }
+        }
+        pendingCommit = nil
+        composingText = ComposingTextBox()
+        composingText.value = snap.composingText
+        currentCandidateList = nil
+        isSubInputMode = snap.isSubInputMode
+        isShiftPressedAlone = false
+        shiftPressedAt = nil
+        zenzaiLeftContext = snap.zenzaiLeftContext
+        zenzaiRightContext = snap.zenzaiRightContext
+        lastSurroundingContext = nil
+        restoreLiveConversionComposition =
+            restoreLiveConversion ? snap.composingText.convertTarget : nil
+        resetTypoCorrectionSessions()
+
+        return Hazkey_ResponseEnvelope.with {
+            $0.status = .success
+            $0.undoLastCommitResult = Hazkey_Commands_UndoLastCommitResult.with {
+                $0.hiraganaWithCursor = Self.makeTextWithCursor(from: composingText.value)
+                $0.restoredInputMode = isSubInputMode ? .direct : .normal
+                $0.originalCommitKind = snap.commitKind
+                $0.committedText = snap.committedText
+                $0.deleteCodePoints = Int32(snap.committedText.unicodeScalars.count)
+            }
+        }
+    }
+
+    /// 保留中の全確定を解決し、遅延していた学習とセッション終了を適用する
+    ///
+    /// 次の入力や確定の前に呼び、確定取消できない状態にしてから処理を進める
+    ///
+    /// - Note: 保留中の確定が無い場合は何もしない (冪等)
+    func settlePendingCommit() {
+        guard let snap = pendingCommit else { return }
+        pendingCommit = nil
+        if let action = snap.learningAction {
+            _ = withConversionSession {
+                if !action.isTypoCorrection {
+                    converter.setCompletedData(action.candidate)
+                }
+                if action.learns {
+                    converter.updateLearningData(action.candidate)
+                }
+                converter.stopComposition()
+            }
+            if action.learns {
+                learningDataNeedsCommit = true
+                recordProtectedLearnedWord(
+                    action.candidate, leftContext: action.leftContextForProtectedWord)
+            }
+        } else {
+            _ = withConversionSession { converter.stopComposition() }
+        }
+    }
+
+    /// 保留中の全確定を学習せず破棄し、変換セッションだけを終了する
+    ///
+    /// 学習履歴の削除など、保留中の学習を反映してはならない場合に呼ぶ
+    ///
+    /// - Note: 保留中の確定が無い場合は何もしない (冪等)
+    func discardPendingCommit() {
+        guard pendingCommit != nil else { return }
+        pendingCommit = nil
+        _ = withConversionSession { converter.stopComposition() }
+    }
+
+    /// 候補を組成へ適用した結果
+    private enum ApplyCandidateOutcome {
+        /// 候補を適用した (全確定による確定取消の待機状態を含む)
+        case applied(isFullCommit: Bool, learningAction: PendingLearningAction?)
+        /// 候補を適用できなかった (失敗レスポンスを返す)
+        case failed(Hazkey_ResponseEnvelope)
+    }
+
+    /// 候補リストの指定位置を組成へ適用する共通処理
+    ///
+    /// completePrefixとcommitCompositionが共有する
+    ///
+    /// - Parameters:
+    ///   - candidateIndex: 候補リスト内の適用する候補の位置
+    ///   - deferFullCommitLearning: 全確定の学習を確定取消の期限まで遅延するかどうか
+    /// - Returns: 適用結果 (成功時は全確定かどうかと、遅延する学習アクション)
+    private func applyCandidatePrefix(
+        candidateIndex: Int,
+        deferFullCommitLearning: Bool
+    ) -> ApplyCandidateOutcome {
+        if let failure = staleCandidateFailure() { return .failed(failure) }
         // 範囲を先に確認する
         // Swiftの配列添字は範囲外でトラップするため、不正なクライアント添字でサーバをクラッシュさせない
         guard let list = currentCandidateList, list.indices.contains(candidateIndex) else {
-            return Hazkey_ResponseEnvelope.with {
-                $0.status = .failed
-                $0.errorMessage = "Candidate index \(candidateIndex) not found."
-            }
+            return .failed(
+                Hazkey_ResponseEnvelope.with {
+                    $0.status = .failed
+                    $0.errorMessage = "Candidate index \(candidateIndex) not found."
+                })
         }
         let entry = list[candidateIndex]
+        var learningAction: PendingLearningAction? = nil
         switch entry {
         case .fromConverter(let completedCandidate):
             // 組成の部分確定が保持上限に抵触する場合は、セッションの確定状態や学習を変更する前に拒否する
-            if let failure = completeComposingPrefix(completedCandidate.composingCount) { return failure }
+            if let failure = completeComposingPrefix(completedCandidate.composingCount) {
+                return .failed(failure)
+            }
             let learnsFromCandidate = !completedCandidate.data.contains {
                 $0.metadata.contains(.isFromUserDictionary)
             }
-            _ = withConversionSession {
-                converter.setCompletedData(completedCandidate)
-                if learnsFromCandidate { converter.updateLearningData(completedCandidate) }
-            }
-            // 学習メモリはサーバ全体で共有するため、学習データを更新しなかった確定でdirtyフラグを消してはならない
-            // 他の接続にある永続化待ちデータが失われる
-            if learnsFromCandidate {
-                learningDataNeedsCommit = true
-                recordProtectedLearnedWord(completedCandidate)
+            let leftContext = candidateLeftContextSnapshot ?? zenzaiLeftContextForModel
+            if deferFullCommitLearning && composingText.value.isEmpty {
+                learningAction = PendingLearningAction(
+                    candidate: completedCandidate,
+                    learns: learnsFromCandidate,
+                    leftContextForProtectedWord: leftContext,
+                    isTypoCorrection: false)
+            } else {
+                _ = withConversionSession {
+                    converter.setCompletedData(completedCandidate)
+                    if learnsFromCandidate { converter.updateLearningData(completedCandidate) }
+                }
+                // 学習メモリはサーバ全体で共有するため、学習データを更新しなかった確定でdirtyフラグを消してはならない
+                // 他の接続にある永続化待ちデータが失われる
+                if learnsFromCandidate {
+                    learningDataNeedsCommit = true
+                    recordProtectedLearnedWord(completedCandidate, leftContext: leftContext)
+                }
             }
         case .fromTypoCorrection(let correctedCandidate, _, let originalPrefixCount):
             // 元の入力の先頭だけを消費し、訂正対象でない接尾辞は組成に残して変換可能なまま保つ
             if originalPrefixCount < composingText.value.convertTarget.count {
-                if let failure = completeComposingPrefix(.surfaceCount(originalPrefixCount)) { return failure }
+                if let failure = completeComposingPrefix(.surfaceCount(originalPrefixCount)) {
+                    return .failed(failure)
+                }
             } else {
                 composingText = ComposingTextBox()
             }
             let learnsFromCandidate = !correctedCandidate.data.contains {
                 $0.metadata.contains(.isFromUserDictionary)
             }
-            // 訂正候補は主変換の組成と対応しないため、setCompletedDataは呼ばず学習だけを更新する
-            // 主変換の未確定のラティスは使わないため、組成を停止して次回の再変換に備える
-            _ = withConversionSession {
-                if learnsFromCandidate { converter.updateLearningData(correctedCandidate) }
-                converter.stopComposition()
-            }
-            if learnsFromCandidate {
-                learningDataNeedsCommit = true
-                recordProtectedLearnedWord(correctedCandidate)
+            let leftContext = candidateLeftContextSnapshot ?? zenzaiLeftContextForModel
+            if deferFullCommitLearning && composingText.value.isEmpty {
+                learningAction = PendingLearningAction(
+                    candidate: correctedCandidate,
+                    learns: learnsFromCandidate,
+                    leftContextForProtectedWord: leftContext,
+                    isTypoCorrection: true)
+            } else {
+                // 訂正候補は主変換の組成と対応しないため、setCompletedDataは呼ばず学習だけを更新する
+                // 主変換の未確定のラティスは使わないため、組成を停止して次回の再変換に備える
+                _ = withConversionSession {
+                    if learnsFromCandidate { converter.updateLearningData(correctedCandidate) }
+                    converter.stopComposition()
+                }
+                if learnsFromCandidate {
+                    learningDataNeedsCommit = true
+                    recordProtectedLearnedWord(correctedCandidate, leftContext: leftContext)
+                }
             }
         case .fromUserDict:
             // ユーザ辞書エントリは常に読み全体に一致するため、組成テキストを消去するだけでよい
@@ -1699,29 +2152,28 @@ class HazkeyServerState {
         case .fromDateProvider(_, let composingCount):
             // 日付候補はカーソルまでの相対日付トリガーの読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
-            if let failure = completeComposingPrefix(composingCount) { return failure }
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromKanaNumberProvider(_, let composingCount):
             // かな数字候補はカーソルまでの数詞の読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
-            if let failure = completeComposingPrefix(composingCount) { return failure }
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromEmoji(_, let composingCount):
             // 絵文字直接変換候補は一致した正規化クエリのprefixだけを消費し、後続suffixは保持する
             // 変換エンジンの確定 / 学習APIには触れないため、共有dirtyフラグは変更しない (他の接続に永続化待ちの学習がある可能性がある)
-            if let failure = completeComposingPrefix(composingCount) { return failure }
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromPostalCode(_, let composingCount):
             // 郵便番号の住所候補はカーソルまでの郵便番号の読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
-            if let failure = completeComposingPrefix(composingCount) { return failure }
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromSymbol(_, let composingCount):
             // 補助記号辞書の記号候補はカーソルまでの読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
-            if let failure = completeComposingPrefix(composingCount) { return failure }
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         }
+        let isFullCommit = composingText.value.isEmpty
         resetTypoCorrectionSessions()
         currentCandidateList = nil
-        return Hazkey_ResponseEnvelope.with {
-            $0.status = .success
-        }
+        return .applied(isFullCommit: isFullCommit, learningAction: learningAction)
     }
 
     /// 読みやカーソルや入力列が変わった候補を確定・受入・学習削除に使わない
@@ -1763,6 +2215,7 @@ class HazkeyServerState {
     /// - Returns: 成功時は[.success]、候補が見つからない場合や受け入れられない場合、組成の保持上限に抵触する場合は[.failed]を含むレスポンス
     /// - Note: 受入のホットキーは設定で変更できる (既定は[F5]キー)
     func acceptPrediction(candidateIndex: Int) -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         if let failure = staleCandidateFailure() { return failure }
         // 範囲を先に確認する
         // Swiftの配列添字 (およびそのoptional chaining) は範囲外でnilを返さずトラップするため、不正なクライアント添字でサーバをクラッシュさせない
@@ -1810,6 +2263,7 @@ class HazkeyServerState {
     /// - Parameter offset: 移動する文字数 (負の値は左、正の値は右)
     /// - Returns: 常に.successを含むレスポンス
     func moveCursor(offset: Int) -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         _ = composingText.value.moveCursorFromCursorPosition(count: offset)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -1823,6 +2277,7 @@ class HazkeyServerState {
     /// - Parameter offset: 境界を移動する文字数 (負の値は左、正の値は右)
     /// - Returns: 作り直した候補リストとひらがなの読みを含むレスポンス (組成テキストが空の場合は空の結果)
     func adjustClauseBoundary(offset: Int) -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         isShiftPressedAlone = false
         shiftPressedAt = nil
         if composingText.value.isEmpty {
@@ -1863,10 +2318,11 @@ class HazkeyServerState {
     ///
     /// 表示設定を適用しない構造APIで、補助テキストの表示・非表示 (auxTextMode) はフロントエンド側 (hazkey::frontend::shouldShowAuxText) が判断する
     ///
-    /// - Returns: 3分割したひらがなを含むレスポンス
+    /// - Parameter composing: 3分割する組成テキスト
+    /// - Returns: 3分割したひらがな
     /// - Important: 設定によって空文字列を返すとpreeditのキャレット位置まで設定に従属してしまうため、常に実際の3分割を返すこと
-    func getHiraganaWithCursor() -> Hazkey_ResponseEnvelope {
-        // 範囲外の指定ではトラップせずに空文字列を返す部分文字列の取得
+    static func makeTextWithCursor(from composing: ComposingText) -> Hazkey_Commands_TextWithCursor {
+        // 範囲外の位置を指定してもトラップせず、空文字列を返す部分文字列の取得
         func safeSubstring(_ text: String, start: Int, end: Int) -> String {
             guard start >= 0, end >= 0, start < text.count, end <= text.count, start < end else {
                 return ""
@@ -1878,16 +2334,23 @@ class HazkeyServerState {
             return String(text[startIndex..<endIndex])
         }
 
-        let hiragana = composingText.value.toHiragana()
-        let cursorPos = composingText.value.convertTargetCursorPosition
+        let hiragana = composing.toHiragana()
+        let cursorPos = composing.convertTargetCursorPosition
 
+        return Hazkey_Commands_TextWithCursor.with {
+            $0.beforeCursosr = safeSubstring(hiragana, start: 0, end: cursorPos)
+            $0.onCursor = safeSubstring(hiragana, start: cursorPos, end: cursorPos + 1)
+            $0.afterCursor = safeSubstring(hiragana, start: cursorPos + 1, end: hiragana.count)
+        }
+    }
+
+    /// 組成テキストのひらがなを、カーソル位置付きで返す
+    ///
+    /// - Returns: 3分割したひらがなを含むレスポンス
+    func getHiraganaWithCursor() -> Hazkey_ResponseEnvelope {
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
-            $0.textWithCursor = Hazkey_Commands_TextWithCursor.with {
-                $0.beforeCursosr = safeSubstring(hiragana, start: 0, end: cursorPos)
-                $0.onCursor = safeSubstring(hiragana, start: cursorPos, end: cursorPos + 1)
-                $0.afterCursor = safeSubstring(hiragana, start: cursorPos + 1, end: hiragana.count)
-            }
+            $0.textWithCursor = Self.makeTextWithCursor(from: composingText.value)
         }
     }
 
@@ -2310,6 +2773,7 @@ class HazkeyServerState {
         }
 
         candidatesResult.liveTextIndex = -1
+        var hiddenLiveCandidate: Candidate? = nil
         for candidate in converted.mainResults {
             let isExactMatch = candidate.rubyCount == hiraganaPreedit.count
             let limitReached = !canAppend(
@@ -2319,20 +2783,24 @@ class HazkeyServerState {
             if candidatesResult.liveText.isEmpty && isExactMatch {
                 candidatesResult.liveText = candidate.text
                 // 既に追加したエントリと重複する (同じ表記が学習済み予測/先行結果として出力済み)
-                // 同じ表記を二重追加せず、先行エントリを維持してlive textをそこへ関連付ける
-                if let keptIndex = serverCandidates.firstIndex(where: { entry in
-                    if case .fromConverter(let kept) = entry { return kept.text == candidate.text }
-                    return false
-                }) {
+                // 表記だけでなく読み消費量も全読み一致する場合に限り先行エントリへ関連付ける
+                if let keptIndex = Self.matchingFullReadingLiveIndex(
+                    in: serverCandidates, text: candidate.text, readingLength: hiraganaPreeditLen)
+                {
                     candidatesResult.liveTextIndex = Int32(keptIndex)
                     if limitReached { break }
                     continue
                 }
-                candidatesResult.liveTextIndex = Int32(serverCandidates.count)
-                if is_suggest && serverCandidates.count >= N_best {
-                    serverCandidates.append(.fromConverter(candidate))
-                    break
+                if (is_suggest && serverCandidates.count >= N_best)
+                    || appendedTexts.contains(candidate.text)
+                {
+                    // 上限到達時や、同じ表記で読み消費量の異なる先行エントリがある場合は、
+                    // クライアント候補へ二重表示せず全注入後のサーバ候補末尾へ追加して liveTextIndex を紐付ける
+                    hiddenLiveCandidate = candidate
+                    if limitReached { break }
+                    continue
                 }
+                candidatesResult.liveTextIndex = Int32(serverCandidates.count)
             }
 
             if limitReached && !candidatesResult.liveText.isEmpty { break }
@@ -2728,14 +3196,26 @@ class HazkeyServerState {
             candidatesResult.liveTextIndex = promoted.liveTextIndex
         }
 
+        if let hiddenLiveCandidate {
+            candidatesResult.liveTextIndex = Int32(serverCandidates.count)
+            serverCandidates.append(.fromConverter(hiddenLiveCandidate))
+        }
+
         candidatesResult.candidates = clientCandidates
+
+        // 確定取消の復帰直後はauto_convert_min_charsを1回だけ迂回して、ライブ変換の表示を戻す
+        let bypassAutoConvertMinChars =
+            is_suggest
+            && restoreLiveConversionComposition != nil
+            && restoreLiveConversionComposition == composingText.value.convertTarget
+        restoreLiveConversionComposition = nil
 
         if serverConfig.currentProfile.autoConvertMode
             == Hazkey_Config_Profile.AutoConvertMode.autoConvertForMultipleChars
         {
             let minChars = serverConfig.currentProfile.autoConvertMinChars > 0
                 ? Int(serverConfig.currentProfile.autoConvertMinChars) : 2
-            if hiraganaPreedit.count < minChars {
+            if !bypassAutoConvertMinChars && hiraganaPreedit.count < minChars {
                 candidatesResult.liveText = ""
                 candidatesResult.liveTextIndex = -1
             }
@@ -2762,6 +3242,27 @@ class HazkeyServerState {
         return (candidatesResult, serverCandidates)
     }
 
+    /// 先行追加済みの候補から、表記と読み消費量の両方が全読み一致するliveTextIndexを探す
+    ///
+    /// - Parameters:
+    ///   - serverCandidates: 検索する候補リスト
+    ///   - text: 比較する候補の表記
+    ///   - readingLength: 比較する読みの消費量
+    /// - Returns: 一致する候補の位置 (見つからない場合はnil)
+    /// - Note: 表記はUTF-8バイト列で比較するため、正準等価でもバイト列が異なる場合は一致しない
+    static func matchingFullReadingLiveIndex(
+        in serverCandidates: [DisplayedCandidate],
+        text: String,
+        readingLength: Int
+    ) -> Int? {
+        serverCandidates.firstIndex { entry in
+            if case .fromConverter(let kept) = entry {
+                return kept.text.utf8.elementsEqual(text.utf8) && kept.rubyCount == readingLength
+            }
+            return false
+        }
+    }
+
     // TODO: エラーメッセージを返す
 
     /// 候補リストを生成して返して、確定等のためにサーバ側の候補リストを記録する
@@ -2771,6 +3272,7 @@ class HazkeyServerState {
     /// - Parameter is_suggest: サジェストの場合はtrue、変換の場合はfalse
     /// - Returns: 候補結果を含むレスポンス
     func getCandidates(is_suggest: Bool) -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         if !is_suggest {
             if let failure = ensureCompositionSeparatorForConversion() { return failure }
         }
@@ -2799,6 +3301,7 @@ class HazkeyServerState {
     /// - Note: 絵文字等の注入候補や未学習の候補は学習データを持たないため、削除件数は0になる (候補リストは作り直さない)
     /// - Important: 変換エンジンの学習削除は直ちにディスクへ反映され、作り直した候補リストにも削除が反映される
     func deleteCandidateLearningData(candidateIndex: Int) -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
         if let failure = staleCandidateFailure() { return failure }
         // 範囲を先に確認する
         // Swiftの配列添字は範囲外でトラップするため、不正なクライアント添字でサーバをクラッシュさせない

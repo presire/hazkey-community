@@ -215,3 +215,49 @@ message CurrentInputModeInfo {
 
     InputMode input_mode = 1;   // 現在の入力モード
 }
+
+// 確定の種類
+//
+// 候補からの確定・ライブ変換表示の確定・候補を使わない生の確定を区別する
+enum CommitKind {
+    COMMIT_KIND_UNSPECIFIED = 0;    // 未設定 (エラーとして扱う)
+    COMMIT_CANDIDATE = 1;           // 候補リストから確定 (部分確定は取り消せない)
+    COMMIT_LIVE = 2;                // ライブ変換表示を確定 (組成全体を消費する候補のみ)
+    COMMIT_RAW = 3;                 // 候補を使わず生の組成や直接変換の結果を確定 (学習しない)
+}
+
+// 組成を確定する
+//
+// 組成全体を消費した全確定では、確定取消用のスナップショットを保持し、学習と変換セッションの終了を次の操作まで遅延する
+//
+// - Note: 部分確定は確定取消の対象外で、確定と学習を即時に適用する
+message CommitComposition {
+    CommitKind kind = 1;        // 確定の種類
+    int32 candidate_index = 2;  // 確定する候補の位置 (COMMIT_CANDIDATEとCOMMIT_LIVEで使う、無い場合は-1)
+    string committed_text = 3;  // アプリケーションへ送出する確定文字列 (候補の表記とUTF-8バイト列で一致する必要がある)
+}
+
+// CommitCompositionの結果
+message CommitCompositionResult {
+    bool is_full_commit = 1;    // 組成全体が消費された全確定ならtrue
+    string committed_text = 2;  // 確定した文字列
+}
+
+// 直前の全確定を取り消して、確定前の組成・入力モード・Zenzaiの文脈へ戻す
+//
+// 保留中の学習は実行せずに破棄する
+//
+// - Note: expected_committed_textが直前の確定文字列とUTF-8バイト列で一致する場合だけ取り消す
+message UndoLastCommit {
+    string expected_committed_text = 1; // クライアントが期待する直前の確定文字列 (UTF-8バイト列で照合する)
+    bool restore_live_conversion = 2;   // 復帰直後の1回だけauto_convert_min_charsを迂回してライブ表示を許す場合はtrue
+}
+
+// UndoLastCommitの結果
+message UndoLastCommitResult {
+    TextWithCursor hiragana_with_cursor = 1;                // 復帰する生のひらがなとカーソル位置
+    CurrentInputModeInfo.InputMode restored_input_mode = 2; // 復帰する入力モード (NORMAL / DIRECT)
+    CommitKind original_commit_kind = 3;                    // 取り消した確定の元の種類
+    string committed_text = 4;                              // 取り消した確定文字列
+    int32 delete_code_points = 5;                           // アプリケーションから削除する文字数 (Unicode符号点単位)
+}

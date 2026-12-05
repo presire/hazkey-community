@@ -20,6 +20,7 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertEqual(profile.autoConvertHotkey, "Control+Shift+L")
         XCTAssertEqual(profile.acceptPredictionHotkey, "F5")
         XCTAssertEqual(profile.zenzaiToggleHotkey, "Control+Alt+Z")
+        XCTAssertEqual(profile.undoCommitHotkey, "Control+Alt+U")
     }
 
     func testDefaultProfileDisablesAddressDictionary() throws {

@@ -20,6 +20,59 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+/// 確定の種類
+///
+/// 候補からの確定・ライブ変換表示の確定・候補を使わない生の確定を区別する
+nonisolated enum Hazkey_Commands_CommitKind: SwiftProtobuf.Enum, Swift.CaseIterable {
+  typealias RawValue = Int
+
+  /// 未設定 (エラーとして扱う)
+  case unspecified // = 0
+
+  /// 候補リストから確定 (部分確定は取り消せない)
+  case commitCandidate // = 1
+
+  /// ライブ変換表示を確定 (組成全体を消費する候補のみ)
+  case commitLive // = 2
+
+  /// 候補を使わず生の組成や直接変換の結果を確定 (学習しない)
+  case commitRaw // = 3
+  case UNRECOGNIZED(Int)
+
+  init() {
+    self = .unspecified
+  }
+
+  init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .commitCandidate
+    case 2: self = .commitLive
+    case 3: self = .commitRaw
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .commitCandidate: return 1
+    case .commitLive: return 2
+    case .commitRaw: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  static let allCases: [Hazkey_Commands_CommitKind] = [
+    .unspecified,
+    .commitCandidate,
+    .commitLive,
+    .commitRaw,
+  ]
+
+}
+
 /// 新しい入力 (組成) を開始する
 ///
 /// 入力中のテキスト・候補リスト・Zenzai用の文脈・直接入力モードをリセットし、この接続の変換セッションも破棄する
@@ -677,9 +730,110 @@ nonisolated struct Hazkey_Commands_CurrentInputModeInfo: Sendable {
   init() {}
 }
 
+/// 組成を確定する
+///
+/// 組成全体を消費した全確定では、確定取消用のスナップショットを保持し、学習と変換セッションの終了を次の操作まで遅延する
+///
+/// - Note: 部分確定は確定取消の対象外で、確定と学習を即時に適用する
+nonisolated struct Hazkey_Commands_CommitComposition: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// 確定の種類
+  var kind: Hazkey_Commands_CommitKind = .unspecified
+
+  /// 確定する候補の位置 (COMMIT_CANDIDATEとCOMMIT_LIVEで使う、無い場合は-1)
+  var candidateIndex: Int32 = 0
+
+  /// アプリへ送出する確定文字列 (候補の表記とUTF-8バイト列で一致する必要がある)
+  var committedText: String = String()
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+}
+
+/// CommitCompositionの結果
+nonisolated struct Hazkey_Commands_CommitCompositionResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// 組成全体が消費された全確定ならtrue
+  var isFullCommit: Bool = false
+
+  /// 確定した文字列
+  var committedText: String = String()
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+}
+
+/// 直前の全確定を取り消して、確定前の組成・入力モード・Zenzaiの文脈へ戻す
+///
+/// 保留中の学習は実行せずに破棄する
+///
+/// - Note: expected_committed_textが直前の確定文字列とUTF-8バイト列で一致する場合だけ取り消す
+nonisolated struct Hazkey_Commands_UndoLastCommit: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// クライアントが期待する直前の確定文字列 (UTF-8バイト列で照合する)
+  var expectedCommittedText: String = String()
+
+  /// 復帰直後の1回だけauto_convert_min_charsを迂回してライブ表示を許す場合はtrue
+  var restoreLiveConversion: Bool = false
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+}
+
+/// UndoLastCommitの結果
+nonisolated struct Hazkey_Commands_UndoLastCommitResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// 復帰する生のひらがなとカーソル位置
+  var hiraganaWithCursor: Hazkey_Commands_TextWithCursor {
+    get {_hiraganaWithCursor ?? Hazkey_Commands_TextWithCursor()}
+    set {_hiraganaWithCursor = newValue}
+  }
+  /// Returns true if `hiraganaWithCursor` has been explicitly set.
+  var hasHiraganaWithCursor: Bool {self._hiraganaWithCursor != nil}
+  /// Clears the value of `hiraganaWithCursor`. Subsequent reads from it will return its default value.
+  mutating func clearHiraganaWithCursor() {self._hiraganaWithCursor = nil}
+
+  /// 復帰する入力モード (NORMAL / DIRECT)
+  var restoredInputMode: Hazkey_Commands_CurrentInputModeInfo.InputMode = .normal
+
+  /// 取り消した確定の元の種類
+  var originalCommitKind: Hazkey_Commands_CommitKind = .unspecified
+
+  /// 取り消した確定文字列
+  var committedText: String = String()
+
+  /// アプリから削除する文字数 (Unicode符号点単位)
+  var deleteCodePoints: Int32 = 0
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+
+  fileprivate var _hiraganaWithCursor: Hazkey_Commands_TextWithCursor? = nil
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "hazkey.commands"
+
+nonisolated extension Hazkey_Commands_CommitKind: SwiftProtobuf._ProtoNameProviding {
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0COMMIT_KIND_UNSPECIFIED\0\u{1}COMMIT_CANDIDATE\0\u{1}COMMIT_LIVE\0\u{1}COMMIT_RAW\0")
+}
 
 nonisolated extension Hazkey_Commands_NewComposingText: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".NewComposingText"
@@ -1459,4 +1613,168 @@ nonisolated extension Hazkey_Commands_CurrentInputModeInfo: SwiftProtobuf.Messag
 
 nonisolated extension Hazkey_Commands_CurrentInputModeInfo.InputMode: SwiftProtobuf._ProtoNameProviding {
   static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0NORMAL\0\u{1}DIRECT\0")
+}
+
+nonisolated extension Hazkey_Commands_CommitComposition: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".CommitComposition"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{3}candidate_index\0\u{3}committed_text\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 2: try { try decoder.decodeSingularInt32Field(value: &self.candidateIndex) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.committedText) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 1)
+    }
+    if self.candidateIndex != 0 {
+      try visitor.visitSingularInt32Field(value: self.candidateIndex, fieldNumber: 2)
+    }
+    if !self.committedText.isEmpty {
+      try visitor.visitSingularStringField(value: self.committedText, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_CommitComposition, rhs: Hazkey_Commands_CommitComposition) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.candidateIndex != rhs.candidateIndex {return false}
+    if lhs.committedText != rhs.committedText {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Hazkey_Commands_CommitCompositionResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".CommitCompositionResult"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}is_full_commit\0\u{3}committed_text\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.isFullCommit) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.committedText) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.isFullCommit != false {
+      try visitor.visitSingularBoolField(value: self.isFullCommit, fieldNumber: 1)
+    }
+    if !self.committedText.isEmpty {
+      try visitor.visitSingularStringField(value: self.committedText, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_CommitCompositionResult, rhs: Hazkey_Commands_CommitCompositionResult) -> Bool {
+    if lhs.isFullCommit != rhs.isFullCommit {return false}
+    if lhs.committedText != rhs.committedText {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Hazkey_Commands_UndoLastCommit: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".UndoLastCommit"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}expected_committed_text\0\u{3}restore_live_conversion\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.expectedCommittedText) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.restoreLiveConversion) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.expectedCommittedText.isEmpty {
+      try visitor.visitSingularStringField(value: self.expectedCommittedText, fieldNumber: 1)
+    }
+    if self.restoreLiveConversion != false {
+      try visitor.visitSingularBoolField(value: self.restoreLiveConversion, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_UndoLastCommit, rhs: Hazkey_Commands_UndoLastCommit) -> Bool {
+    if lhs.expectedCommittedText != rhs.expectedCommittedText {return false}
+    if lhs.restoreLiveConversion != rhs.restoreLiveConversion {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Hazkey_Commands_UndoLastCommitResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".UndoLastCommitResult"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}hiragana_with_cursor\0\u{3}restored_input_mode\0\u{3}original_commit_kind\0\u{3}committed_text\0\u{3}delete_code_points\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._hiraganaWithCursor) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.restoredInputMode) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.originalCommitKind) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.committedText) }()
+      case 5: try { try decoder.decodeSingularInt32Field(value: &self.deleteCodePoints) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._hiraganaWithCursor {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.restoredInputMode != .normal {
+      try visitor.visitSingularEnumField(value: self.restoredInputMode, fieldNumber: 2)
+    }
+    if self.originalCommitKind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.originalCommitKind, fieldNumber: 3)
+    }
+    if !self.committedText.isEmpty {
+      try visitor.visitSingularStringField(value: self.committedText, fieldNumber: 4)
+    }
+    if self.deleteCodePoints != 0 {
+      try visitor.visitSingularInt32Field(value: self.deleteCodePoints, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_UndoLastCommitResult, rhs: Hazkey_Commands_UndoLastCommitResult) -> Bool {
+    if lhs._hiraganaWithCursor != rhs._hiraganaWithCursor {return false}
+    if lhs.restoredInputMode != rhs.restoredInputMode {return false}
+    if lhs.originalCommitKind != rhs.originalCommitKind {return false}
+    if lhs.committedText != rhs.committedText {return false}
+    if lhs.deleteCodePoints != rhs.deleteCodePoints {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }

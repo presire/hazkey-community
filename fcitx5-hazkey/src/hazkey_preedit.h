@@ -32,6 +32,12 @@ class HazkeyPreedit {
      */
     std::string text() const;
     /**
+     * @brief 確定時にアプリケーションへ送出するpreedit文字列を返す
+     * @return クライアントpreedit表示に対応する場合はその確定用文字列、非対応時はIME側preeditの確定用文字列
+     * @note 表示用のtext()ではなく、確定用のtoStringForCommit()を使用する
+     */
+    std::string commitText() const;
+    /**
      * @brief 単一セグメントのpreeditを強調表示し、カーソルを先頭 (0) へ置く
      * @param text 表示する文字列
      */

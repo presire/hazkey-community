@@ -53,10 +53,16 @@ class HazkeyState : public InputContextProperty {
      *  @return 今回の安全入力状態で初めて破棄した場合はtrue
      */
     bool discardForSecureInput();
-    /** @brief 確定時から持ち越した周辺テキストを捨てる
-     *  @note フォーカス移動やアプリケーションからのリセット要求等、入力先が変わり得る時に呼ぶ
+    /** @brief 確定時から持ち越した周辺テキストと確定取消キーの消費状態を捨てる
+     *  @note フォーカス移動やアプリケーションからのリセット要求・秘匿入力切替等、入力境界を跨ぐ時に呼ぶ
+     *  @note 消費済みキーの解放待ちも解除し、次の確定取消を受け付ける
      */
-    void discardSurroundingCarry() { surroundingFreeze_.release(); }
+    void discardSurroundingCarry() {
+        surroundingFreeze_.release();
+        undoKeyConsumed_ = false;
+        undoKeyCode_ = 0;
+        undoKeySym_ = FcitxKey_None;
+    }
 
     /** @brief サーバプロファイルのキャッシュを破棄する
      *  @note 次のキーイベントでプロファイルを再取得する
@@ -93,6 +99,38 @@ class HazkeyState : public InputContextProperty {
     void handleLiveConvertToggle([[maybe_unused]] KeyEvent& event);
     /** @brief サーバのニューラル変換設定を切り替える */
     void handleZenzaiToggle();
+    /** @brief サーバ側の保留確定を維持したままUIとローカル状態をリセットする
+     *  @note newComposingTextを呼ばず、確定RPCの結果に応じた組成の初期化は呼び出し側に任せる
+     */
+    void resetUiKeepPendingCommit();
+    /** @brief パスワード・機密入力欄かどうかを返す
+     *  @return パスワードまたは機密入力のCapabilityFlagを持つ場合はtrue
+     */
+    bool isSecureInput() const;
+    /** @brief 確定取消で非BMP符号点を拒否すべきフロントエンドかを返す
+     *  @return フロントエンド名が空か"ibus"・"fcitx4"の場合はtrue
+     *  @note 非BMP符号点を含む確定を取消対象から外す
+     */
+    bool shouldRejectNonBmpForUndo() const;
+    /** @brief 全確定後の送出・UIリセット・取消窓記録を共通処理する
+     *  @param outText アプリへ送出する確定文字列
+     *  @param preLiveText 確定直前のライブ周辺テキスト
+     *  @param preLiveCursor 確定直前のカーソル位置 (符号点単位)
+     *  @param preLiveAnchor 確定直前のアンカー位置 (符号点単位)
+     *  @param preLiveAvailable 確定直前のライブ値が利用できたか
+     *  @param preUndoBase 確定直前の確定取消の基準 (組成開始時の文脈と部分確定)
+     *  @note 秘匿入力欄・選択あり・取消基準が無い場合は取消窓を作らない
+     */
+    void finishFullCommit(
+        const std::string& outText, const std::string& preLiveText,
+        int preLiveCursor, int preLiveAnchor, bool preLiveAvailable,
+        const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase);
+    /** @brief 直前の全確定を取り消し、確定前の組成状態へ復元する
+     *  @param event 取消を起こしたキーイベント
+     *  @return 取消を実行した場合はtrue (窓なし・サーバ拒否・不一致時はfalse)
+     *  @note 成功時はキー押下を消費し、解放とリピートを抑止する
+     */
+    bool handleUndoLastCommit(KeyEvent& event);
     /** @brief フォーカス候補の学習データを削除して、同じ表示種別で再構築する
      *  @param candidateList フォーカス中の候補リスト
      */
@@ -288,6 +326,11 @@ class HazkeyState : public InputContextProperty {
     fcitx::Key acceptPredictionHotkey_{"F5"};          ///< [F5]予測候補受入ホットキー
     fcitx::Key deleteLearningHotkey_{"Control+D"};     ///< [Ctrl] + [D]学習データ削除ホットキー
     fcitx::Key kanaCycleHotkey_{"Muhenkan"};           ///< [無変換]カナ種切替ホットキー (無効なキーは無効化を表す)
+    fcitx::Key undoCommitHotkey_{"Control+Alt+U"};     ///< [Ctrl] + [Alt] + [U]確定取消ホットキー (無効なキーは無効化を表す)
+    std::optional<hazkey::frontend::LastCommitWindow> lastCommit_;  ///< 直前全確定の取消窓 (1件のみ保持)
+    bool undoKeyConsumed_ = false;                     ///< 消費済み確定取消キーの解放・リピート抑止フラグ
+    uint32_t undoKeyCode_ = 0;                         ///< 消費済み確定取消キーの物理キーコード
+    KeySym undoKeySym_ = FcitxKey_None;                ///< 消費済み確定取消キーのKeySym
     bool candidateDigitSelectAndCommit_ = true;        ///< 候補選択中の数字キーで確定するか (falseはカーソル移動のみ)
     hazkey::config::Profile::KeypadInputMode keypadInputMode_ =
         hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの文字キーの入力方法 (IMEの素通り・半角・全角)

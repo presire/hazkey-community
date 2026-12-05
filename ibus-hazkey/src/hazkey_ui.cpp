@@ -204,6 +204,13 @@ void HazkeyUi::commitText(const std::string& text) {
     ibus_engine_commit_text(engine_, t);
 }
 
+void HazkeyUi::deleteSurroundingText(gint offset, guint nchars) {
+    if (retired_ || secureInput_ || nchars == 0) {
+        return;
+    }
+    ibus_engine_delete_surrounding_text(engine_, offset, nchars);
+}
+
 void HazkeyUi::updateLookupTable(const std::vector<LookupCandidate>& candidates,
                                  int pageSize, int cursorIndex, int generation) {
     if (retired_ || secureInput_) {

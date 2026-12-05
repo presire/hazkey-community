@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <vector>
 #include "commands.pb.h"
+#include "hazkey_preedit.h"
+#include "hazkey_server_connector.h"
 #include "keypad_input.h"
 
 namespace fcitx {
@@ -47,6 +49,46 @@ std::optional<int> candidateDigitPageLocalIndex(const Key& key) {
 std::vector<std::string> HazkeyCandidateWord::getPreedit() const {
     if (hiragana_.empty()) return {candidate_};
     return {candidate_, hiragana_};
+}
+
+/**
+ * @brief 確定RPCの失敗時フォールバック送出に使う確定文字列を返す
+ * @return 候補の表記と残りの読みを連結した文字列
+ */
+std::string HazkeyCandidateWord::fallbackCommitText() const {
+    return candidate_ + hiragana_;
+}
+
+/**
+ * @brief 選択候補の確定RPCを実行し、失敗時は選択候補と残り読みを1回だけ送出する
+ * @param ic 確定文字列を送出する入力コンテキスト
+ * @param server 確定RPCを送るサーバ接続
+ * @param candidateList 選択中の候補一覧
+ * @param preedit 現在のpreedit (本処理では未使用)
+ * @return 実行した確定処理の区分とアプリへ送出した確定文字列
+ * @note 確定RPCの失敗時 (通信断・拒否・互換性のない応答) は確定RPCを再送しない
+ */
+CandidateCommitDispatchResult executeCandidateCommit(
+    InputContext* ic, HazkeyServerConnector& server,
+    const HazkeyCandidateList& candidateList,
+    [[maybe_unused]] const HazkeyPreedit& preedit) {
+    const auto& selected =
+        candidateList.getCandidate(candidateList.cursorIndex());
+    const std::string committed = selected.getPreedit()[0];
+    const auto result = server.commitComposition(
+        hazkey::commands::COMMIT_CANDIDATE, candidateList.globalCursorIndex(),
+        committed);
+    if (result && !result->is_full_commit()) {
+        return {CandidateCommitAction::PartialCommitted, committed};
+    }
+    if (result) {
+        return {CandidateCommitAction::FullCommitted, committed};
+    }
+    // 確定RPCが失敗した場合は再送せず、選択した候補の表記と残りの読みを1回だけ送出する
+    // 数字キー選択直後はpreedit_が選択前の候補を保持しているため、選択候補から組み立てる
+    const std::string fallback = selected.fallbackCommitText();
+    ic->commitString(fallback);
+    return {CandidateCommitAction::FallbackCommitted, fallback};
 }
 
 void HazkeyCandidateWord::select(InputContext* ic) const {

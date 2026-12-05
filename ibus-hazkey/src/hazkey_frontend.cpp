@@ -6,7 +6,9 @@
  * 同期消費判定とワーカーへの投入、投機状態の整合を実装する
  */
 #include "hazkey_frontend.h"
+#include <algorithm>
 #include <exception>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -136,6 +138,31 @@ struct SurroundingGateTimeout {
     uint64_t generation = 0;                 ///< タイマ登録時の待機世代
 };
 
+#ifdef HAZKEY_IBUS_TESTING
+std::atomic<guint> surroundingGateTimeoutMsForTest{0};  ///< 0以外はテスト用の待機期限 (ミリ秒)
+#endif
+
+/**
+ * @brief 押下済み確定取消キーと同一のキーかを判定する
+ *
+ * 双方の物理キーコードが有効なら物理コードのみで照合し、無効な場合のみ大文字小文字を無視したキー値で照合する
+ *
+ * @param keyval 判定対象のキー値
+ * @param keycode 判定対象の物理キーコード
+ * @param targetKeyval 記録済みのキー値
+ * @param targetKeycode 記録済みの物理キーコード
+ * @return 同一のキーならtrue
+ * @internal 翻訳単位内の実装詳細
+ */
+bool isSameUndoKey(guint keyval, guint keycode, guint targetKeyval,
+                   guint targetKeycode) {
+    if (targetKeycode != 0 && keycode != 0) {
+        return keycode == targetKeycode;
+    }
+    return targetKeyval != 0 &&
+           ibus_keyval_to_lower(keyval) == ibus_keyval_to_lower(targetKeyval);
+}
+
 void logWorkerFailure(const char* operation, const char* detail) noexcept {
     try {
         hazkey::frontend::logMessage(
@@ -151,13 +178,16 @@ void logWorkerFailure(const char* operation, const char* detail) noexcept {
 
 HazkeyFrontend::HazkeyFrontend(IBusEngine* engine)
     : ui_(std::make_shared<HazkeyUi>(engine)),
-      state_(std::make_shared<HazkeyState>(ui_, &sharedExecutor())) {
+      undoGuard_(std::make_shared<HazkeyState::UndoLiveGuard>()),
+      state_(std::make_shared<HazkeyState>(ui_, &sharedExecutor(),
+                                           undoGuard_)) {
     // 取込用ホットキーへstateと同じ既定値を入れておき、最初のキーイベントから組込ホットキーを認識できるようにする
     liveConvert_ = HazkeyState::parseHotkey("", "Control+Shift+L");
     zenzaiToggle_ = HazkeyState::parseHotkey("", "Control+Alt+Z");
     acceptPrediction_ = HazkeyState::parseHotkey("", "F5");
     deleteLearning_ = HazkeyState::parseHotkey("", "Control+D");
     kanaCycle_ = HazkeyState::parseHotkey("", "Muhenkan");
+    undoCommit_ = HazkeyState::parseHotkey("", "Control+Alt+U");
 }
 
 HazkeyFrontend::~HazkeyFrontend() = default;
@@ -187,7 +217,21 @@ void HazkeyFrontend::retire() {
     // 投入済みワーカータスクが終了して投稿済みUI命令 (特にフォーカスアウト時の確定) をエンジンと描画器が有効なうちに実行できるよう、区切られた機会を与える
     // 排出待ちは投入済みタスクのみを待ち、下の区切られた反復は既に準備済みのソースだけを配送する
     retired_ = true;
+    {
+        std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+        undoGuard_->retired = true;
+        undoGuard_->surroundingValid = false;
+        undoGuard_->surroundingText.clear();
+        undoGuard_->activeUndoWindow.reset();
+        undoGuard_->lastCommitPostSeq = 0;
+        undoGuard_->lastCommitInvalidated = false;
+        ++undoGuard_->surroundingSeq;
+        ++undoGuard_->boundaryEpoch;
+    }
     forwardedPressKeyvals_.clear();
+    clearConsumedUndoKey();
+    gatedKind_ = HazkeyState::SurroundingGateKind::None;
+    gatedUndoWindow_.reset();
     gate_.clear();
     constexpr auto kRetireDrainTimeout = std::chrono::milliseconds(200);
     sharedExecutor().submit(
@@ -254,24 +298,143 @@ void HazkeyFrontend::enqueue(
     }
 }
 
-void HazkeyFrontend::enqueueKeyOp(guint keyval, guint keycode, guint state,
-                                  gboolean consume, bool gateCheck) {
+void HazkeyFrontend::activateConsumedUndoKeyIfPending(
+    uint64_t undoCandidateSeq) {
+    if (undoCandidateSeq != 0 && undoReleasePending_ &&
+        pendingUndoSeq_ == undoCandidateSeq) {
+        undoKeyConsumed_ = true;
+        undoConsumedKeyval_ = undoPendingKeyval_;
+        undoConsumedKeycode_ = undoPendingKeycode_;
+    }
+}
+
+void HazkeyFrontend::clearPendingUndoCandidate(uint64_t undoCandidateSeq) {
+    if (undoCandidateSeq != 0 && pendingUndoSeq_ == undoCandidateSeq) {
+        pendingUndoSeq_ = 0;
+        undoReleasePending_ = false;
+        undoPendingKeyval_ = 0;
+        undoPendingKeycode_ = 0;
+    }
+}
+
+void HazkeyFrontend::clearConsumedUndoKey() {
+    pendingUndoSeq_ = 0;
+    undoReleasePending_ = false;
+    undoPendingKeyval_ = 0;
+    undoPendingKeycode_ = 0;
+    undoKeyConsumed_ = false;
+    undoConsumedKeyval_ = 0;
+    undoConsumedKeycode_ = 0;
+}
+
+uint64_t HazkeyFrontend::currentUndoBoundaryEpoch() const {
+    std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+    return undoGuard_->boundaryEpoch;
+}
+
+bool HazkeyFrontend::isStillStalePreCommitForGatedUndo(
+    const hazkey::frontend::LastCommitWindow& window, const std::string& text,
+    guint cursor, guint anchor, bool rawRangeValid) {
+    if (!rawRangeValid) {
+        return false;
+    }
+    const int c = static_cast<int>(cursor);
+    const int a = static_cast<int>(anchor);
+    if (hazkey::frontend::matchesPostCommitSurrounding(
+            window, text, c, a, /*rejectNonBmp=*/true)) {
+        return false;
+    }
+    if (hazkey::frontend::isStalePreCommitSurrounding(window, text, c, a)) {
+        return true;
+    }
+    return c == a && text == window.preCommitFrozenContext.text &&
+           c == window.preCommitFrozenContext.anchor;
+}
+
+void HazkeyFrontend::advanceUndoGuardBoundary() {
+    std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+    ++undoGuard_->boundaryEpoch;
+    undoGuard_->activeUndoWindow.reset();
+    undoGuard_->lastCommitPostSeq = 0;
+    undoGuard_->lastCommitInvalidated = false;
+}
+
+void HazkeyFrontend::dispatchHeldKeyEvent(guint keyval, guint keycode,
+                                          guint state, uint64_t contentEpoch,
+                                          uint64_t boundaryEpoch) {
+    if (retired_ || secureInput_ ||
+        contentEpoch != contentEpoch_.load(std::memory_order_acquire)) {
+        return;
+    }
+    const bool isRelease = (state & IBUS_RELEASE_MASK) != 0;
+    if (undoKeyConsumed_ &&
+        isSameUndoKey(keyval, keycode, undoConsumedKeyval_,
+                      undoConsumedKeycode_)) {
+        if (isRelease) {
+            clearConsumedUndoKey();
+        }
+        return;
+    }
+    const bool isModifier = HazkeyState::isModifierKeyval(keyval);
+    const bool firstInputCandidate = isSurroundingGateCandidate(
+        keyval, state, specComposing_, specListFocused_, profileLoaded_,
+        surroundingGateHint_, keypadInputMode_);
+    const bool undoKeyMatch =
+        !isRelease && !isModifier &&
+        HazkeyState::hotkeyMatches(keyval, state, undoCommit_);
+    const bool undoCandidate =
+        !isRelease && !isModifier &&
+        (!profileLoaded_ || pendingOps_ > 0 ||
+         (undoKeyMatch && !specComposing_ && !specListFocused_ &&
+          specHasPendingUndo_));
+    const bool gateCheck = firstInputCandidate || undoCandidate;
+    uint64_t undoCandidateSeq = 0;
+    if (undoCandidate) {
+        undoCandidateSeq = ++nextUndoSeq_;
+        pendingUndoSeq_ = undoCandidateSeq;
+        undoReleasePending_ = true;
+        undoPendingKeyval_ = keyval;
+        undoPendingKeycode_ = keycode;
+        // 既にゲート内に並んでいる後続の同一物理キーのリピート・解放も追跡対象へ紐付ける
+        if (gate_.tagPendingUndoRepeats(
+                undoCandidateSeq, [keyval, keycode](guint heldKeyval,
+                                                    guint heldKeycode) {
+                    return isSameUndoKey(heldKeyval, heldKeycode, keyval,
+                                         keycode);
+                })) {
+            undoReleasePending_ = false;
+        }
+    }
+    enqueueKeyOp(keyval, keycode, state, /*consume=*/TRUE, gateCheck,
+                 undoCandidateSeq, boundaryEpoch);
+}
+
+void HazkeyFrontend::enqueueKeyOp(
+    guint keyval, guint keycode, guint state, gboolean consume, bool gateCheck,
+    uint64_t undoCandidateSeq, std::optional<uint64_t> acceptedBoundaryEpoch) {
     auto self = shared_from_this();
     auto logic = state_;
     auto ui = ui_;
     uint64_t generation = gate_.generation();
     const uint64_t contentEpoch = contentEpoch_.load(std::memory_order_acquire);
+    const uint64_t boundaryEpoch =
+        acceptedBoundaryEpoch.value_or(currentUndoBoundaryEpoch());
     if (gateCheck) {
         generation = gate_.beginCheck();
+        gatedKind_ = HazkeyState::SurroundingGateKind::None;
+        gatedUndoWindow_.reset();
         gatedKeyval_ = keyval;
+        gatedKeycode_ = keycode;
         gatedState_ = state;
+        gatedUndoSeq_ = undoCandidateSeq;
+        gatedBoundaryEpoch_ = boundaryEpoch;
     }
     ++pendingOps_;
     const hazkey::frontend::SerialTaskExecutor::Token token =
         sharedExecutor().submit(
             [self, logic, ui, keyval, keycode, state, consume, gateCheck,
-             generation, contentEpoch] {
-                bool gated = false;
+             generation, contentEpoch, boundaryEpoch, undoCandidateSeq] {
+                HazkeyState::KeyEventOutcome outcome;
                 gboolean handled = FALSE;
                 bool failed = false;
                 std::optional<HazkeyState::IngressSnapshot> snapshot;
@@ -282,8 +445,10 @@ void HazkeyFrontend::enqueueKeyOp(guint keyval, guint keycode, guint state,
                                             std::memory_order_acquire);
                     if (contentIsCurrent) {
                         handled = logic->processKeyEvent(
-                            keyval, keycode, state,
-                            gateCheck ? &gated : nullptr);
+                            keyval, keycode, state, gateCheck, &outcome,
+                            boundaryEpoch,
+                            /*allowUndo=*/consume != FALSE && gateCheck &&
+                                undoCandidateSeq != 0);
                     }
                     snapshot = logic->ingressSnapshot();
                 } catch (const std::exception& error) {
@@ -305,25 +470,80 @@ void HazkeyFrontend::enqueueKeyOp(guint keyval, guint keycode, guint state,
                     }
                 }
                 hazkey::frontend::postToMainLoop(
-                    [self, ui, snapshot = std::move(snapshot), handled,
-                     consume, keyval, keycode, state, gateCheck, gated,
-                     generation, contentEpoch, failed] {
+                    [self, logic, ui, snapshot = std::move(snapshot), handled,
+                     outcome, consume, keyval, keycode, state, gateCheck,
+                     generation, contentEpoch, boundaryEpoch, undoCandidateSeq,
+                     failed] {
                         const bool contentIsCurrent =
                             contentEpoch == self->contentEpoch_.load(
                                                 std::memory_order_acquire);
+                        const bool boundaryIsCurrent =
+                            boundaryEpoch == self->currentUndoBoundaryEpoch();
+                        const bool gated =
+                            !failed &&
+                            outcome.gateKind !=
+                                HazkeyState::SurroundingGateKind::None;
+                        const bool undoApplied =
+                            !failed && !gated && outcome.undoSucceeded &&
+                            contentIsCurrent && outcome.undoApplyId != 0 &&
+                            logic->appliedUndoId() == outcome.undoApplyId;
+                        const bool undoRejectedOnMainLoop =
+                            !failed && !gated && outcome.undoSucceeded &&
+                            outcome.undoApplyId != 0 && !undoApplied;
                         if (snapshot) {
                             self->applyIngress(*snapshot);
+                            if (undoRejectedOnMainLoop) {
+                                // メインループ側で削除・復元が棄却されたため組成中へ進めない
+                                self->specComposing_ = false;
+                                self->specListFocused_ = false;
+                                self->specHasPendingUndo_ = false;
+                            }
                         } else if (failed) {
                             self->clearIngressAfterWorkerFailure();
                         }
                         if (self->pendingOps_ > 0) {
                             --self->pendingOps_;
                         }
+                        if (undoApplied) {
+                            // 確定取消が成立したときだけ同一物理キーの待機中リピート・解放を破棄し抑止へ移す
+                            self->gate_.discardUndoRepeats(undoCandidateSeq);
+                            self->activateConsumedUndoKeyIfPending(
+                                undoCandidateSeq);
+                            self->clearPendingUndoCandidate(undoCandidateSeq);
+                        } else if (undoRejectedOnMainLoop ||
+                                   outcome.undoAbortedAfterRpc) {
+                            self->gate_.discardUndoRepeats(undoCandidateSeq);
+                            if (boundaryIsCurrent) {
+                                // 同じ入力欄に留まった中止では押下を転送しないため、対応する解放も抑止して整合を取る
+                                self->activateConsumedUndoKeyIfPending(
+                                    undoCandidateSeq);
+                            }
+                            self->clearPendingUndoCandidate(undoCandidateSeq);
+                            if (undoRejectedOnMainLoop && !self->retired_) {
+                                const uint64_t undoId = outcome.undoApplyId;
+                                self->enqueue(
+                                    [undoId](
+                                        const std::shared_ptr<HazkeyState>& s) {
+                                        s->discardUnappliedUndo(undoId);
+                                    });
+                            }
+                        } else if (!gated ||
+                                   outcome.gateKind !=
+                                       HazkeyState::SurroundingGateKind::
+                                           UndoCommit) {
+                            // 確定取消以外 (通常入力・FirstInput待機・未処理) ならリピートを破棄せず追跡だけ終える
+                            self->clearPendingUndoCandidate(undoCandidateSeq);
+                        }
                         // ワーカーが処理しなかった投機的消費はFIFO順で転送し、キーを欠落させず、解放が対応する押下を追い越さないようにする
                         //
                         // 解放は対応する押下も転送済みの場合にのみ転送する:
                         // ワーカーは解放を処理せず、解放フラグを見られないクライアントは幻のキー押下を受け取ってしまう
-                        if (!failed && consume && !handled && !self->retired_ &&
+                        const bool staleUndoBoundary =
+                            undoCandidateSeq != 0 && !boundaryIsCurrent;
+                        if (!failed && consume && !handled && !gated &&
+                            !undoRejectedOnMainLoop &&
+                            !outcome.undoAbortedAfterRpc &&
+                            !staleUndoBoundary && !self->retired_ &&
                             contentIsCurrent &&
                             shouldForwardUnhandledKey(
                                 (state & IBUS_RELEASE_MASK) != 0, keyval,
@@ -332,9 +552,15 @@ void HazkeyFrontend::enqueueKeyOp(guint keyval, guint keycode, guint state,
                         }
                         if (gateCheck && failed) {
                             // 部分更新された可能性のあるキーを再生せず、待機だけを打ち切る
-                            self->gate_.abortIfCurrent(generation);
+                            if (self->gate_.abortIfCurrent(generation)) {
+                                self->gatedKind_ =
+                                    HazkeyState::SurroundingGateKind::None;
+                                self->gatedUndoWindow_.reset();
+                            }
                         } else if (gateCheck) {
-                            self->onSurroundingGateChecked(generation, gated);
+                            self->onSurroundingGateChecked(
+                                generation, outcome.gateKind,
+                                outcome.gatedUndoWindow);
                         }
                     });
             });
@@ -342,36 +568,71 @@ void HazkeyFrontend::enqueueKeyOp(guint keyval, guint keycode, guint state,
         if (pendingOps_ > 0) {
             --pendingOps_;
         }
+        clearPendingUndoCandidate(undoCandidateSeq);
         if (gateCheck) {
+            gatedKind_ = HazkeyState::SurroundingGateKind::None;
+            gatedUndoWindow_.reset();
             gate_.cancelCheck();
         }
     }
 }
 
-void HazkeyFrontend::onSurroundingGateChecked(uint64_t generation, bool gated) {
+void HazkeyFrontend::onSurroundingGateChecked(
+    uint64_t generation, HazkeyState::SurroundingGateKind gateKind,
+    const std::optional<hazkey::frontend::LastCommitWindow>& gatedUndoWindow) {
     if (retired_) {
         return;
     }
-    switch (gate_.onChecked(generation, gated)) {
+    const bool gated = gateKind != HazkeyState::SurroundingGateKind::None;
+    bool ignoreArrivedWhileChecking = false;
+    if (gateKind == HazkeyState::SurroundingGateKind::UndoCommit &&
+        gatedUndoWindow.has_value()) {
+        std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+        ignoreArrivedWhileChecking = isStillStalePreCommitForGatedUndo(
+            *gatedUndoWindow, undoGuard_->surroundingText,
+            undoGuard_->surroundingCursor, undoGuard_->surroundingAnchor,
+            undoGuard_->surroundingValid);
+    }
+    switch (gate_.onChecked(generation, gated, ignoreArrivedWhileChecking)) {
         case SurroundingGateMachine::CheckAction::Ignore:
             return;
         case SurroundingGateMachine::CheckAction::Release:
+            gatedKind_ = HazkeyState::SurroundingGateKind::None;
+            gatedUndoWindow_.reset();
             gate_.flush();
             return;
         case SurroundingGateMachine::CheckAction::Resolve:
+            gatedKind_ = gateKind;
+            gatedUndoWindow_ = gatedUndoWindow;
             resolveSurroundingGate(true);
             return;
         case SurroundingGateMachine::CheckAction::Wait:
+            gatedKind_ = gateKind;
+            gatedUndoWindow_ = gatedUndoWindow;
             break;
     }
     // enable時の取得要求に応答が無い場合があるため、待機の開始時に取り直す
     ui_->requestSurroundingText();
+    guint timeoutMs = kSurroundingGateTimeoutMs;
+#ifdef HAZKEY_IBUS_TESTING
+    const guint overrideMs =
+        surroundingGateTimeoutMsForTest.load(std::memory_order_acquire);
+    if (overrideMs > 0) {
+        timeoutMs = overrideMs;
+    }
+#endif
     g_timeout_add_full(
-        G_PRIORITY_DEFAULT, kSurroundingGateTimeoutMs,
+        G_PRIORITY_DEFAULT, timeoutMs,
         &HazkeyFrontend::onSurroundingGateTimeout,
         new SurroundingGateTimeout{weak_from_this(), gate_.generation()},
         [](gpointer data) { delete static_cast<SurroundingGateTimeout*>(data); });
 }
+
+#ifdef HAZKEY_IBUS_TESTING
+void HazkeyFrontend::setSurroundingGateTimeoutMsForTest(guint timeoutMs) {
+    surroundingGateTimeoutMsForTest.store(timeoutMs, std::memory_order_release);
+}
+#endif
 
 gboolean HazkeyFrontend::onSurroundingGateTimeout(gpointer data) {
     const auto* timeout = static_cast<const SurroundingGateTimeout*>(data);
@@ -384,12 +645,136 @@ gboolean HazkeyFrontend::onSurroundingGateTimeout(gpointer data) {
 }
 
 void HazkeyFrontend::resolveSurroundingGate(bool surroundingArrived) {
+    const HazkeyState::SurroundingGateKind kind = gatedKind_;
+    const guint keyval = gatedKeyval_;
+    const guint keycode = gatedKeycode_;
+    const guint state = gatedState_;
+    const uint64_t undoSeq = gatedUndoSeq_;
+    const uint64_t boundaryEpoch = gatedBoundaryEpoch_;
+    gatedKind_ = HazkeyState::SurroundingGateKind::None;
+    gatedUndoWindow_.reset();
+    const uint64_t contentEpoch = contentEpoch_.load(std::memory_order_acquire);
+    if (kind == HazkeyState::SurroundingGateKind::UndoCommit) {
+        // 確定取消の再評価が完了して成否が確定するまで、後続キーと同一物理キーのリピートを保持する
+        const uint64_t resolveGen = gate_.beginResolve();
+        auto self = shared_from_this();
+        auto logic = state_;
+        auto ui = ui_;
+        ++pendingOps_;
+        const hazkey::frontend::SerialTaskExecutor::Token token =
+            sharedExecutor().submit([self, logic, ui, keyval, keycode, state,
+                                     surroundingArrived, contentEpoch,
+                                     boundaryEpoch, undoSeq, resolveGen] {
+                gboolean handled = FALSE;
+                uint64_t undoApplyId = 0;
+                bool undoAbortedAfterRpc = false;
+                bool failed = false;
+                std::optional<HazkeyState::IngressSnapshot> snapshot;
+                logic->setOperationEpoch(contentEpoch);
+                try {
+                    if (contentEpoch ==
+                        self->contentEpoch_.load(std::memory_order_acquire)) {
+                        handled = logic->resumeGatedUndo(
+                            surroundingArrived, &undoApplyId,
+                            &undoAbortedAfterRpc, boundaryEpoch);
+                    }
+                    snapshot = logic->ingressSnapshot();
+                } catch (const std::exception& error) {
+                    failed = true;
+                    logWorkerFailure("resumeGatedUndo", error.what());
+                } catch (...) {
+                    failed = true;
+                    logWorkerFailure("resumeGatedUndo",
+                                     "non-standard exception");
+                }
+                if (failed) {
+                    try {
+                        logic->reset();
+                        snapshot = logic->ingressSnapshot();
+                    } catch (const std::exception& error) {
+                        logWorkerFailure("resumeGatedUndo recovery",
+                                         error.what());
+                    } catch (...) {
+                        logWorkerFailure("resumeGatedUndo recovery",
+                                         "non-standard exception");
+                    }
+                }
+                hazkey::frontend::postToMainLoop(
+                    [self, logic, ui, snapshot = std::move(snapshot), handled,
+                     undoApplyId, undoAbortedAfterRpc, keyval, keycode, state,
+                     contentEpoch, boundaryEpoch, undoSeq, resolveGen, failed] {
+                        const bool contentIsCurrent =
+                            contentEpoch == self->contentEpoch_.load(
+                                                std::memory_order_acquire);
+                        const bool boundaryIsCurrent =
+                            boundaryEpoch == self->currentUndoBoundaryEpoch();
+                        const bool undoApplied =
+                            !failed && handled && contentIsCurrent &&
+                            undoApplyId != 0 &&
+                            logic->appliedUndoId() == undoApplyId;
+                        const bool undoRejectedOnMainLoop =
+                            !failed && handled && undoApplyId != 0 &&
+                            !undoApplied;
+                        if (snapshot) {
+                            self->applyIngress(*snapshot);
+                            if (undoRejectedOnMainLoop) {
+                                self->specComposing_ = false;
+                                self->specListFocused_ = false;
+                                self->specHasPendingUndo_ = false;
+                            }
+                        } else if (failed) {
+                            self->clearIngressAfterWorkerFailure();
+                        }
+                        if (self->pendingOps_ > 0) {
+                            --self->pendingOps_;
+                        }
+                        if (undoApplied) {
+                            self->gate_.discardUndoRepeats(undoSeq);
+                            self->activateConsumedUndoKeyIfPending(undoSeq);
+                            self->clearPendingUndoCandidate(undoSeq);
+                        } else if (undoRejectedOnMainLoop ||
+                                   undoAbortedAfterRpc) {
+                            self->gate_.discardUndoRepeats(undoSeq);
+                            if (boundaryIsCurrent) {
+                                self->activateConsumedUndoKeyIfPending(undoSeq);
+                            }
+                            self->clearPendingUndoCandidate(undoSeq);
+                            if (undoRejectedOnMainLoop && !self->retired_) {
+                                self->enqueue(
+                                    [undoApplyId](
+                                        const std::shared_ptr<HazkeyState>& s) {
+                                        s->discardUnappliedUndo(undoApplyId);
+                                    });
+                            }
+                        } else {
+                            self->clearPendingUndoCandidate(undoSeq);
+                            if (!failed && !handled && !self->retired_ &&
+                                contentIsCurrent && boundaryIsCurrent &&
+                                shouldForwardUnhandledKey(
+                                    (state & IBUS_RELEASE_MASK) != 0, keyval,
+                                    self->forwardedPressKeyvals_)) {
+                                ui->forwardKeyEvent(keyval, keycode, state);
+                            }
+                        }
+                        if (self->gate_.finishResolve(resolveGen)) {
+                            self->gate_.flush();
+                        }
+                    });
+            });
+        if (token == hazkey::frontend::SerialTaskExecutor::kInvalidToken) {
+            if (pendingOps_ > 0) {
+                --pendingOps_;
+            }
+            clearPendingUndoCandidate(undoSeq);
+            if (gate_.finishResolve(resolveGen)) {
+                gate_.flush();
+            }
+        }
+        return;
+    }
     gate_.resolve();
     // 再開する最初の入力は必ず組成を開くため、保持していた後続キーを組成中として扱う
     specComposing_ = true;
-    const guint keyval = gatedKeyval_;
-    const guint state = gatedState_;
-    const uint64_t contentEpoch = contentEpoch_.load(std::memory_order_acquire);
     enqueue([this, keyval, state, surroundingArrived, contentEpoch](
                 const std::shared_ptr<HazkeyState>& s) {
         if (contentEpoch != contentEpoch_.load(std::memory_order_acquire)) {
@@ -400,7 +785,11 @@ void HazkeyFrontend::resolveSurroundingGate(bool surroundingArrived) {
     gate_.flush();
 }
 
-void HazkeyFrontend::abortSurroundingGate() { gate_.abort(); }
+void HazkeyFrontend::abortSurroundingGate() {
+    gatedKind_ = HazkeyState::SurroundingGateKind::None;
+    gatedUndoWindow_.reset();
+    gate_.abort();
+}
 
 uint64_t HazkeyFrontend::SurroundingGateMachine::beginCheck() {
     phase_ = Phase::Checking;
@@ -418,8 +807,8 @@ void HazkeyFrontend::SurroundingGateMachine::cancelCheck() {
 }
 
 HazkeyFrontend::SurroundingGateMachine::CheckAction
-HazkeyFrontend::SurroundingGateMachine::onChecked(uint64_t generation,
-                                                  bool gated) {
+HazkeyFrontend::SurroundingGateMachine::onChecked(
+    uint64_t generation, bool gated, bool ignoreArrivedWhileChecking) {
     if (phase_ != Phase::Checking || generation != generation_) {
         return CheckAction::Ignore;
     }
@@ -427,7 +816,7 @@ HazkeyFrontend::SurroundingGateMachine::onChecked(uint64_t generation,
         phase_ = Phase::Idle;
         return CheckAction::Release;
     }
-    if (arrivedWhileChecking_) {
+    if (arrivedWhileChecking_ && !ignoreArrivedWhileChecking) {
         return CheckAction::Resolve;
     }
     phase_ = Phase::Waiting;
@@ -448,9 +837,11 @@ bool HazkeyFrontend::SurroundingGateMachine::timeoutApplies(
 }
 
 void HazkeyFrontend::SurroundingGateMachine::submitOrHold(
-    bool isKey, std::function<void()> run) {
+    bool isKey, std::function<void()> run, uint64_t undoRepeatSeq, guint keyval,
+    guint keycode, bool isRelease) {
     if (active()) {
-        held_.push_back(HeldOp{isKey, std::move(run)});
+        held_.push_back(HeldOp{isKey, undoRepeatSeq, keyval, keycode, isRelease,
+                               std::move(run)});
         return;
     }
     run();
@@ -459,6 +850,52 @@ void HazkeyFrontend::SurroundingGateMachine::submitOrHold(
 void HazkeyFrontend::SurroundingGateMachine::resolve() {
     phase_ = Phase::Idle;
     ++generation_;
+}
+
+uint64_t HazkeyFrontend::SurroundingGateMachine::beginResolve() {
+    phase_ = Phase::Resolving;
+    return ++generation_;
+}
+
+bool HazkeyFrontend::SurroundingGateMachine::finishResolve(
+    uint64_t generation) {
+    if (phase_ != Phase::Resolving || generation != generation_) {
+        return false;
+    }
+    phase_ = Phase::Idle;
+    ++generation_;
+    return true;
+}
+
+void HazkeyFrontend::SurroundingGateMachine::discardUndoRepeats(
+    uint64_t undoRepeatSeq) {
+    if (undoRepeatSeq == 0) {
+        return;
+    }
+    held_.erase(
+        std::remove_if(held_.begin(), held_.end(),
+                       [undoRepeatSeq](const HeldOp& op) {
+                           return op.undoRepeatSeq == undoRepeatSeq;
+                       }),
+        held_.end());
+}
+
+bool HazkeyFrontend::SurroundingGateMachine::tagPendingUndoRepeats(
+    uint64_t undoRepeatSeq,
+    const std::function<bool(guint, guint)>& matchesKey) {
+    if (undoRepeatSeq == 0) {
+        return false;
+    }
+    for (auto& op : held_) {
+        if (!op.isKey || !matchesKey(op.keyval, op.keycode)) {
+            continue;
+        }
+        op.undoRepeatSeq = undoRepeatSeq;
+        if (op.isRelease) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void HazkeyFrontend::SurroundingGateMachine::flush() {
@@ -536,6 +973,8 @@ void HazkeyFrontend::applyIngress(
     acceptPrediction_ = snapshot.acceptPrediction;
     deleteLearning_ = snapshot.deleteLearning;
     kanaCycle_ = snapshot.kanaCycle;
+    undoCommit_ = snapshot.undoCommit;
+    specHasPendingUndo_ = snapshot.hasPendingUndo;
     keypadInputMode_ = snapshot.keypadInputMode;
 }
 
@@ -549,6 +988,8 @@ void HazkeyFrontend::clearIngressAfterWorkerFailure() {
     acceptPrediction_ = HazkeyState::parseHotkey("", "F5");
     deleteLearning_ = HazkeyState::parseHotkey("", "Control+D");
     kanaCycle_ = HazkeyState::parseHotkey("", "Muhenkan");
+    undoCommit_ = HazkeyState::parseHotkey("", "Control+Alt+U");
+    specHasPendingUndo_ = false;
     keypadInputMode_ = hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;
 }
 
@@ -643,6 +1084,12 @@ gboolean HazkeyFrontend::decideConsumeKey(guint keyval, guint state,
         return HazkeyState::isInputableKey(keyval) ? TRUE : FALSE;
     }
 
+    // アイドル時: 取消窓保持中の確定取消ホットキーは投機的に消費し、ワーカーが不一致ならアプリへ転送する
+    if (in.hasPendingUndo &&
+        HazkeyState::hotkeyMatches(keyval, state, in.undoCommit)) {
+        return TRUE;
+    }
+
     // アイドル時: Spaceと印字可能キー (および上で処理済みの修飾子組合せ) だけがIMEのキーであり、それ以外は全てアプリケーション側のものである
     if (hasModifierPassthrough) {
         return FALSE;
@@ -687,22 +1134,43 @@ gboolean HazkeyFrontend::processKeyEvent(guint keyval, guint keycode,
     if (retired_ || secureInput_) {
         return FALSE;
     }
-    // 周辺テキスト待ちの間は、解放と素通しを含む全キーを投機的に消費して保持し、待機の解決後に到着順で投入する
-    if (gate_.active()) {
-        const uint64_t contentEpoch =
-            contentEpoch_.load(std::memory_order_acquire);
-        gate_.submitOrHold(true, [this, keyval, keycode, state, contentEpoch] {
-            if (contentEpoch !=
-                contentEpoch_.load(std::memory_order_acquire)) {
-                return;
-            }
-            enqueueKeyOp(keyval, keycode, state, TRUE);
-        });
+    const bool isRelease = (state & IBUS_RELEASE_MASK) != 0;
+    if (undoKeyConsumed_ &&
+        isSameUndoKey(keyval, keycode, undoConsumedKeyval_,
+                      undoConsumedKeycode_)) {
+        if (isRelease) {
+            clearConsumedUndoKey();
+        }
         return TRUE;
     }
-    const bool isRelease = (state & IBUS_RELEASE_MASK) != 0;
+    // 周辺テキスト待ち (Checking / Waiting / Resolving) の間は、解放と素通しを含む全キーを投機的に消費して保持し、結果確定後に到着順で投入する
+    // 未決着の確定取消候補と同一物理キーの解放前リピート・解放には追跡番号を付け、
+    // 確定取消が成立したときだけ破棄し、通常入力や不成立では順序どおり実行する
+    if (gate_.active()) {
+        uint64_t repeatSeq = 0;
+        if (pendingUndoSeq_ != 0 && undoReleasePending_ &&
+            isSameUndoKey(keyval, keycode, undoPendingKeyval_,
+                          undoPendingKeycode_)) {
+            repeatSeq = pendingUndoSeq_;
+            if (isRelease) {
+                undoReleasePending_ = false;
+            }
+        }
+        const uint64_t contentEpoch =
+            contentEpoch_.load(std::memory_order_acquire);
+        const uint64_t boundaryEpoch = currentUndoBoundaryEpoch();
+        gate_.submitOrHold(
+            true,
+            [this, keyval, keycode, state, contentEpoch, boundaryEpoch] {
+                dispatchHeldKeyEvent(keyval, keycode, state, contentEpoch,
+                                     boundaryEpoch);
+            },
+            repeatSeq, keyval, keycode, isRelease);
+        return TRUE;
+    }
     const bool shiftKey = keyval == IBUS_KEY_Shift_L || keyval == IBUS_KEY_Shift_R;
-    const bool gateCandidate = isSurroundingGateCandidate(
+    const bool isModifier = HazkeyState::isModifierKeyval(keyval);
+    const bool firstInputCandidate = isSurroundingGateCandidate(
         keyval, state, specComposing_, specListFocused_, profileLoaded_,
         surroundingGateHint_, keypadInputMode_);
 
@@ -711,8 +1179,27 @@ gboolean HazkeyFrontend::processKeyEvent(guint keyval, guint keycode,
     // その間は全イベント (後から転送される押下が対応する解放を追い越さないよう、解放も含む) を投機的に消費する
     // enqueueKeyOp()がワーカーの未処理分を順序どおりに転送する
     const bool barrier = pendingOps_ > 0 || !profileLoaded_;
+    const bool undoKeyMatch =
+        !isRelease && !isModifier &&
+        HazkeyState::hotkeyMatches(keyval, state, undoCommit_);
+    // プロファイル未読込時または未完了操作の残存中 (確定応答での設定変更を含む) は変更後の確定取消ホットキーが不明なため、
+    // 修飾キー単体以外の押下を広く候補としてゲート・物理キー追跡とワーカー実判定を必ず対にする
+    const bool undoCandidate =
+        !isRelease && !isModifier &&
+        (!profileLoaded_ || pendingOps_ > 0 ||
+         (undoKeyMatch && !specComposing_ && !specListFocused_ &&
+          specHasPendingUndo_));
+    const bool gateCheck = firstInputCandidate || undoCandidate;
+    uint64_t undoCandidateSeq = 0;
+    if (undoCandidate) {
+        undoCandidateSeq = ++nextUndoSeq_;
+        pendingUndoSeq_ = undoCandidateSeq;
+        undoReleasePending_ = true;
+        undoPendingKeyval_ = keyval;
+        undoPendingKeycode_ = keycode;
+    }
     if (barrier) {
-        enqueueKeyOp(keyval, keycode, state, TRUE, gateCandidate);
+        enqueueKeyOp(keyval, keycode, state, TRUE, gateCheck, undoCandidateSeq);
         return TRUE;
     }
 
@@ -732,13 +1219,15 @@ gboolean HazkeyFrontend::processKeyEvent(guint keyval, guint keycode,
     // 入力可能キーは組成を開くと楽観的にみなす
     // 直後の[Return] / [Esc] / [矢印]キーもIME所有として認識し続ける
     // applyIngress()と転送フォールバックで修正される
-    // ただし修飾キー付きのテンキーと素通しのテンキーの文字キーは組成を開かず、組成中でも確定して終えるため、組成中とみなさない
+    // ただし修飾キー付きのテンキーと素通しのテンキーの文字キー、および確定取消候補の押下は組成を開くと先回りしない
     const bool keypadNoCompose =
         HazkeyState::isModifiedKeypadCharKey(keyval, state) ||
         (HazkeyState::isUnmodifiedKeypadCharKey(keyval, state) &&
          !hazkey::frontend::keypadCharForMode(keyval, keypadInputMode_)
               .has_value());
-    if (HazkeyState::isInputableKey(keyval) && !keypadNoCompose) {
+    // 修飾キー (Ctrl/Alt/Super等) を伴うキーはアイドル時から新規組成を開かない
+    if ((state & kModifierPassthroughMask) == 0 && !undoCandidate &&
+        HazkeyState::isInputableKey(keyval) && !keypadNoCompose) {
         specComposing_ = true;
     }
 
@@ -751,18 +1240,24 @@ gboolean HazkeyFrontend::processKeyEvent(guint keyval, guint keycode,
     in.acceptPrediction = acceptPrediction_;
     in.deleteLearning = deleteLearning_;
     in.kanaCycle = kanaCycle_;
+    in.undoCommit = undoCommit_;
+    in.hasPendingUndo = specHasPendingUndo_;
     in.keypadInputMode = keypadInputMode_;
     const gboolean consume = decideConsumeKey(keyval, state, in);
     if (!consume) {
         // 押下の処理が終わる前に解放が来るとバリアに入るため、フレームワーク転送した押下も記録する
         forwardedPressKeyvals_.insert(keyval);
+        clearPendingUndoCandidate(undoCandidateSeq);
     }
-    enqueueKeyOp(keyval, keycode, state, consume, gateCandidate && consume);
+    enqueueKeyOp(keyval, keycode, state, consume,
+                 consume && gateCheck,
+                 consume ? undoCandidateSeq : 0);
     return consume;
 }
 
 void HazkeyFrontend::focusIn() {
     if (retired_) return;
+    advanceUndoGuardBoundary();
     // ワーカーのfocusIn()がプロファイルを破棄するため、その要約が届く前のキーも未読込として扱う
     profileLoaded_ = false;
     gate_.submitOrHold(false, [this] {
@@ -772,26 +1267,33 @@ void HazkeyFrontend::focusIn() {
 
 void HazkeyFrontend::focusOut() {
     if (retired_) return;
+    advanceUndoGuardBoundary();
     abortSurroundingGate();
     // secureInput_は保持する: ibus-daemonは同じ値のContentTypeを再送しないため、
     // 同じパスワード欄へ戻ったときに保護が外れないようにする
     specComposing_ = false;
     specListFocused_ = false;
+    specHasPendingUndo_ = false;
     forwardedPressKeyvals_.clear();
+    clearConsumedUndoKey();
     enqueue([](const std::shared_ptr<HazkeyState>& s) { s->focusOut(); });
 }
 
 void HazkeyFrontend::reset() {
     if (retired_) return;
+    advanceUndoGuardBoundary();
     abortSurroundingGate();
     specComposing_ = false;
     specListFocused_ = false;
+    specHasPendingUndo_ = false;
     forwardedPressKeyvals_.clear();
+    clearConsumedUndoKey();
     enqueue([](const std::shared_ptr<HazkeyState>& s) { s->reset(); });
 }
 
 void HazkeyFrontend::enable() {
     if (retired_) return;
+    advanceUndoGuardBoundary();
     const bool secure = secureInput_;
     gate_.submitOrHold(false, [this, secure] {
         enqueue([secure](const std::shared_ptr<HazkeyState>& s) {
@@ -803,15 +1305,30 @@ void HazkeyFrontend::enable() {
 
 void HazkeyFrontend::disable() {
     if (retired_) return;
+    advanceUndoGuardBoundary();
     abortSurroundingGate();
     specComposing_ = false;
     specListFocused_ = false;
+    specHasPendingUndo_ = false;
     forwardedPressKeyvals_.clear();
+    clearConsumedUndoKey();
     enqueue([](const std::shared_ptr<HazkeyState>& s) { s->disable(); });
 }
 
 void HazkeyFrontend::setCapabilities(guint caps) {
     if (retired_) return;
+    {
+        std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+        const bool capable = (caps & IBUS_CAP_SURROUNDING_TEXT) != 0;
+        if (!capable) {
+            // デーモンは転送を止めるだけでキャッシュを保つため、写しは残して取消窓だけを捨てる
+            undoGuard_->activeUndoWindow.reset();
+            undoGuard_->lastCommitPostSeq = 0;
+            undoGuard_->lastCommitInvalidated = false;
+            ++undoGuard_->boundaryEpoch;
+        }
+        undoGuard_->surroundingCapable = capable;
+    }
     gate_.submitOrHold(false, [this, caps] {
         enqueue([caps](const std::shared_ptr<HazkeyState>& s) {
             s->setCapabilities(caps);
@@ -826,6 +1343,22 @@ void HazkeyFrontend::setContentType(guint purpose, guint hints) {
         return;
     }
     secureInput_ = secure;
+    {
+        std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+        undoGuard_->secureInput = secure;
+        ++undoGuard_->boundaryEpoch;
+        if (secure) {
+            // 秘匿入力中の値は受け取らないため、写しを不明にする
+            undoGuard_->surroundingValid = false;
+            undoGuard_->surroundingText.clear();
+            undoGuard_->surroundingCursor = 0;
+            undoGuard_->surroundingAnchor = 0;
+            undoGuard_->activeUndoWindow.reset();
+            undoGuard_->lastCommitPostSeq = 0;
+            undoGuard_->lastCommitInvalidated = false;
+            ++undoGuard_->surroundingSeq;
+        }
+    }
     const uint64_t contentEpoch =
         contentEpoch_.fetch_add(1, std::memory_order_acq_rel) + 1;
     // ワーカーのキューに積まれた処理と、投稿済みの描画より先に効かせる
@@ -837,7 +1370,9 @@ void HazkeyFrontend::setContentType(guint purpose, guint hints) {
         abortSurroundingGate();
         specComposing_ = false;
         specListFocused_ = false;
+        specHasPendingUndo_ = false;
         forwardedPressKeyvals_.clear();
+        clearConsumedUndoKey();
     }
     enqueue([secure](const std::shared_ptr<HazkeyState>& s) {
         s->setSecureInput(secure);
@@ -888,13 +1423,73 @@ void HazkeyFrontend::setSurroundingText(IBusText* text, guint cursorIndex,
         (text != nullptr && ibus_text_get_text(text) != nullptr)
             ? ibus_text_get_text(text)
             : "";
+    bool rawRangeValid = false;
+    {
+        std::lock_guard<std::mutex> lock(undoGuard_->mutex);
+        // デーモンが転送した値はケーパビリティに依らず写しへ反映する
+        const bool rawUtf8Valid =
+            g_utf8_validate(surrounding.c_str(),
+                            static_cast<gssize>(surrounding.size()),
+                            nullptr) != FALSE;
+        const glong textLen =
+            rawUtf8Valid ? g_utf8_strlen(surrounding.c_str(), -1) : 0;
+        rawRangeValid = rawUtf8Valid &&
+                        cursorIndex <= static_cast<guint>(textLen) &&
+                        anchorPos <= static_cast<guint>(textLen);
+        const std::string nextText = rawRangeValid ? surrounding : "";
+        const guint nextCursor = rawRangeValid ? cursorIndex : 0;
+        const guint nextAnchor = rawRangeValid ? anchorPos : 0;
+        const bool changed = undoGuard_->surroundingValid != rawRangeValid ||
+                             undoGuard_->surroundingText != nextText ||
+                             undoGuard_->surroundingCursor != nextCursor ||
+                             undoGuard_->surroundingAnchor != nextAnchor;
+        undoGuard_->surroundingValid = rawRangeValid;
+        undoGuard_->surroundingText = nextText;
+        undoGuard_->surroundingCursor = nextCursor;
+        undoGuard_->surroundingAnchor = nextAnchor;
+        if (changed) {
+            ++undoGuard_->surroundingSeq;
+        }
+        if (undoGuard_->surroundingCapable &&
+            undoGuard_->activeUndoWindow.has_value() &&
+            !undoGuard_->lastCommitInvalidated) {
+            const auto& win = *undoGuard_->activeUndoWindow;
+            const int c = static_cast<int>(nextCursor);
+            const int a = static_cast<int>(nextAnchor);
+            if (rawRangeValid &&
+                hazkey::frontend::matchesPostCommitSurrounding(
+                    win, nextText, c, a, /*rejectNonBmp=*/true)) {
+                if (undoGuard_->lastCommitPostSeq == 0) {
+                    undoGuard_->lastCommitPostSeq =
+                        undoGuard_->surroundingSeq;
+                } else if (undoGuard_->surroundingSeq !=
+                           undoGuard_->lastCommitPostSeq) {
+                    undoGuard_->lastCommitInvalidated = true;
+                }
+            } else if (!(undoGuard_->lastCommitPostSeq == 0 &&
+                         isStillStalePreCommitForGatedUndo(
+                             win, nextText, nextCursor, nextAnchor,
+                             rawRangeValid))) {
+                // 確定前通知の再送以外の変化 (別位置・選択・本文変更・不正通知) を観測したら即座に失効記録する
+                undoGuard_->lastCommitInvalidated = true;
+            }
+        }
+    }
     enqueue([surrounding, cursorIndex, anchorPos](
                 const std::shared_ptr<HazkeyState>& s) {
         s->setSurroundingText(surrounding, cursorIndex, anchorPos);
     });
+    // 確定取消の待機中に確定前通知の再送が届いただけなら、元の期限まで待機を継続する
+    const bool keepWaitingForUndo =
+        gate_.phase() == SurroundingGateMachine::Phase::Waiting &&
+        gatedKind_ == HazkeyState::SurroundingGateKind::UndoCommit &&
+        gatedUndoWindow_.has_value() &&
+        isStillStalePreCommitForGatedUndo(*gatedUndoWindow_, surrounding,
+                                          cursorIndex, anchorPos,
+                                          rawRangeValid);
     // 周辺テキストの通知は保持せず、待機の解決に使う
     // 判定中に届いた場合は、ワーカーが保留を返した時点で到着済みとして解決する
-    if (gate_.onSurroundingArrived()) {
+    if (!keepWaitingForUndo && gate_.onSurroundingArrived()) {
         resolveSurroundingGate(true);
     }
 }

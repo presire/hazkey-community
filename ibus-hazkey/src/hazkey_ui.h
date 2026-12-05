@@ -135,6 +135,16 @@ class HazkeyUi {
      * @param text コミットする文字列
      */
     void commitText(const std::string& text);
+    /**
+     * @brief カーソル周辺のテキストを指定符号点数だけ削除する
+     *
+     * 確定取消時に直前の全確定文字列をクライアントから取り除くために呼ぶ
+     *
+     * @param offset カーソルからの相対符号点位置 (負値は左側)
+     * @param nchars 削除するUnicode符号点数
+     * @note メインループ専用であり、安全入力中や廃止後はNOPになる
+     */
+    void deleteSurroundingText(gint offset, guint nchars);
 
     /**
      * @brief 縦向きの候補テーブルを作り直して送出する

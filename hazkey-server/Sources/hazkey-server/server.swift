@@ -49,7 +49,9 @@ class HazkeyServer: SocketManagerDelegate {
     /// 全接続で共有される変換エンジンと設定と学習状態
     ///
     /// ロック取得後に1度だけ生成される
-    private var shared: HazkeySharedResources?
+    ///
+    /// - Note: 通常はロック取得後に生成するが、テストからは差し替えて使う
+    var shared: HazkeySharedResources?
     /// クライアントfdをキーとした接続単位の入力セッション
     ///
     /// サーバループはシングルスレッドのため通常のDictionaryで十分である
@@ -155,7 +157,7 @@ class HazkeyServer: SocketManagerDelegate {
         // メインループ開始
         NSLog("start listening...")
         socketManager.startListening()
-        // プロセス終了処理
+        // プロセス終了処理 (全接続の保留確定を解決してから学習データを保存する)
         let _ = shared?.saveLearningData()
     }
 
@@ -218,7 +220,8 @@ class HazkeyServer: SocketManagerDelegate {
     func socketManager(_ manager: SocketManager, clientDidDisconnect clientFd: Int32) {
         guard let session = sessions.removeValue(forKey: clientFd) else { return }
         session.close()
-        let _ = shared?.saveLearningData()
+        // 当該接続の保留確定だけをclose()で解決し、他の接続の保留確定は維持したまま永続化する
+        let _ = shared?.persistLearningData()
         hazkeyLog("Session closed for client fd \(clientFd) (\(sessions.count) active)")
     }
 }
