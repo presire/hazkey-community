@@ -13,44 +13,7 @@ import XCTest
 ///
 /// ユーザ辞書または絵文字の確定では学習更新は生じない
 /// そこで共有フラグを解除すると、別の接続で保留中の永続化が無言で失われる恐れがある
-final class LearningCommitFlagTests: XCTestCase {
-    private enum LearningCommitFlagTestError: Error {
-        case environmentUpdateFailed
-    }
-
-    private var originalConfigHome: String?
-    private var originalStateHome: String?
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        originalConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        originalStateHome = ProcessInfo.processInfo.environment["XDG_STATE_HOME"]
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "hazkey-learning-commit-flag-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0,
-            setenv("XDG_STATE_HOME", directory.path, 1) == 0
-        else {
-            throw LearningCommitFlagTestError.environmentUpdateFailed
-        }
-        temporaryDirectory = directory
-    }
-
-    override func tearDownWithError() throws {
-        if let originalConfigHome {
-            setenv("XDG_CONFIG_HOME", originalConfigHome, 1)
-        } else {
-            unsetenv("XDG_CONFIG_HOME")
-        }
-        if let originalStateHome {
-            setenv("XDG_STATE_HOME", originalStateHome, 1)
-        } else {
-            unsetenv("XDG_STATE_HOME")
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-    }
+final class LearningCommitFlagTests: HazkeyTestCase {
 
     /// ユーザ辞書メタデータを持たないconverter候補
     /// 確定すると、converterの学習ストアに反映される
@@ -71,14 +34,6 @@ final class LearningCommitFlagTests: XCTestCase {
     /// "prefixComplete"が消費できる入力要素を接続に1つ与える
     private func composeOneCharacter(_ state: HazkeyServerState) {
         state.composingText.value.insertAtCursorPosition("あ", inputStyle: .direct)
-    }
-
-    private func send(
-        _ request: Hazkey_RequestEnvelope,
-        to state: HazkeyServerState
-    ) throws -> Hazkey_ResponseEnvelope {
-        try Hazkey_ResponseEnvelope(
-            serializedBytes: ProtocolHandler(state: state).processProto(data: request.serializedData()))
     }
 
     private func saveLearningDataRequest() -> Hazkey_RequestEnvelope {
@@ -107,7 +62,7 @@ final class LearningCommitFlagTests: XCTestCase {
         try FileManager.default.removeItem(at: memoryDirectory)
         XCTAssertTrue(FileManager.default.createFile(atPath: memoryDirectory.path, contents: Data()))
 
-        let failure = try send(saveLearningDataRequest(), to: first)
+        let failure = try ServerRPC.send(saveLearningDataRequest(), to: first)
         XCTAssertEqual(failure.status, .failed)
         XCTAssertFalse(failure.errorMessage.isEmpty)
         XCTAssertTrue(shared.learningDataNeedsCommit)
@@ -115,50 +70,39 @@ final class LearningCommitFlagTests: XCTestCase {
         try FileManager.default.removeItem(at: memoryDirectory)
         try FileManager.default.createDirectory(at: memoryDirectory, withIntermediateDirectories: true)
 
-        let recovered = try send(saveLearningDataRequest(), to: second)
+        let recovered = try ServerRPC.send(saveLearningDataRequest(), to: second)
         XCTAssertEqual(recovered.status, .success)
         XCTAssertFalse(shared.learningDataNeedsCommit)
         let keys = try shared.converter.persistedLearningMemoryKeys(exactReadings: ["ア"])
         XCTAssertTrue(keys.contains { $0.reading == "ア" && $0.word == "亜" })
     }
 
-    func testUserDictCommitDoesNotClearPendingLearningPersistence() {
-        let state = HazkeyServerState()
-        state.learningDataNeedsCommit = false
+    /// 学習更新を生じない確定では、共有のdirtyフラグを解除しない
+    ///
+    /// 解除すると別の接続で保留中の永続化が無言で失われる
+    /// 回帰防止: 以前はユーザ辞書と絵文字の確定で解除されていた
+    func testNonLearningCommitDoesNotClearPendingLearningPersistence() {
+        let scenarios: [(label: String, candidate: DisplayedCandidate)] = [
+            ("ユーザ辞書", .fromUserDict(word: "テスト")),
+            ("絵文字", .fromEmoji(word: "😀", composingCount: .inputCount(1))),
+        ]
+        for scenario in scenarios {
+            let state = HazkeyServerState()
+            defer { state.close() }
+            state.learningDataNeedsCommit = false
 
-        // converter候補の確定で共有dirtyフラグが設定される
-        composeOneCharacter(state)
-        state.currentCandidateList = [.fromConverter(learnableCandidate(text: "亜", ruby: "ア"))]
-        XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success)
-        XCTAssertTrue(state.learningDataNeedsCommit)
+            composeOneCharacter(state)
+            state.currentCandidateList = [.fromConverter(learnableCandidate(text: "亜", ruby: "ア"))]
+            XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success, scenario.label)
+            XCTAssertTrue(state.learningDataNeedsCommit, scenario.label)
 
-        // ユーザ辞書の確定では学習更新が生じないため、保留フラグを解除してはならない
-        // 回帰防止: 以前はここで解除されていた
-        state.currentCandidateList = [.fromUserDict(word: "テスト")]
-        XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success)
-        XCTAssertTrue(state.learningDataNeedsCommit)
+            composeOneCharacter(state)
+            state.currentCandidateList = [scenario.candidate]
+            XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success, scenario.label)
+            XCTAssertTrue(state.learningDataNeedsCommit, scenario.label)
 
-        // 明示的な保存だけがフラグを解除する
-        XCTAssertEqual(state.saveLearningData().status, .success)
-        XCTAssertFalse(state.learningDataNeedsCommit)
-    }
-
-    func testEmojiCommitDoesNotClearPendingLearningPersistence() {
-        let state = HazkeyServerState()
-        state.learningDataNeedsCommit = false
-
-        composeOneCharacter(state)
-        state.currentCandidateList = [.fromConverter(learnableCandidate(text: "亜", ruby: "ア"))]
-        XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success)
-        XCTAssertTrue(state.learningDataNeedsCommit)
-
-        // 絵文字の直接変換候補を確定しても、学習ストアには一切触れない
-        composeOneCharacter(state)
-        state.currentCandidateList = [.fromEmoji(word: "😀", composingCount: .inputCount(1))]
-        XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success)
-        XCTAssertTrue(state.learningDataNeedsCommit)
-
-        XCTAssertEqual(state.saveLearningData().status, .success)
-        XCTAssertFalse(state.learningDataNeedsCommit)
+            XCTAssertEqual(state.saveLearningData().status, .success, scenario.label)
+            XCTAssertFalse(state.learningDataNeedsCommit, scenario.label)
+        }
     }
 }

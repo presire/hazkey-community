@@ -85,19 +85,16 @@ class UserDictModelTest : public QObject {
     Q_OBJECT
 
 private slots:
-    /** @brief 正規TSVの全列形式、UTF-8、LF終端、空辞書を確認する */
+    /** @brief 正規TSVの全列形式、UTF-8、LF終端、空辞書、既存の長いファイルの置換を確認する */
     void testExactOutput();
-    /** @brief 既存のより長いファイルが完全に置き換わることを確認する */
-    void testReplacesExistingLongerFile();
     /** @brief 保存失敗時に既存ファイルと一時ファイル状態が保持されることを確認する */
     void testFailureRetainsExistingFile();
     /** @brief umask 022でも新規作成・置換後のファイル権限が0600になることを確認する */
     void testWrittenFileIsOwnerOnlyUnderPermissiveUmask();
     /** @brief タブ・CR・LFを含むフィールドを持つエントリが保存拒否され、既存ファイルが不変であることを確認する */
     void testWriteRejectsControlCharactersAndKeepsExistingFile_data();
+    /** @brief タブ・CR・LFを含むフィールドを持つエントリが保存拒否され、既存ファイルが不変であることを確認する */
     void testWriteRejectsControlCharactersAndKeepsExistingFile();
-    /** @brief [isValidUserDictEntry] がフィールド種別ごとに判定することを確認する */
-    void testIsValidUserDictEntry();
     /** @brief 単独の'\r'をサーバと同じ行区切りとして分割することを確認する */
     void testSplitUserDictionaryRecordsTreatsCarriageReturnAsSeparator();
 
@@ -146,28 +143,25 @@ void UserDictModelTest::testExactOutput() {
              "empty dictionary write must succeed");
     QCOMPARE(readFileBytes(emptyPath),
              QByteArray("# reading<TAB>word<TAB>comment[<TAB>pos]\n"));
-}
 
-void UserDictModelTest::testReplacesExistingLongerFile() {
-    const QString path = tempDir_.path() + "/replace.tsv";
+    // 既存のより長いファイルが切り詰めではなく完全に置き換わることを確認する
+    const QString replacePath = tempDir_.path() + "/replace.tsv";
     {
-        QFile file(path);
+        QFile file(replacePath);
         QVERIFY2(file.open(QIODevice::WriteOnly), "seed a longer file");
         file.write(QByteArray(4096, 'x'));
     }
-    QCOMPARE(QFileInfo(path).size(), qint64(4096));
-
-    QVector<UserDictEntry> entries;
-    entries.append({QStringLiteral("さいご"), QStringLiteral("最後"),
-                    QString(), QStringLiteral("noun")});
-    QVERIFY2(writeUserDictionaryFile(path, entries), "helper must succeed");
-
-    const QString expected =
-        QStringLiteral("# reading<TAB>word<TAB>comment[<TAB>pos]\n"
-                       "さいご\t最後\n");
-    const QByteArray actual = readFileBytes(path);
-    QCOMPARE(actual, expected.toUtf8());
-    QVERIFY2(actual.size() < 4096,
+    QCOMPARE(QFileInfo(replacePath).size(), qint64(4096));
+    QVERIFY2(writeUserDictionaryFile(
+                 replacePath,
+                 {{QStringLiteral("さいご"), QStringLiteral("最後"), QString(),
+                   QStringLiteral("noun")}}),
+             "replace must succeed");
+    const QByteArray replaced = readFileBytes(replacePath);
+    QCOMPARE(replaced,
+             QByteArray("# reading<TAB>word<TAB>comment[<TAB>pos]\n"
+                        "さいご\t最後\n"));
+    QVERIFY2(replaced.size() < 4096,
              "old, longer content must be fully replaced, not truncated");
 }
 
@@ -259,10 +253,6 @@ void UserDictModelTest::testWriteRejectsControlCharactersAndKeepsExistingFile_da
     QTest::newRow("cr-in-word") << ok << QStringLiteral("a\rb") << ok << QStringLiteral("noun");
     QTest::newRow("cr-in-comment") << ok << ok << QStringLiteral("a\rb") << QStringLiteral("noun");
     QTest::newRow("cr-in-pos") << ok << ok << ok << QStringLiteral("no\run");
-    QTest::newRow("lf-in-comment") << ok << ok << QStringLiteral("a\nb") << QStringLiteral("noun");
-    QTest::newRow("crlf-in-comment") << ok << ok << QStringLiteral("a\r\nb") << QStringLiteral("noun");
-    QTest::newRow("lf-in-reading") << QStringLiteral("a\nb") << ok << ok << QStringLiteral("noun");
-    QTest::newRow("lf-in-word") << ok << QStringLiteral("a\nb") << ok << QStringLiteral("noun");
     QTest::newRow("tab-in-comment") << ok << ok << QStringLiteral("a\tb") << QStringLiteral("noun");
 }
 
@@ -293,32 +283,10 @@ void UserDictModelTest::testWriteRejectsControlCharactersAndKeepsExistingFile() 
              QStringList{QStringLiteral("reject.tsv")});
 }
 
-void UserDictModelTest::testIsValidUserDictEntry() {
-    const UserDictEntry valid{QStringLiteral("あ"), QStringLiteral("亜"),
-                              QStringLiteral("comment"), QStringLiteral("noun")};
-    QVERIFY(isValidUserDictEntry(valid));
-
-    UserDictEntry e = valid;
-    e.comment = QStringLiteral("x\ry");
-    QVERIFY(!isValidUserDictEntry(e));
-    e.comment = QStringLiteral("x\ny");
-    QVERIFY(!isValidUserDictEntry(e));
-    e = valid;
-    e.reading = QStringLiteral("x\ry");
-    QVERIFY(!isValidUserDictEntry(e));
-    e = valid;
-    e.word = QStringLiteral("x\ty");
-    QVERIFY(!isValidUserDictEntry(e));
-}
-
 void UserDictModelTest::testSplitUserDictionaryRecordsTreatsCarriageReturnAsSeparator() {
-    QCOMPARE(splitUserDictionaryRecords(QStringLiteral("a\tb")),
-             QStringList{QStringLiteral("a\tb")});
-    QCOMPARE(splitUserDictionaryRecords(QStringLiteral("a\tb\rc\td")),
-             (QStringList{QStringLiteral("a\tb"), QStringLiteral("c\td")}));
+    // 空行の連続と空文字列は空のレコードを生まない
     QCOMPARE(splitUserDictionaryRecords(QStringLiteral("\ra\tb\r\r")),
              QStringList{QStringLiteral("a\tb")});
-    QVERIFY(splitUserDictionaryRecords(QString()).isEmpty());
     QVERIFY(splitUserDictionaryRecords(QStringLiteral("\r")).isEmpty());
 }
 

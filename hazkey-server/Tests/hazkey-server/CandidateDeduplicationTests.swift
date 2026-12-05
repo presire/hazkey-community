@@ -11,7 +11,14 @@ import XCTest
 /// 例えば、converterが自身の最良ノードの予測としても出力するユーザ辞書語等である
 ///
 /// "makeCandidatesResult"は以前、配列間の重複排除をせずに連結していたため、同じ候補が候補ウィンドウに2回表示されていた
-final class CandidateDeduplicationTests: XCTestCase {
+final class CandidateDeduplicationTests: HazkeyTestCase {
+    override func prepareSandbox() throws {
+        // 実際のTSVパイプライン経由で衛宮 (えみや) を登録する
+        // この語は自身の最良ノードの予測と変換候補の両方に現れ、報告された重複を再現する
+        let tsv = temporaryDirectory.appendingPathComponent("config/hazkey-community/user_dictionary.tsv")
+        try "えみや\t衛宮\tregression test\tperson\n".write(to: tsv, atomically: true, encoding: .utf8)
+    }
+
     private let environmentVariables = [
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
@@ -20,73 +27,6 @@ final class CandidateDeduplicationTests: XCTestCase {
         "XDG_STATE_HOME",
         "HAZKEY_DICTIONARY",
     ]
-    private var originalEnvironment: [String: String?] = [:]
-    private var temporaryDirectory: URL?
-
-    private enum SetupError: Error {
-        case setFailed(String)
-        case missingPath(String)
-    }
-
-    override func setUpWithError() throws {
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
-        }
-        // "config/hazkey-community/"にはサーバが読むユーザ辞書TSVを置く
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("config/hazkey-community"), withIntermediateDirectories: true)
-
-        let paths = [
-            "XDG_DATA_HOME": "data",
-            "XDG_CONFIG_HOME": "config",
-            "XDG_CACHE_HOME": "cache",
-            "XDG_RUNTIME_DIR": "runtime",
-            "XDG_STATE_HOME": "state",
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            if variable == "HAZKEY_DICTIONARY" {
-                let dictionaryPath = URL(fileURLWithPath: #filePath)
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("azooKey_dictionary_storage/Dictionary", isDirectory: true)
-                guard setenv(variable, dictionaryPath.path, 1) == 0 else {
-                    throw SetupError.setFailed(variable)
-                }
-                continue
-            }
-            guard let directory = paths[variable] else {
-                throw SetupError.missingPath(variable)
-            }
-            guard setenv(variable, root.appendingPathComponent(directory).path, 1) == 0 else {
-                throw SetupError.setFailed(variable)
-            }
-        }
-        temporaryDirectory = root
-
-        // 実際のTSVパイプライン経由で衛宮 (えみや) を登録する
-        // この語は自身の最良ノードの予測と変換候補の両方に現れ、報告された重複を再現する
-        let tsv = root.appendingPathComponent("config/hazkey-community/user_dictionary.tsv")
-        try "えみや\t衛宮\tregression test\tperson\n"
-            .write(to: tsv, atomically: true, encoding: .utf8)
-    }
-
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                setenv(variable, value, 1)
-            } else {
-                unsetenv(variable)
-            }
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
 
     func testSuggestionListDeduplicatesPredictionAndMainResults() throws {
         let state = HazkeyServerState()

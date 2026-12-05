@@ -38,7 +38,7 @@ install(TARGETS ibus-engine-hazkey
     RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ibus-hazkey-community)
 
 # フロントエンドロジックのテスト
-# IBusの候補インデックス対応付けについて、fcitx5-hazkey側のhazkey_candidate_selection_testと対応する
+# 候補数字のページ写像は、同じ契約をfcitx5-hazkey側のhazkey_candidate_selection_testと1表ずつ検証する
 # hazkey_state.cppを直接リンクし (純粋なstaticマッパーのみを検証するため、エンジン生成もhazkey-serverへの接続も行わない)、
 # 結合ビルドでfcitx5-hazkey-community側テストと衝突しないよう、ibus_接頭辞のCTest名を使用する
 if(BUILD_TESTING)

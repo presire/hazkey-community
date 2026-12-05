@@ -3,169 +3,89 @@ import XCTest
 
 @testable import hazkey_server
 
-// MARK: detectBaseCidテスト
-
-final class VerbConjugatorDetectTests: XCTestCase {
-    func testDetectSuru() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "する"), 583)
+/// 動詞の読みからCIDを推定する処理と、活用形のdicdata要素への展開を検証する
+final class VerbConjugatorTests: XCTestCase {
+    /// 語尾の規則ごとに推定するCIDを確認する
+    ///
+    /// かな1文字の読み、非動詞、カ変として保留する読みも同じ表で扱う
+    func testDetectBaseCidTable() {
+        let rows: [(reading: String, cid: Int?)] = [
+            ("する", 583),
+            ("かく", 679),
+            ("かう", 802),
+            ("はしる", 619),
+            ("おきる", 619),
+            ("たべる", 619),
+            ("みる", 619),
+            ("よむ", 762),
+            ("はなつ", 738),
+            ("しぬ", 746),
+            ("あそぶ", 754),
+            ("およぐ", 723),
+            ("くる", nil),
+            ("つくる", nil),
+            ("ねこ", nil),
+            ("る", 772),
+        ]
+        for row in rows {
+            XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: row.reading), row.cid, row.reading)
+        }
     }
 
-    func testDetectKaku() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "かく"), 679)
-    }
-
-    func testDetectKau() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "かう"), 802)
-    }
-
-    // はしる (走る) は実際には五段ラ行だが、直前のかな「し」がイ段集合に含まれるため、語尾検出ヒューリスティックは一段 (619) と誤分類する
-    // これは、"detectBaseCid"に記載された、一段と五段の既知の曖昧性による制限である
+    /// はしるは直前のかながイ段のため一段と誤分類される既知の曖昧性を持つ
+    ///
+    /// 一段と五段の区別は読みだけでは決まらず、この推定は一段へ寄る
     func testDetectHashiru() {
         XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "はしる"), 619)
     }
 
-    func testDetectOkiru() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "おきる"), 619)
-    }
-
-    func testDetectTaberu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "たべる"), 619)
-    }
-
-    func testDetectMiru() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "みる"), 619)
-    }
-
-    func testDetectYomu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "よむ"), 762)
-    }
-
-    func testDetectHanatsu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "はなつ"), 738)
-    }
-
-    func testDetectShinu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "しぬ"), 746)
-    }
-
-    func testDetectAsobu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "あそぶ"), 754)
-    }
-
-    func testDetectOyogu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "およぐ"), 723)
-    }
-
-    // くる (来る) はカ変のためnilへ保留し、呼び出し元はCID 772の単一要素へフォールバックする
-    func testDetectKuru() {
-        XCTAssertNil(VerbConjugator.detectBaseCid(hiraganaReading: "くる"))
-    }
-
-    func testDetectNonVerbTail() {
-        XCTAssertNil(VerbConjugator.detectBaseCid(hiraganaReading: "ねこ"))
-    }
-
-    // 1かなの読み「る」には直前のかながないため、優先度5 (その他の-る) に進み、CID 772 (五段ラ行) となる
-    func testDetectBareRu() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "る"), 772)
-    }
-
-    // つくる (作る) はくるで終わるため、-る規則より先に優先度2 (カ変として保留) が一致する
-    // 呼び出し元はCID 772へフォールバックする
-    // これは既知の制限であり、ヒューリスティックは同じくくるで終わる作る (五段ラ行) と来る (カ変) を区別できない
-    func testDetectTsukuru() {
-        XCTAssertNil(VerbConjugator.detectBaseCid(hiraganaReading: "つくる"))
-    }
-}
-
-// MARK: dicdataElements展開テスト
-
-final class VerbConjugatorExpandTests: XCTestCase {
-    // 走るは一段 (619) と誤検出され、活用形8つ + 基本形1つで計9形態となる
-    func testExpandHashiru() {
-        let forms = VerbConjugator.dicdataElements(word: "走る", hiraganaReading: "はしる")
-        XCTAssertEqual(forms.count, 9)
-        XCTAssertTrue(forms.contains(where: { $0.word == "走る" }), "base form 走る should be present")
-        XCTAssertTrue(forms.contains(where: { $0.word == "走れ" }), "仮定形 走れ should be present")
-    }
-
-    // 書く → 五段カ行(イ音便) 679 → 活用形7つ + 基本形1つで計8形態
-    func testExpandKaku() {
-        let forms = VerbConjugator.dicdataElements(word: "書く", hiraganaReading: "かく")
-        XCTAssertEqual(forms.count, 8)
-        // 基本形はCID 679を使う
-        XCTAssertTrue(forms.contains(where: { $0.lcid == 679 && $0.rcid == 679 }))
-        // 連用タ接続: 書い, CID 687
-        let taiSetsuzoku = forms.first(where: { $0.lcid == 687 })
-        XCTAssertNotNil(taiSetsuzoku)
-        XCTAssertEqual(taiSetsuzoku?.word, "書い")
-        // 連用形: 書き, CID 689
-        let renyoukei = forms.first(where: { $0.lcid == 689 })
-        XCTAssertNotNil(renyoukei)
-        XCTAssertEqual(renyoukei?.word, "書き")
-    }
-
-    // する → サ変 583 → 活用形8つ + 基本形1つで計9形態
-    func testExpandSuru() {
-        let forms = VerbConjugator.dicdataElements(word: "する", hiraganaReading: "する")
-        XCTAssertEqual(forms.count, 9)
-        XCTAssertTrue(forms.contains(where: { $0.lcid == 583 && $0.rcid == 583 }))
-    }
-
-    // 食べる → 一段 619 → 活用形8つ + 基本形1つで計9形態
-    func testExpandTaberu() {
-        let forms = VerbConjugator.dicdataElements(word: "食べる", hiraganaReading: "たべる")
-        XCTAssertEqual(forms.count, 9)
-        XCTAssertTrue(forms.contains(where: { $0.lcid == 619 && $0.rcid == 619 }))
-    }
-
-    // 起きる → 一段 619 → 活用形8つ + 基本形1つで計9形態
-    func testExpandOkiru() {
-        let forms = VerbConjugator.dicdataElements(word: "起きる", hiraganaReading: "おきる")
-        XCTAssertEqual(forms.count, 9)
-        XCTAssertTrue(forms.contains(where: { $0.lcid == 619 && $0.rcid == 619 }))
-    }
-
-    // 来る → カ変として保留 → CID 772の単一要素へフォールバック
-    func testExpandKuru() {
-        let forms = VerbConjugator.dicdataElements(word: "来る", hiraganaReading: "くる")
-        XCTAssertEqual(forms.count, 1)
-        XCTAssertEqual(forms.first?.lcid, 772)
-        XCTAssertEqual(forms.first?.rcid, 772)
-    }
-
-    func testAllFormsHaveMid501AndValueMinus5() {
-        let forms = VerbConjugator.dicdataElements(word: "書く", hiraganaReading: "かく")
-        for form in forms {
-            XCTAssertEqual(form.mid, 501, "mid mismatch for word '\(form.word)'")
-            // value() は min(0, baseValue + adjust) を返す
-            // baseValue=-5、adjust=0では-5となる
-            XCTAssertEqual(form.value(), -5, "value mismatch for word '\(form.word)'")
+    /// 推定した品詞の活用形を展開し、形態数と基本形のCIDを確認する
+    ///
+    /// カ変として保留した読みは単一要素へ縮退する
+    func testExpandDicdataElements() {
+        let rows: [(word: String, reading: String, count: Int, cid: Int)] = [
+            ("走る", "はしる", 9, 619),
+            ("書く", "かく", 8, 679),
+            ("する", "する", 9, 583),
+            ("食べる", "たべる", 9, 619),
+            ("起きる", "おきる", 9, 619),
+            ("読む", "よむ", 8, 762),
+            ("買う", "かう", 7, 802),
+        ]
+        for row in rows {
+            let forms = VerbConjugator.dicdataElements(word: row.word, hiraganaReading: row.reading)
+            XCTAssertEqual(forms.count, row.count, row.word)
+            XCTAssertTrue(
+                forms.contains { $0.lcid == row.cid && $0.rcid == row.cid }, row.word)
         }
+
+        let kuru = VerbConjugator.dicdataElements(word: "来る", hiraganaReading: "くる")
+        XCTAssertEqual(kuru.count, 1)
+        XCTAssertEqual(kuru.first?.lcid, 772)
+        XCTAssertEqual(kuru.first?.rcid, 772)
     }
 
-    func testAllFormRubiesAreKatakana() {
-        let forms = VerbConjugator.dicdataElements(word: "起きる", hiraganaReading: "おきる")
+    /// 五段カ行の連用タ接続と連用形は対応するCIDと表記で展開される
+    func testExpandKakuKeepsConnectionCids() throws {
+        let forms = VerbConjugator.dicdataElements(word: "書く", hiraganaReading: "かく")
+
+        let taiSetsuzoku = try XCTUnwrap(forms.first { $0.lcid == 687 })
+        XCTAssertEqual(taiSetsuzoku.word, "書い")
+        let renyoukei = try XCTUnwrap(forms.first { $0.lcid == 689 })
+        XCTAssertEqual(renyoukei.word, "書き")
+    }
+
+    /// 全形態はMID 501と値-5を持ち、読みはカタカナになる
+    func testAllFormsHaveMid501AndKatakanaRuby() {
+        let forms = VerbConjugator.dicdataElements(word: "書く", hiraganaReading: "かく")
         XCTAssertFalse(forms.isEmpty)
         for form in forms {
+            XCTAssertEqual(form.mid, 501, form.word)
+            XCTAssertEqual(form.value(), -5, form.word)
             let hasHiragana = form.ruby.unicodeScalars.contains { scalar in
                 (0x3040...0x309F).contains(scalar.value)
             }
-            XCTAssertFalse(hasHiragana, "ruby '\(form.ruby)' contains hiragana")
+            XCTAssertFalse(hasHiragana, form.ruby)
         }
-    }
-
-    // よむ → 五段マ行 762 → 活用形7つ + 基本形1つで計8形態
-    func testExpandYomu() {
-        let forms = VerbConjugator.dicdataElements(word: "読む", hiraganaReading: "よむ")
-        XCTAssertEqual(forms.count, 8)
-        XCTAssertTrue(forms.contains(where: { $0.lcid == 762 && $0.rcid == 762 }))
-    }
-
-    // かう → 五段ワ行(ウ音便) 802 → 活用形6つ + 基本形1つで計7形態
-    func testExpandKau() {
-        let forms = VerbConjugator.dicdataElements(word: "買う", hiraganaReading: "かう")
-        XCTAssertEqual(forms.count, 7)
-        XCTAssertTrue(forms.contains(where: { $0.lcid == 802 && $0.rcid == 802 }))
     }
 }

@@ -51,23 +51,6 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ],
             path: "Tests/hazkey-server",
-            // 既存の統合テストは、protobufスキーマから削除されたHazkey_Commands_QueryDataを参照している
-            // 現在のプロトコルへ更新されるまで除外する
-            exclude: [
-                "base.swift",
-                "utils.swift",
-                "config.swift",
-                "candidate.swift",
-                "composingTextExtension.swift",
-                "error.swift",
-                "integration.swift",
-                "userDictionaryProfileSetting.swift",
-                "autoConversion.swift",
-                // 実行時フィクスチャ (PerfProbeTestsが#filePath相対で読むためリソース宣言不要)
-                "rpc_baseline.json",
-                // 記号変換の評価コーパス (scripts/test_symbol_corpus.pyが絶対パスで読むためリソース宣言不要)
-                "Fixtures/symbol-corpus.json",
-            ],
             swiftSettings: [.interoperabilityMode(.Cxx)],
         ),
     ]

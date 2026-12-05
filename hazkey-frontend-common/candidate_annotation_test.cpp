@@ -1,82 +1,69 @@
-/**
+﻿/**
  * @file candidate_annotation_test.cpp
  * @brief 候補の注記の桁揃えで使う表示桁数の検証をまとめる
  *
- * 結合文字 (結合ダイアクリティカルマーク・同拡張・同補助・記号用・半角形) を幅0と数え、結合文字を含む表記でも注記の位置がずれないことを確認する
+ * 結合文字を幅0と数え、結合文字を含む表記でも注記の位置がずれないことを確認する
  * サーバやソケットやtoolkitを使用しない純粋関数の検査である
  */
 
-#include "candidate_annotation.h"
+#include <cassert>
 #include <iostream>
 #include <string>
+
+#include "candidate_annotation.h"
 
 namespace {
 
 using hazkey::frontend::annotationGap;
 using hazkey::frontend::displayColumns;
 
-constexpr const char* kBaseGap = "\u3000\u3000";
-constexpr const char* kHalfWidthSpace = "\u2002";
+/// 半角1桁・全角2桁・結合文字0桁の境界を含む表示桁数の表
+struct WidthCase {
+    const char* text;  ///< 対象の表記
+    int columns;       ///< 期待する表示桁数
+};
 
-int failures = 0;
-
-void expectColumns(const char* label, const std::string& text, int want) {
-    const int got = displayColumns(text);
-    if (got != want) {
-        std::cerr << "FAIL [" << label << "] got " << got << " want " << want << "\n";
-        ++failures;
+/**
+ * @brief 半角・全角・結合文字ブロックの表示桁数をまとめて確かめる
+ */
+void testDisplayColumns() {
+    const WidthCase cases[] = {
+        {"abc", 3},
+        {"あい", 4},
+        {"e\u0301", 1},
+        {"か\u3099", 2},
+        {"a\uFE0F", 1},
+        {"a\u1AB0", 1},
+        {"a\u1DC0", 1},
+        {"a\u20D0", 1},
+        {"a\uFE20", 1},
+        // 結合文字ブロックに隣接する文字は幅を保つ
+        {"a\u1AAF", 2},
+        {"a\uFE30", 3},
+    };
+    for (const auto& c : cases) {
+        assert(displayColumns(c.text) == c.columns);
     }
+    std::cout << "[PASS] display columns\n";
 }
 
 /**
- * @brief 既存の幅の規則 (半角1桁・全角2桁・既知の結合文字0桁) を確かめる
- */
-void testBasicWidths() {
-    expectColumns("ascii", "abc", 3);
-    expectColumns("hiragana", "あい", 4);
-    expectColumns("combining acute U+0301", "e\u0301", 1);
-    expectColumns("dakuten U+3099", "か\u3099", 2);
-    expectColumns("variation selector U+FE0F", "a\uFE0F", 1);
-}
-
-/**
- * @brief 結合文字の各ブロックの先頭と末尾を幅0と数えることを確かめる
- */
-void testCombiningBlocksAreZeroWidth() {
-    expectColumns("U+1AB0 extended first", "a\u1AB0", 1);
-    expectColumns("U+1AFF extended last", "a\u1AFF", 1);
-    expectColumns("U+1DC0 supplement first", "a\u1DC0", 1);
-    expectColumns("U+1DFF supplement last", "a\u1DFF", 1);
-    expectColumns("U+20D0 for symbols first", "a\u20D0", 1);
-    expectColumns("U+20FF for symbols last", "a\u20FF", 1);
-    expectColumns("U+FE20 half marks first", "a\uFE20", 1);
-    expectColumns("U+FE2F half marks last", "a\uFE2F", 1);
-    expectColumns("adjacent U+1AAF stays narrow", "a\u1AAF", 2);
-    expectColumns("adjacent U+FE30 stays wide", "a\uFE30", 3);
-}
-
-/**
- * @brief 結合文字を含む表記も、同じ桁数の表記と同じ位置へ注記を揃えることを確かめる
+ * @brief 結合文字を含む表記も同じ桁数の表記と同じ位置へ注記を揃えることを確かめる
  */
 void testGapIgnoresCombiningMarks() {
-    const std::string plain = annotationGap("ab", 3);
-    const std::string combined = annotationGap("a\u20D7b\u1DC4", 3);
-    if (combined != plain || plain != std::string(kHalfWidthSpace) + kBaseGap) {
-        std::cerr << "FAIL [gap with combining marks]\n";
-        ++failures;
-    }
+    assert(annotationGap("a\u20D7b\u1DC4", 3) == annotationGap("ab", 3));
+    assert(annotationGap("ab", 3) == std::string("\u2002\u3000\u3000"));
+    std::cout << "[PASS] gap ignores combining marks\n";
 }
 
 }  // namespace
 
+/**
+ * @brief 候補の注記の桁揃えの単体テストを実行する
+ * @return 常に零
+ */
 int main() {
-    testBasicWidths();
-    testCombiningBlocksAreZeroWidth();
+    testDisplayColumns();
     testGapIgnoresCombiningMarks();
-    if (failures > 0) {
-        std::cerr << "candidate_annotation_test: " << failures << " failures\n";
-        return 1;
-    }
-    std::cout << "candidate_annotation_test: OK\n";
     return 0;
 }

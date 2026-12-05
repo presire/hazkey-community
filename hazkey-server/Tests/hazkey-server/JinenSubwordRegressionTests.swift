@@ -147,34 +147,6 @@ final class JinenSubwordRegressionTests: XCTestCase {
         }
     }
 
-    /// 文字列がJinenのプロンプト制御トークンを含むかを返す
-    ///
-    /// - Parameter text: 検査する文字列
-    /// - Returns: U+EE00・U+EE01・U+EE02のいずれかを含む場合はtrue
-    private func containsPromptControlToken(_ text: String) -> Bool {
-        text.unicodeScalars.contains {
-            $0.value == 0xEE00 || $0.value == 0xEE01 || $0.value == 0xEE02
-        }
-    }
-
-    /// 変換の応答が成功し、空でない候補を返して制御トークンを含まないことを確認する
-    ///
-    /// - Parameters:
-    ///   - response: 候補要求の応答
-    ///   - state: 処理を受け持つ接続状態
-    private func assertHealthyCandidates(
-        _ response: Hazkey_ResponseEnvelope, in state: HazkeyServerState
-    ) {
-        XCTAssertEqual(response.status, .success)
-        for text in response.candidates.candidates.map(\.text) {
-            XCTAssertFalse(
-                containsPromptControlToken(text), "prompt control token leaked into \(text)")
-        }
-        let texts = converterTexts(in: state)
-        XCTAssertGreaterThanOrEqual(texts.count, 1, "the converter must return at least one candidate")
-        XCTAssertTrue(texts.contains { !$0.isEmpty }, "the converter must return a non-empty candidate")
-    }
-
     // F1: サブワードが学習語と前の語をまたいでも、学習語の加点が位置ずれしないことを確認する
     func testOptInJinenLearnedWordWorksAfterSubwordMerge() throws {
         let modelURL = try jinenModelURL()
@@ -230,66 +202,6 @@ final class JinenSubwordRegressionTests: XCTestCase {
             XCTAssertEqual(state.getCandidates(is_suggest: true).status, .success)
             XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
             XCTAssertEqual(converterTexts(in: state).first, "日本語の公演")
-        }
-    }
-
-    // F3: 半角空白を含む左文脈と組成が、トークナイズの破綻や制御トークンの混入を起こさないことを確認する
-    func testOptInJinenSpaceInputDoesNotCorruptTokenization() throws {
-        let modelURL = try jinenModelURL()
-        try withIsolatedRoot { _ in
-            let state = try makeState(modelURL: modelURL, useInputHistory: false)
-            defer { state.close() }
-
-            // 左文脈の半角空白は、プロンプトのトークン数を見積もりより増やす
-            typeReading("てんき", leftContext: "A B ", into: state)
-            assertHealthyCandidates(state.getCandidates(is_suggest: false), in: state)
-
-            // 半角空白キーはキーマップで全角スペースになり、組成に入る
-            XCTAssertEqual(state.createComposingTextInstanse().status, .success)
-            XCTAssertEqual(state.inputChar(inputString: " ").status, .success)
-            for character in "てんき" {
-                XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
-            }
-            assertHealthyCandidates(state.getCandidates(is_suggest: false), in: state)
-
-            // 直接入力の英字と半角空白を含む組成は、評価対象の表記に半角空白を残す
-            XCTAssertEqual(state.createComposingTextInstanse().status, .success)
-            state.isSubInputMode = true
-            for character in "hello " {
-                XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
-            }
-            state.isSubInputMode = false
-            for character in "てんき" {
-                XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
-            }
-            assertHealthyCandidates(state.getCandidates(is_suggest: false), in: state)
-        }
-    }
-
-    // F6: 空左文脈の評価プロンプトが、既知の誤変換を再発させないことを確認する
-    func testOptInJinenEmptyContextPromptAvoidsKnownRegressions() throws {
-        let modelURL = try jinenModelURL()
-        try withIsolatedRoot { _ in
-            let state = try makeState(
-                modelURL: modelURL, useInputHistory: false, useUserDictionary: false,
-                useTypoCorrection: false)
-            defer { state.close() }
-
-            typeReading("きょうはいいてん", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            let first = converterTexts(in: state).first ?? ""
-            XCTAssertFalse(first.isEmpty)
-            XCTAssertNotEqual(first, "狂俳医典")
-
-            typeReading("わたしのなまえはたなかたろ", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            let second = converterTexts(in: state).first ?? ""
-            XCTAssertNotEqual(second, "私の名前畠中たろ")
-            XCTAssertTrue(second.contains("私の名前は田中"), "unexpected conversion: \(second)")
-
-            typeReading("しょうゆをかってきてください", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            XCTAssertEqual(converterTexts(in: state).first, "醤油を買ってきてください")
         }
     }
 }

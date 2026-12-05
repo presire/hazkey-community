@@ -35,7 +35,7 @@ final class CustomInputFileSafetyTests: XCTestCase {
         }
     }
 
-    func testCustomTableKeyByteBoundaryAndNormalKeyStillLoad() throws {
+    func testParserBoundariesAndLimits() throws {
         for count in [64, TABLE_KEY_COLUMN_BYTE_LIMIT] {
             let key = String(repeating: "a", count: count)
             let table = try HazkeyServerConfig.loadInputTable(fromBoundedContents: key + "\tx\n")
@@ -50,26 +50,25 @@ final class CustomInputFileSafetyTests: XCTestCase {
             fromBoundedContents: String(repeating: "あ", count: 342) + "\tx\n")) { error in
                 XCTAssertEqual(error as? InputTableValidationError, .keyColumnTooLong(line: 1, bytes: 1026))
             }
-    }
 
-    func testLongLinesWithoutTabAreIgnoredLikeTheForkParser() throws {
-        let contents = "\n" + String(repeating: "a", count: 69_000) + "\nka\tか\n\n"
-        let table = try HazkeyServerConfig.loadInputTable(fromBoundedContents: contents)
-        XCTAssertEqual(try InputStyleManager.exportTable(table), "ka\tか")
-    }
-
-    func testHugeColumnFollowedOnlyByEmptyColumnsIsIgnoredLikeTheForkParser() throws {
+        // タブの無い長い行と、空の列だけが続く巨大な列はforkの解析と同じく無視する
+        XCTAssertEqual(
+            try InputStyleManager.exportTable(HazkeyServerConfig.loadInputTable(
+                fromBoundedContents: "\n" + String(repeating: "a", count: 69_000) + "\nka\tか\n\n")),
+            "ka\tか")
         for suffix in ["\t", "\t\t"] {
-            let contents = String(repeating: "X", count: 69_000) + suffix + "\nka\tか\n"
-            let table = try HazkeyServerConfig.loadInputTable(fromBoundedContents: contents)
-            XCTAssertEqual(try InputStyleManager.exportTable(table), "ka\tか")
+            XCTAssertEqual(
+                try InputStyleManager.exportTable(HazkeyServerConfig.loadInputTable(
+                    fromBoundedContents: String(repeating: "X", count: 69_000) + suffix + "\nka\tか\n")),
+                "ka\tか")
         }
-    }
 
-    func testValueColumnByteBoundaryRejectsUnclosedBraceScanBeforeParsing() throws {
+        // 値の列は上限ちょうどを受け付け、閉じない括弧の走査でも解析前に拒否する
         let value = String(repeating: "x", count: TABLE_VALUE_COLUMN_BYTE_LIMIT)
-        let table = try HazkeyServerConfig.loadInputTable(fromBoundedContents: "a\t" + value + "\n")
-        XCTAssertEqual(try InputStyleManager.exportTable(table), "a\t" + value)
+        XCTAssertEqual(
+            try InputStyleManager.exportTable(HazkeyServerConfig.loadInputTable(
+                fromBoundedContents: "a\t" + value + "\n")),
+            "a\t" + value)
         for value in [String(repeating: "{", count: 69_000),
                       String(repeating: "x", count: TABLE_VALUE_COLUMN_BYTE_LIMIT + 1),
                       String(repeating: "あ", count: 342)] {
@@ -78,72 +77,62 @@ final class CustomInputFileSafetyTests: XCTestCase {
                                .valueColumnTooLong(line: 1, bytes: value.utf8.count))
             }
         }
-    }
 
-    func testLeadingEmptyColumnsCannotBypassKeyLengthValidation() throws {
+        // 先頭の空の列ではキーの長さの検査を素通りできない
         let key = String(repeating: "{any character}", count: 69_000)
         for prefix in ["\t", "\t\t"] {
             XCTAssertThrowsError(try HazkeyServerConfig.loadInputTable(fromBoundedContents: prefix + key + "\tx\n")) { error in
                 XCTAssertEqual(error as? InputTableValidationError, .keyColumnTooLong(line: 1, bytes: key.utf8.count))
             }
         }
-        let table = try HazkeyServerConfig.loadInputTable(fromBoundedContents: "\t\tka\tか\n")
-        XCTAssertEqual(try InputStyleManager.exportTable(table), "ka\tか")
+        XCTAssertEqual(
+            try InputStyleManager.exportTable(HazkeyServerConfig.loadInputTable(fromBoundedContents: "\t\tka\tか\n")),
+            "ka\tか")
     }
 
     func testCustomFilenamesRejectTraversalSymlinksAndOversizeFiles() throws {
-        let root = try TestTempRoot.make()
-        let previous = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        setenv("XDG_CONFIG_HOME", root.path, 1)
-        defer {
-            if let previous { setenv("XDG_CONFIG_HOME", previous, 1) } else { unsetenv("XDG_CONFIG_HOME") }
-            try? FileManager.default.removeItem(at: root)
-        }
-        for directory in ["keymap", "table"] {
-            let folder = HazkeyServerConfig.getConfigDirectory().appendingPathComponent(directory)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for name in ["", ".", "..", "../outside.tsv", "/outside.tsv", "bad\0.tsv"] {
-                XCTAssertThrowsError(try HazkeyServerConfig.validatedCustomFile(filename: name, directory: directory, limit: 16))
+        try TestXDG.withTemporary { root in
+            for directory in ["keymap", "table"] {
+                let folder = HazkeyServerConfig.getConfigDirectory().appendingPathComponent(directory)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for name in ["", ".", "..", "../outside.tsv", "/outside.tsv", "bad\0.tsv"] {
+                    XCTAssertThrowsError(try HazkeyServerConfig.validatedCustomFile(filename: name, directory: directory, limit: 16))
+                }
+                let valid = folder.appendingPathComponent("valid.tsv")
+                try Data("a\tb".utf8).write(to: valid)
+                XCTAssertEqual(try HazkeyServerConfig.validatedCustomFile(filename: "valid.tsv", directory: directory, limit: 16), valid)
+                let large = folder.appendingPathComponent("large.tsv")
+                try Data(count: 16).write(to: large)
+                XCTAssertThrowsError(try HazkeyServerConfig.validatedCustomFile(filename: "large.tsv", directory: directory, limit: 16))
+                let outside = root.appendingPathComponent("outside.tsv")
+                try Data("a\tb".utf8).write(to: outside)
+                try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.tsv"), withDestinationURL: outside)
+                XCTAssertThrowsError(try HazkeyServerConfig.validatedCustomFile(filename: "link.tsv", directory: directory, limit: 16))
             }
-            let valid = folder.appendingPathComponent("valid.tsv")
-            try Data("a\tb".utf8).write(to: valid)
-            XCTAssertEqual(try HazkeyServerConfig.validatedCustomFile(filename: "valid.tsv", directory: directory, limit: 16), valid)
-            let large = folder.appendingPathComponent("large.tsv")
-            try Data(count: 16).write(to: large)
-            XCTAssertThrowsError(try HazkeyServerConfig.validatedCustomFile(filename: "large.tsv", directory: directory, limit: 16))
-            let outside = root.appendingPathComponent("outside.tsv")
-            try Data("a\tb".utf8).write(to: outside)
-            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.tsv"), withDestinationURL: outside)
-            XCTAssertThrowsError(try HazkeyServerConfig.validatedCustomFile(filename: "link.tsv", directory: directory, limit: 16))
         }
     }
 
     func testCustomFileIsReadThroughTheValidatedDescriptor() throws {
-        let root = try TestTempRoot.make()
-        let previous = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        setenv("XDG_CONFIG_HOME", root.path, 1)
-        defer {
-            if let previous { setenv("XDG_CONFIG_HOME", previous, 1) } else { unsetenv("XDG_CONFIG_HOME") }
-            try? FileManager.default.removeItem(at: root)
+        try TestXDG.withTemporary { _ in
+            let folder = HazkeyServerConfig.getConfigDirectory().appendingPathComponent("table")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let valid = folder.appendingPathComponent("valid.tsv")
+            try Data("ka\t\u{304B}\n".utf8).write(to: valid)
+
+            let contents = try HazkeyServerConfig.readValidatedCustomFile(
+                filename: "valid.tsv", directory: "table", limit: 64
+            ) { $0 }
+            XCTAssertEqual(contents, "ka\t\u{304B}\n")
+            XCTAssertNoThrow(
+                try HazkeyServerConfig.readValidatedCustomFile(filename: "valid.tsv", directory: "table", limit: 64) {
+                    try HazkeyServerConfig.loadInputTable(fromBoundedContents: $0)
+                })
+
+            let fifo = folder.appendingPathComponent("pipe.tsv")
+            XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+            XCTAssertThrowsError(
+                try HazkeyServerConfig.readValidatedCustomFile(filename: "pipe.tsv", directory: "table", limit: 64) { _ in })
         }
-        let folder = HazkeyServerConfig.getConfigDirectory().appendingPathComponent("table")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let valid = folder.appendingPathComponent("valid.tsv")
-        try Data("ka\t\u{304B}\n".utf8).write(to: valid)
-
-        let contents = try HazkeyServerConfig.readValidatedCustomFile(
-            filename: "valid.tsv", directory: "table", limit: 64
-        ) { $0 }
-        XCTAssertEqual(contents, "ka\t\u{304B}\n")
-        XCTAssertNoThrow(
-            try HazkeyServerConfig.readValidatedCustomFile(filename: "valid.tsv", directory: "table", limit: 64) {
-                try HazkeyServerConfig.loadInputTable(fromBoundedContents: $0)
-            })
-
-        let fifo = folder.appendingPathComponent("pipe.tsv")
-        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
-        XCTAssertThrowsError(
-            try HazkeyServerConfig.readValidatedCustomFile(filename: "pipe.tsv", directory: "table", limit: 64) { _ in })
     }
 
     // 検証後に同じinodeへ追記された内容を、入力テーブルの解析が読まないことを検証する

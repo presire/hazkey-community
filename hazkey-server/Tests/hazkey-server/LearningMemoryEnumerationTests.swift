@@ -87,25 +87,6 @@ final class LearningMemoryEnumerationTests: XCTestCase {
         XCTAssertNil(secondPage.nextOffset)
     }
 
-    func testForgetLearningMemoryRemovesOnlyRequestedEntry() throws {
-        let (converter, _) = try makeConverter()
-        let target = DicdataElement(word: "亜", ruby: "ア", lcid: 10, rcid: 11, mid: 1, value: -5)
-        let survivor = DicdataElement(word: "伊", ruby: "イ", lcid: 12, rcid: 13, mid: 1, value: -5)
-        seed([target, survivor], in: converter)
-
-        try converter.forgetLearningMemory(
-            reading: target.ruby,
-            word: target.word,
-            lcid: target.lcid,
-            rcid: target.rcid
-        )
-
-        let page = try converter.learningMemoryEntries()
-
-        XCTAssertEqual(page.totalCount, 1)
-        XCTAssertEqual(page.entries.map(\.data.word), [survivor.word])
-    }
-
     func testForgetLearningMemoryMatchesReadingWordAndCIDsExactly() throws {
         let (converter, _) = try makeConverter()
         let target = DicdataElement(word: "同", ruby: "ア", lcid: 10, rcid: 11, mid: 1, value: -5)
@@ -126,6 +107,17 @@ final class LearningMemoryEnumerationTests: XCTestCase {
         XCTAssertFalse(remaining.contains { $0.ruby == target.ruby && $0.word == target.word && $0.lcid == target.lcid && $0.rcid == target.rcid })
         XCTAssertTrue(remaining.contains { $0.ruby == sameWord.ruby && $0.word == sameWord.word && $0.lcid == sameWord.lcid && $0.rcid == sameWord.rcid })
         XCTAssertTrue(remaining.contains { $0.ruby == sameReadingAndWord.ruby && $0.word == sameReadingAndWord.word && $0.lcid == sameReadingAndWord.lcid && $0.rcid == sameReadingAndWord.rcid })
+
+        // 依頼した1件だけを消し、他の語は残す
+        let (simple, _) = try makeConverter()
+        let target2 = DicdataElement(word: "亜", ruby: "ア", lcid: 10, rcid: 11, mid: 1, value: -5)
+        let survivor = DicdataElement(word: "伊", ruby: "イ", lcid: 12, rcid: 13, mid: 1, value: -5)
+        seed([target2, survivor], in: simple)
+        try simple.forgetLearningMemory(
+            reading: target2.ruby, word: target2.word, lcid: target2.lcid, rcid: target2.rcid)
+        let page = try simple.learningMemoryEntries()
+        XCTAssertEqual(page.totalCount, 1)
+        XCTAssertEqual(page.entries.map(\.data.word), [survivor.word])
     }
 
     func testEntriesReturnEmptyPageForEmptyDirectory() throws {

@@ -7,35 +7,7 @@ import XCTest
 /// 設定適用時のウォームアップは、"setConfig" RPCのfire-and-forgetな副作用である
 /// ニューラルモデルのロードを実行する必要がある一方、ロード失敗によってRPC自体を失敗にしてはならない
 /// モデルロードのエラーは、設定ダイアログが専用の"reloadZenzaiModel" RPC経由で報告する
-final class ConfigApplyWarmupTests: XCTestCase {
-    private var originalConfigHome: String?
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        originalConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "hazkey-config-warmup-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            throw ConfigApplyWarmupTestError.environmentUpdateFailed
-        }
-        temporaryDirectory = directory
-    }
-
-    override func tearDownWithError() throws {
-        if let originalConfigHome {
-            guard setenv("XDG_CONFIG_HOME", originalConfigHome, 1) == 0 else {
-                throw ConfigApplyWarmupTestError.environmentUpdateFailed
-            }
-        } else {
-            guard unsetenv("XDG_CONFIG_HOME") == 0 else {
-                throw ConfigApplyWarmupTestError.environmentUpdateFailed
-            }
-        }
-        if let temporaryDirectory {
-            try FileManager.default.removeItem(at: temporaryDirectory)
-        }
-    }
+final class ConfigApplyWarmupTests: HazkeyTestCase {
 
     func testSetConfigTriggersWarmupAttemptWithInvalidWeight() throws {
         // 前提: ZenzaiにGGUFモデルではないファイルを指定するプロファイルを持つsetConfigリクエスト
@@ -87,6 +59,3 @@ final class ConfigApplyWarmupTests: XCTestCase {
     }
 }
 
-private enum ConfigApplyWarmupTestError: Error {
-    case environmentUpdateFailed
-}

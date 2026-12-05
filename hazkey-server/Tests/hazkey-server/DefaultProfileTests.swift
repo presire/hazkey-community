@@ -23,95 +23,43 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertEqual(profile.undoCommitHotkey, "Control+Alt+U")
     }
 
-    func testDefaultProfileDisablesAddressDictionary() throws {
+    /// 既定プロファイルの機能トグルと入力設定が既定値のままであることを検証する
+    ///
+    /// 各機能は明示的な既定値を持ち、未設定と区別できることを確かめる
+    func testDefaultProfileFeatureDefaults() throws {
         // 前提: サーバの既定プロファイル応答ファクトリ
         let response = HazkeyServerConfig.getDefaultProfile()
-
-        // 実行: ファクトリがリセットプレビュー用の応答を生成する
         let profile = try XCTUnwrap(response.currentConfig.profiles.first)
 
-        // 期待: 住所辞書は既定で明示的に無効化されている
-        XCTAssertTrue(profile.hasUseAddressDictionary)
-        XCTAssertEqual(profile.useAddressDictionary, false)
-    }
+        // 期待: 既定で無効な機能は明示的に保存された false を持つ
+        let disabledFlags: [(name: String, has: Bool, value: Bool)] = [
+            ("useAddressDictionary", profile.hasUseAddressDictionary, profile.useAddressDictionary),
+            ("useEngineeringDictionary", profile.hasUseEngineeringDictionary, profile.useEngineeringDictionary),
+            ("useTypoCorrection", profile.hasUseTypoCorrection, profile.useTypoCorrection),
+            ("zenzaiRightContext", profile.hasZenzaiRightContext, profile.zenzaiRightContext),
+            ("zenzaiAlignmentSeparator", profile.hasZenzaiAlignmentSeparator, profile.zenzaiAlignmentSeparator),
+            ("usePostalCodeConversion", profile.hasUsePostalCodeConversion, profile.usePostalCodeConversion),
+            ("specialConversionMode.symbol", profile.specialConversionMode.hasSymbol, profile.specialConversionMode.symbol),
+        ]
+        for flag in disabledFlags {
+            XCTAssertTrue(flag.has, flag.name)
+            XCTAssertFalse(flag.value, flag.name)
+        }
 
-    func testDefaultProfileDisablesEngineeringDictionary() throws {
-        // 前提: サーバの既定プロファイル応答ファクトリ
-        let response = HazkeyServerConfig.getDefaultProfile()
-
-        // 実行: ファクトリがリセットプレビュー用の応答を生成する
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        // 期待: 工学用語辞書は既定で明示的に無効化されている
-        XCTAssertTrue(profile.hasUseEngineeringDictionary)
-        XCTAssertEqual(profile.useEngineeringDictionary, false)
-    }
-
-    func testDefaultProfileDisablesTypoCorrection() throws {
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        XCTAssertTrue(profile.hasUseTypoCorrection)
-        XCTAssertFalse(profile.useTypoCorrection)
+        // 期待: 実効値も既定で無効になる
         XCTAssertFalse(profile.useTypoCorrectionEffective)
-    }
-
-    func testDefaultProfileDisablesZenzaiRightContext() throws {
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        XCTAssertTrue(profile.hasZenzaiRightContext)
-        XCTAssertFalse(profile.zenzaiRightContext)
         XCTAssertFalse(profile.zenzaiRightContextEffective)
-    }
-
-    func testDefaultProfileDisablesZenzaiAlignmentSeparator() throws {
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        XCTAssertTrue(profile.hasZenzaiAlignmentSeparator)
-        XCTAssertFalse(profile.zenzaiAlignmentSeparator)
         XCTAssertFalse(profile.zenzaiAlignmentSeparatorEffective)
-    }
-
-    func testDefaultProfileDisablesPostalCodeConversion() throws {
-        // 前提: サーバの既定プロファイル応答ファクトリ
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        // 期待: 郵便番号変換は既定で明示的に無効化されている
-        XCTAssertTrue(profile.hasUsePostalCodeConversion)
-        XCTAssertFalse(profile.usePostalCodeConversion)
         XCTAssertFalse(profile.usePostalCodeConversionEffective)
-    }
+        XCTAssertFalse(profile.symbolConversionEffective)
 
-    func testDefaultProfileSelectsAndCommitsWithCandidateDigitKeys() throws {
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
+        // 期待: 候補選択の数字キーは選択して確定する
         XCTAssertTrue(profile.hasCandidateDigitKeyAction)
         XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
-    }
 
-    func testDefaultProfilePassesKeypadInputThroughKeymap() throws {
-        // 前提: サーバの既定プロファイル応答ファクトリ
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        // 期待: テンキーの入力は既定で従来どおりキーマップに従う
+        // 期待: テンキーの入力は既定でキーマップに従う
         XCTAssertTrue(profile.hasKeypadInputMode)
         XCTAssertEqual(profile.keypadInputMode, .keypadInputPassthrough)
         XCTAssertEqual(profile.keypadInputModeEffective, .keypadInputPassthrough)
-    }
-
-    func testDefaultProfileDisablesSymbolConversion() throws {
-        // 前提: サーバの既定プロファイル応答ファクトリ
-        let response = HazkeyServerConfig.getDefaultProfile()
-        let profile = try XCTUnwrap(response.currentConfig.profiles.first)
-
-        // 期待: 記号変換は既定で明示的に無効化されている
-        XCTAssertTrue(profile.specialConversionMode.hasSymbol)
-        XCTAssertFalse(profile.specialConversionMode.symbol)
-        XCTAssertFalse(profile.symbolConversionEffective)
     }
 }

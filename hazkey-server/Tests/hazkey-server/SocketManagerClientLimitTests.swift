@@ -10,7 +10,7 @@ import XCTest
 /// pollループやスレッドは使わない
 /// 最初の"maxClientCount"件の接続は受理され、次の接続は受理済み集合を乱すことなく拒否される
 /// 拒否時はサーバがその接続を閉じる
-final class SocketManagerClientLimitTests: XCTestCase {
+final class SocketManagerClientLimitTests: HazkeyTestCase {
     private final class CountingDelegate: SocketManagerDelegate {
         var connected: [Int32] = []
         var disconnected: [Int32] = []
@@ -29,7 +29,6 @@ final class SocketManagerClientLimitTests: XCTestCase {
         }
     }
 
-    private var temporaryDirectory: URL?
     private var manager: SocketManager?
     private var clientFds: [Int32] = []
 
@@ -40,10 +39,6 @@ final class SocketManagerClientLimitTests: XCTestCase {
         clientFds = []
         manager?.closeSocket()
         manager = nil
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
         super.tearDown()
     }
 
@@ -75,10 +70,7 @@ final class SocketManagerClientLimitTests: XCTestCase {
     }
 
     func testAcceptsUpToMaxClientCountThenRejects() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "hazkey-client-limit-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        temporaryDirectory = root
+        let root = temporaryDirectory!
         let socketPath = root.appendingPathComponent("test.sock").path
 
         let manager = SocketManager(socketPath: socketPath)
@@ -110,8 +102,7 @@ final class SocketManagerClientLimitTests: XCTestCase {
     }
 
     func testIdleSlotIsReclaimedOnlyAtSixtySeconds() throws {
-        let root = try TestTempRoot.make()
-        temporaryDirectory = root
+        let root = temporaryDirectory!
         let socketPath = root.appendingPathComponent("test.sock").path
         let manager = SocketManager(socketPath: socketPath)
         self.manager = manager
@@ -144,8 +135,7 @@ final class SocketManagerClientLimitTests: XCTestCase {
 
     /// 未確定の組成を持つ非活動接続は回収せず、組成の無い非活動接続だけを回収する
     func testIdleClientWithCompositionIsNotReclaimed() throws {
-        let root = try TestTempRoot.make()
-        temporaryDirectory = root
+        let root = temporaryDirectory!
         let socketPath = root.appendingPathComponent("test.sock").path
         let manager = SocketManager(socketPath: socketPath)
         self.manager = manager

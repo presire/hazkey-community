@@ -53,155 +53,108 @@ final class ZenzaiAlignmentRequestTests: XCTestCase {
 
     // MARK: - (a) 設定の適用判定
 
-    /// (a1) フラグOFFでは適用されず、対応モデル + フラグONで適用される
+    /// フラグOFFでは適用されず、対応モデルとフラグONの組み合わせだけで適用される
+    ///
+    /// 名前から版を判別できないモデルは、フラグONでも適用しない
     func testAlignmentSeparatorAppliesFlagOffAndOn() {
-        XCTAssertFalse(
-            HazkeyServerConfig.alignmentSeparatorApplies(
-                profile: Self.profile(separatorOn: false),
-                modelURL: Self.modelURL(named: "zenz-v3.2-small.gguf")))
-        XCTAssertTrue(
-            HazkeyServerConfig.alignmentSeparatorApplies(
-                profile: Self.profile(separatorOn: true),
-                modelURL: Self.modelURL(named: "zenz-v3.2-small.gguf")))
-    }
-
-    /// (a2) 名前で判別できないモデルは厳格に非対応
-    func testAlignmentSeparatorAppliesRejectsUndistinguishableModels() {
-        let profile = Self.profile(separatorOn: true)
-        XCTAssertFalse(
-            HazkeyServerConfig.alignmentSeparatorApplies(
-                profile: profile, modelURL: Self.modelURL(named: "my-custom.gguf")))
-        XCTAssertFalse(
-            HazkeyServerConfig.alignmentSeparatorApplies(
-                profile: profile, modelURL: Self.modelURL(named: "zenzai.gguf")))
-        XCTAssertFalse(
-            HazkeyServerConfig.alignmentSeparatorApplies(profile: profile, modelURL: nil))
+        let table: [(name: String?, supported: Bool)] = [
+            ("zenz-v3.2-small.gguf", true),
+            ("zenz-v4.0-small.gguf", true),
+            ("zenz-v3.1-small.gguf", false),
+            ("my-custom.gguf", false),
+            ("zenzai.gguf", false),
+            (nil, false),
+        ]
+        for row in table {
+            let url = row.name.map { Self.modelURL(named: $0) }
+            XCTAssertFalse(
+                HazkeyServerConfig.alignmentSeparatorApplies(
+                    profile: Self.profile(separatorOn: false), modelURL: url),
+                row.name ?? "nil")
+            XCTAssertEqual(
+                HazkeyServerConfig.alignmentSeparatorApplies(
+                    profile: Self.profile(separatorOn: true), modelURL: url),
+                row.supported,
+                row.name ?? "nil")
+        }
     }
 
     // MARK: - (b) 全文の送信判定
 
-    /// (b1) サジェストでは送らない
-    func testShouldSendFullReadingRejectsSuggest() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: -1, withSeparator: true)
-        XCTAssertFalse(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: true, zenzaiOn: true, alignmentApplies: true))
-    }
-
-    /// (b2) Zenzai無効では送らない
-    func testShouldSendFullReadingRejectsZenzaiOff() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: -1, withSeparator: true)
-        XCTAssertFalse(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: false, zenzaiOn: false,
-                alignmentApplies: true))
-    }
-
-    /// (b3) 設定が適用不可では送らない
-    func testShouldSendFullReadingRejectsWhenNotApplicable() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: -1, withSeparator: true)
-        XCTAssertFalse(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: false, zenzaiOn: true,
-                alignmentApplies: false))
-    }
-
-    /// (b4) カーソル位置0では送らない
-    func testShouldSendFullReadingRejectsCursorAtZero() {
-        let text = Self.midCursorText(
-            reading: "にほんご", moveLeft: -100, withSeparator: true)
-        XCTAssertEqual(text.convertTargetCursorPosition, 0)
-        XCTAssertFalse(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: false, zenzaiOn: true,
-                alignmentApplies: true))
-    }
-
-    /// (b5) カーソル末尾では送らない
-    func testShouldSendFullReadingRejectsCursorAtEnd() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: 0, withSeparator: true)
-        XCTAssertTrue(text.isAtEndIndex)
-        XCTAssertFalse(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: false, zenzaiOn: true,
-                alignmentApplies: true))
-    }
-
-    /// (b6) 条件を満たし、末尾が文節区切りなら送る
-    func testShouldSendFullReadingAcceptsMidCursorWithSeparator() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: -1, withSeparator: true)
-        XCTAssertFalse(text.isAtEndIndex)
-        XCTAssertGreaterThan(text.convertTargetCursorPosition, 0)
-        XCTAssertTrue(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: false, zenzaiOn: true,
-                alignmentApplies: true))
-    }
-
-    /// (b7) 末尾が文節区切りでない場合 (未確定のローマ字) は送らない
-    func testShouldSendFullReadingRejectsWithoutTrailingSeparator() {
-        let text = Self.midCursorText(
-            reading: "にほんご", moveLeft: -1, withSeparator: false)
-        XCTAssertFalse(text.isAtEndIndex)
-        XCTAssertGreaterThan(text.convertTargetCursorPosition, 0)
-        XCTAssertFalse(
-            HazkeyServerState.shouldSendFullReadingForAlignment(
-                fullText: text, isSuggest: false, zenzaiOn: true,
-                alignmentApplies: true))
+    /// 非サジェスト・Zenzai有効・設定適用可能・カーソル途中・末尾が文節区切りのすべてを満たすときだけ全文を送る
+    func testShouldSendFullReadingAcceptanceTable() {
+        let rows: [(name: String, suggest: Bool, zenzaiOn: Bool, applies: Bool, moveLeft: Int, separator: Bool, expected: Bool)] = [
+            ("suggest", true, true, true, -1, true, false),
+            ("zenzai off", false, false, true, -1, true, false),
+            ("not applicable", false, true, false, -1, true, false),
+            ("cursor at zero", false, true, true, -100, true, false),
+            ("cursor at end", false, true, true, 0, true, false),
+            ("mid cursor with separator", false, true, true, -1, true, true),
+            ("no trailing separator", false, true, true, -1, false, false),
+        ]
+        for row in rows {
+            let text = Self.midCursorText(
+                reading: "にほんご", moveLeft: row.moveLeft, withSeparator: row.separator)
+            if row.name == "cursor at zero" {
+                XCTAssertEqual(text.convertTargetCursorPosition, 0)
+            }
+            if row.name == "cursor at end" {
+                XCTAssertTrue(text.isAtEndIndex)
+            }
+            if row.name == "mid cursor with separator" {
+                XCTAssertFalse(text.isAtEndIndex)
+                XCTAssertGreaterThan(text.convertTargetCursorPosition, 0)
+            }
+            XCTAssertEqual(
+                HazkeyServerState.shouldSendFullReadingForAlignment(
+                    fullText: text, isSuggest: row.suggest, zenzaiOn: row.zenzaiOn,
+                    alignmentApplies: row.applies),
+                row.expected, row.name)
+        }
     }
 
     // MARK: - (c) 読み超過候補の除外
 
-    /// (c1) 全候補が範囲内ならそのまま返り除外件数が0
-    func testCandidatesWithinReadingKeepsAllInside() {
-        let candidates = [
+    /// 読み文字数以内の候補だけを残し、超過候補を除外した件数を返す
+    func testCandidatesWithinReadingKeepsOnlyCandidatesWithinTheReading() {
+        let inside = [
             Self.candidate(text: "日本", ruby: "にほん"),
             Self.candidate(text: "二本", ruby: "にほん"),
         ]
-        let result = HazkeyServerState.candidatesWithinReading(
-            candidates, readingLength: 3)
-        XCTAssertEqual(result.kept.map(\.text), ["日本", "二本"])
-        XCTAssertEqual(result.droppedCount, 0)
-    }
+        let kept = HazkeyServerState.candidatesWithinReading(inside, readingLength: 3)
+        XCTAssertEqual(kept.kept.map(\.text), ["日本", "二本"])
+        XCTAssertEqual(kept.droppedCount, 0)
 
-    /// (c2) 超過候補だけ除かれ件数が正しい
-    func testCandidatesWithinReadingDropsOversized() {
-        let candidates = [
+        let mixed = [
             Self.candidate(text: "日本", ruby: "にほん"),
             Self.candidate(text: "ニホンゴ", ruby: "にほんご"),
             Self.candidate(text: "にほ", ruby: "にほ"),
             Self.candidate(text: "にほんご", ruby: "にほんご"),
         ]
-        let result = HazkeyServerState.candidatesWithinReading(
-            candidates, readingLength: 3)
-        XCTAssertEqual(result.kept.map(\.text), ["日本", "にほ"])
-        XCTAssertEqual(result.droppedCount, 2)
+        let filtered = HazkeyServerState.candidatesWithinReading(mixed, readingLength: 3)
+        XCTAssertEqual(filtered.kept.map(\.text), ["日本", "にほ"])
+        XCTAssertEqual(filtered.droppedCount, 2)
     }
 
     // MARK: - (d) 変換エンジンへ渡す組成テキスト
 
-    /// (d1) サジェストでカーソルが途中の場合は、読み全体をカーソル末尾で渡す (Zenzai のプロンプトとラティスを一致させる)
-    func testSuggestRequestTextMovesMidCursorToEnd() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: -2, withSeparator: true)
-        let request = HazkeyServerState.candidateRequestText(for: text, isSuggest: true)
-        XCTAssertTrue(request.isAtEndIndex)
-        XCTAssertEqual(request.toHiragana(), "にほんご")
-        XCTAssertEqual(request.input.count, text.input.count)
-    }
+    /// カーソルが途中なら、変換はカーソルまでの読み、サジェストはカーソルを末尾へ移した全文を渡す
+    ///
+    /// カーソルが末尾なら、どちらも組成テキストをそのまま渡す
+    func testRequestTextUsesPrefixExceptSuggestAtMidCursor() {
+        let midCursor = Self.midCursorText(reading: "にほんご", moveLeft: -2, withSeparator: true)
+        let suggest = HazkeyServerState.candidateRequestText(for: midCursor, isSuggest: true)
+        XCTAssertTrue(suggest.isAtEndIndex)
+        XCTAssertEqual(suggest.toHiragana(), "にほんご")
+        XCTAssertEqual(suggest.input.count, midCursor.input.count)
+        XCTAssertEqual(
+            HazkeyServerState.candidateRequestText(for: midCursor, isSuggest: false).toHiragana(),
+            "にほ")
 
-    /// (d2) 変換でカーソルが途中の場合は、カーソルまでの読みを渡す
-    func testConversionRequestTextUsesPrefixForMidCursor() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: -2, withSeparator: true)
-        let request = HazkeyServerState.candidateRequestText(for: text, isSuggest: false)
-        XCTAssertEqual(request.toHiragana(), "にほ")
-    }
-
-    /// (d3) カーソルが末尾の場合は、サジェストでも変換でも組成テキストをそのまま渡す
-    func testRequestTextAtEndIsUnchanged() {
-        let text = Self.midCursorText(reading: "にほんご", moveLeft: 0, withSeparator: true)
+        let atEnd = Self.midCursorText(reading: "にほんご", moveLeft: 0, withSeparator: true)
         for isSuggest in [true, false] {
-            let request = HazkeyServerState.candidateRequestText(for: text, isSuggest: isSuggest)
-            XCTAssertEqual(request, text)
+            XCTAssertEqual(
+                HazkeyServerState.candidateRequestText(for: atEnd, isSuggest: isSuggest), atEnd)
         }
     }
 }

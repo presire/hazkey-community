@@ -33,27 +33,30 @@ final class HiraganaWithCursorTests: XCTestCase {
         }
     }
 
-    /// auxTextModeがAUX_TEXT_DISABLEDでも、カーソルが中間にあれば実際の3分割が返ること
-    func testDisabledModeStillReturnsRealSplit() {
-        let state = makeState(auxTextMode: .auxTextDisabled)
-        inputHiragana(state, "aiu")
-        XCTAssertEqual(state.moveCursor(offset: -1).status, .success)
-
-        let parts = split(state)
-        XCTAssertEqual(parts.before, "あい")
-        XCTAssertEqual(parts.onCursor, "う")
-        XCTAssertEqual(parts.after, "")
-    }
-
-    /// auxTextModeがAUX_TEXT_SHOW_WHEN_CURSOR_NOT_AT_ENDで、カーソルが末尾でもbeforeCursosrに全文が入ること (旧実装は3フィールドとも空にしていた)
-    func testShowWhenCursorNotAtEndStillReturnsFullTextAtEnd() {
-        let state = makeState(auxTextMode: .auxTextShowWhenCursorNotAtEnd)
-        inputHiragana(state, "aiu")
-
-        let parts = split(state)
-        XCTAssertEqual(parts.before, "あいう")
-        XCTAssertEqual(parts.onCursor, "")
-        XCTAssertEqual(parts.after, "")
+    /// 3分割は表示設定に依らず、カーソル位置だけで決まる
+    ///
+    /// 中間では実際の分割、末尾ではbeforeCursosrに全文を返す
+    func testSplitIsIndependentOfAuxTextMode() {
+        var rows: [(mode: Hazkey_Config_Profile.AuxTextMode, romaji: String, offset: Int, expected: (String, String, String))] = [
+            (.auxTextDisabled, "aiu", -1, ("あい", "う", "")),
+            (.auxTextShowWhenCursorNotAtEnd, "aiu", 0, ("あいう", "", "")),
+        ]
+        for mode: Hazkey_Config_Profile.AuxTextMode in [
+            .unspecified, .auxTextDisabled, .auxTextShowAlways, .auxTextShowWhenCursorNotAtEnd,
+        ] {
+            rows.append((mode, "aiue", -3, ("あ", "い", "うえ")))
+        }
+        for row in rows {
+            let state = makeState(auxTextMode: row.mode)
+            inputHiragana(state, row.romaji)
+            if row.offset != 0 {
+                XCTAssertEqual(state.moveCursor(offset: row.offset).status, .success, "mode=\(row.mode)")
+            }
+            let parts = split(state)
+            XCTAssertEqual(parts.before, row.expected.0, "mode=\(row.mode)")
+            XCTAssertEqual(parts.onCursor, row.expected.1, "mode=\(row.mode)")
+            XCTAssertEqual(parts.after, row.expected.2, "mode=\(row.mode)")
+        }
     }
 
     /// 空のcompositionでは、3フィールドとも空であること

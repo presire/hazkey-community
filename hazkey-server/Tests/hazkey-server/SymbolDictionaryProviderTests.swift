@@ -5,19 +5,7 @@ import XCTest
 @testable import hazkey_server
 
 /// 補助記号辞書の読み込み (SymbolDictionaryProvider) のテスト
-final class SymbolDictionaryProviderTests: XCTestCase {
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        temporaryDirectory = try TestTempRoot.make()
-    }
-
-    override func tearDownWithError() throws {
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
+final class SymbolDictionaryProviderTests: HazkeyTestCase {
 
     /// 内容をファイルへ書いて読み込む
     private func load(_ contents: String) throws -> SymbolDictionaryProvider? {
@@ -38,36 +26,29 @@ final class SymbolDictionaryProviderTests: XCTestCase {
         XCTAssertNil(provider.entry(forReading: "みぎ"))
     }
 
-    /// 列数・読み (許可外の文字・1文字)・tier・記号でない表記 (°C、かな) が不正な行は読み飛ばす
-    func testSkipsInvalidRows() throws {
-        let rows = [
-            "どすう\t°C\tA", "どすう\t℃\tA", "ヤジルシ\t→\tA", "や\t→\tB", "やじるし1\t→\tA", "まる\t○\tC",
-            "まる\t○", "まる\t○\tB\textra", "まる\tまる\tB", "まる\t\tB", "まる\t●\tB",
-        ]
-        let provider = try XCTUnwrap(try load(rows.joined(separator: "\n")))
-        XCTAssertEqual(provider.readingCount, 2)
-        XCTAssertEqual(provider.entry(forReading: "どすう")?.symbols, ["℃"])
-        XCTAssertEqual(provider.entry(forReading: "まる")?.symbols, ["●"])
-    }
-
     /// 同じ読みでtierが食い違う辞書は、全体を拒否する
     func testRejectsConflictingTiers() throws {
         XCTAssertNil(try load("まる\t○\tB\nまる\t●\tA\n"))
     }
 
-    /// 有効な行が無い辞書と、UTF-8として読めない辞書は拒否する
-    func testRejectsEmptyAndNonUTF8Dictionaries() throws {
-        XCTAssertNil(try load("ヤジルシ\t→\tA\n"))
-        let url = try XCTUnwrap(temporaryDirectory).appendingPathComponent("broken.tsv")
-        try Data([0xE3, 0x81, 0x09, 0xFF, 0x0A]).write(to: url)
-        XCTAssertNil(SymbolDictionaryProvider(tsvURL: url))
-    }
-
-    /// 1[MiB]以下の辞書は受け付け、1[MiB]を超える辞書・FIFO・存在しないパスは拒否する
+    /// 不正な行・有効な行の無い辞書・UTF-8として読めない辞書・上限を超える辞書・通常ファイル以外は拒否する
     func testFileSizeLimitAndNonRegularFiles() throws {
+        let invalidRows = [
+            "どすう\t°C\tA", "どすう\t℃\tA", "ヤジルシ\t→\tA", "や\t→\tB", "やじるし1\t→\tA", "まる\t○\tC",
+            "まる\t○", "まる\t○\tB\textra", "まる\tまる\tB", "まる\t\tB", "まる\t●\tB",
+        ]
+        let rows = try XCTUnwrap(try load(invalidRows.joined(separator: "\n")))
+        XCTAssertEqual(rows.readingCount, 2)
+        XCTAssertEqual(rows.entry(forReading: "どすう")?.symbols, ["℃"])
+        XCTAssertEqual(rows.entry(forReading: "まる")?.symbols, ["●"])
+
+        XCTAssertNil(try load("ヤジルシ\t→\tA\n"))
+        let broken = try XCTUnwrap(temporaryDirectory).appendingPathComponent("broken.tsv")
+        try Data([0xE3, 0x81, 0x09, 0xFF, 0x0A]).write(to: broken)
+        XCTAssertNil(SymbolDictionaryProvider(tsvURL: broken))
+
         let row = "やじるし\t→\tA\n"
-        let rowBytes = row.utf8.count
-        let filler = SymbolDictionaryProvider.maxFileSize - rowBytes
+        let filler = SymbolDictionaryProvider.maxFileSize - row.utf8.count
         // 空行は読み飛ばされるため、改行で上限ちょうどまで埋める
         let exact = row + String(repeating: "\n", count: filler)
         XCTAssertNotNil(try load(exact))

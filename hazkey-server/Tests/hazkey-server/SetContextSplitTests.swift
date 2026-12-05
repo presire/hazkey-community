@@ -8,76 +8,7 @@ import XCTest
 ///
 /// カーソル位置 (anchor) は符号点 (Unicode scalar) 単位で数え、左文脈はカーソルより前の全符号点、
 /// 右文脈はカーソルより後の先頭40文字 (Character 単位) を接続単位で保持しなければならない
-final class SetContextSplitTests: XCTestCase {
-    private let environmentVariables = [
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_STATE_HOME",
-        "HAZKEY_DICTIONARY",
-    ]
-    private var originalEnvironment: [String: String?] = [:]
-    private var temporaryDirectory: URL?
-
-    private enum SetupError: Error {
-        case setFailed(String)
-        case missingPath(String)
-    }
-
-    override func setUpWithError() throws {
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
-        }
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("config/hazkey-community"), withIntermediateDirectories: true)
-
-        let paths = [
-            "XDG_DATA_HOME": "data",
-            "XDG_CONFIG_HOME": "config",
-            "XDG_CACHE_HOME": "cache",
-            "XDG_RUNTIME_DIR": "runtime",
-            "XDG_STATE_HOME": "state",
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            if variable == "HAZKEY_DICTIONARY" {
-                let dictionaryPath = URL(fileURLWithPath: #filePath)
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("azooKey_dictionary_storage/Dictionary", isDirectory: true)
-                guard setenv(variable, dictionaryPath.path, 1) == 0 else {
-                    throw SetupError.setFailed(variable)
-                }
-                continue
-            }
-            guard let directory = paths[variable] else {
-                throw SetupError.missingPath(variable)
-            }
-            guard setenv(variable, root.appendingPathComponent(directory).path, 1) == 0 else {
-                throw SetupError.setFailed(variable)
-            }
-        }
-        temporaryDirectory = root
-    }
-
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                setenv(variable, value, 1)
-            } else {
-                unsetenv(variable)
-            }
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
-
+final class SetContextSplitTests: HazkeyTestCase {
     private func makeShared() -> HazkeySharedResources {
         HazkeySharedResources(emojiDictionaryURL: nil)
     }
@@ -86,7 +17,6 @@ final class SetContextSplitTests: XCTestCase {
         HazkeyServerState(shared: shared)
     }
 
-    /// (a) ASCII文字列をanchorで左右に分ける
     func testAsciiTextSplitsAtAnchor() {
         let shared = makeShared()
         let state = makeState(shared: shared)

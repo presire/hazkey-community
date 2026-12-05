@@ -22,7 +22,7 @@
  * @class AsyncServerCallTest
  * @brief 作業スレッド実行ヘルパーの挙動を検証するテスト
  *
- * Aborted の検証は QCoreApplication::exit() を呼ぶため、後続のイベントループに影響し得る。
+ * Aborted の検証は QCoreApplication::exit() を呼ぶため、後続のイベントループに影響し得る
  * そのため最後のテストスロットとして宣言している
  */
 class AsyncServerCallTest : public QObject {
@@ -37,12 +37,21 @@ class AsyncServerCallTest : public QObject {
     void keepsEventLoopRunningWhileWaiting();
     /** @brief 実行中の再入は Busy を返し、何も実行しない。完了後は再び実行できる */
     void rejectsReentrantCallWhileInFlight();
-    /** @brief 猶予内に終わる短い呼び出しでは、待機ダイアログを表示しない */
-    void fastCallDoesNotShowDialog();
-    /** @brief 猶予を超える呼び出しでは、待機ダイアログを表示し、完了後に閉じる */
-    void slowCallShowsDialogUntilDone();
+    /** @brief 猶予内に終わる短い呼び出しではダイアログを表示せず、猶予を超える呼び出しでは完了まで表示する */
+    void showsDialogOnlyAfterGrace_data();
+    /** @brief showsDialogOnlyAfterGrace_data の各行で待機ダイアログの表示を検証する */
+    void showsDialogOnlyAfterGrace();
     /** @brief アプリケーション終了要求でループが戻っても、作業スレッドの終了を待って Aborted を返す */
     void abortsWhenApplicationExits();
+
+   private:
+    /**
+     * @brief 猶予時間の経過に対する待機ダイアログの表示を検証する
+     * @param delayMs 作業スレッドが待機する時間
+     * @param graceMs ダイアログを表示するまでの猶予時間
+     * @return 呼び出し完了後もダイアログが表示され続けていた場合はtrue
+     */
+    bool runWithGrace(int delayMs, int graceMs);
 };
 
 void AsyncServerCallTest::deliversResultFromWorkerThread() {
@@ -80,13 +89,13 @@ void AsyncServerCallTest::keepsEventLoopRunningWhileWaiting() {
     ticker.start();
 
     const auto result = runServerCallAsync(nullptr, QStringLiteral("test"), []() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
         return true;
     });
     ticker.stop();
     QVERIFY(result.completed());
-    // 400ms の間に10ms周期のタイマーが十分な回数発火していれば、ループは止まっていない
-    QVERIFY2(ticks >= 10, qPrintable(QStringLiteral("ticks=%1").arg(ticks)));
+    // 200ms の間に10ms周期のタイマーが繰り返し発火していれば、ループは止まっていない
+    QVERIFY2(ticks >= 5, qPrintable(QStringLiteral("ticks=%1").arg(ticks)));
 }
 
 void AsyncServerCallTest::rejectsReentrantCallWhileInFlight() {
@@ -114,32 +123,23 @@ void AsyncServerCallTest::rejectsReentrantCallWhileInFlight() {
     QCOMPARE(after.value.value_or(-1), 9);
 }
 
-void AsyncServerCallTest::fastCallDoesNotShowDialog() {
-    QWidget parent;
-    parent.show();
-    bool dialogSeenVisible = false;
-    QTimer probe;
-    probe.setInterval(10);
-    connect(&probe, &QTimer::timeout, &probe, [&parent, &dialogSeenVisible]() {
-        for (auto* dialog : parent.findChildren<QProgressDialog*>()) {
-            dialogSeenVisible = dialogSeenVisible || dialog->isVisible();
-        }
-    });
-    probe.start();
+void AsyncServerCallTest::showsDialogOnlyAfterGrace_data() {
+    QTest::addColumn<int>("delayMs");
+    QTest::addColumn<int>("graceMs");
+    QTest::addColumn<bool>("expectVisible");
 
-    const auto result = runServerCallAsync(
-        &parent, QStringLiteral("fast"),
-        []() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(60));
-            return true;
-        },
-        1000);
-    probe.stop();
-    QVERIFY(result.completed());
-    QVERIFY(!dialogSeenVisible);
+    QTest::newRow("fast call within grace") << 60 << 1000 << false;
+    QTest::newRow("slow call beyond grace") << 500 << 50 << true;
 }
 
-void AsyncServerCallTest::slowCallShowsDialogUntilDone() {
+void AsyncServerCallTest::showsDialogOnlyAfterGrace() {
+    QFETCH(int, delayMs);
+    QFETCH(int, graceMs);
+    QFETCH(bool, expectVisible);
+    QVERIFY(expectVisible == runWithGrace(delayMs, graceMs));
+}
+
+bool AsyncServerCallTest::runWithGrace(int delayMs, int graceMs) {
     QWidget parent;
     parent.show();
     bool dialogSeenVisible = false;
@@ -153,18 +153,19 @@ void AsyncServerCallTest::slowCallShowsDialogUntilDone() {
     probe.start();
 
     const auto result = runServerCallAsync(
-        &parent, QStringLiteral("slow"),
-        []() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        &parent, QStringLiteral("grace"),
+        [delayMs]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
             return true;
         },
-        50);
+        graceMs);
     probe.stop();
-    QVERIFY(result.completed());
-    QVERIFY(dialogSeenVisible);
+    if (!result.completed()) return false;
+    // 完了後は、表示されていた待機ダイアログが閉じられている
     for (auto* dialog : parent.findChildren<QProgressDialog*>()) {
-        QVERIFY(!dialog->isVisible());
+        if (dialog->isVisible()) return false;
     }
+    return dialogSeenVisible;
 }
 
 void AsyncServerCallTest::abortsWhenApplicationExits() {

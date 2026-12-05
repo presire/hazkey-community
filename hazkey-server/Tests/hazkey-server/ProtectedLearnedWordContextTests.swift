@@ -8,44 +8,7 @@ import XCTest
 /// 選び直して確定した学習語を、確定時と同じ左文脈の要求でだけZenzaiに保護させる記録のテスト
 ///
 /// 記録 (ProtectedLearnedWordStore) は左文脈の完全一致でだけ語を返し、学習の削除・設定の適用で捨てる
-final class ProtectedLearnedWordContextTests: XCTestCase {
-    private enum TestError: Error {
-        case environmentUpdateFailed
-    }
-
-    private var originalConfigHome: String?
-    private var originalStateHome: String?
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        originalConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        originalStateHome = ProcessInfo.processInfo.environment["XDG_STATE_HOME"]
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "hazkey-protected-learned-word-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0,
-            setenv("XDG_STATE_HOME", directory.path, 1) == 0
-        else {
-            throw TestError.environmentUpdateFailed
-        }
-        temporaryDirectory = directory
-    }
-
-    override func tearDownWithError() throws {
-        if let originalConfigHome {
-            setenv("XDG_CONFIG_HOME", originalConfigHome, 1)
-        } else {
-            unsetenv("XDG_CONFIG_HOME")
-        }
-        if let originalStateHome {
-            setenv("XDG_STATE_HOME", originalStateHome, 1)
-        } else {
-            unsetenv("XDG_STATE_HOME")
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-    }
+final class ProtectedLearnedWordContextTests: HazkeyTestCase {
 
     private typealias Word = ConvertRequestOptions.ZenzaiMode.ProtectedLearnedWord
 
@@ -113,7 +76,7 @@ final class ProtectedLearnedWordContextTests: XCTestCase {
     // MARK: - 確定時の記録
 
     private func commit(_ state: HazkeyServerState, leftContext: String) {
-        state.setContext(surroundingText: leftContext, anchorIndex: leftContext.unicodeScalars.count)
+        _ = state.setContext(surroundingText: leftContext, anchorIndex: leftContext.unicodeScalars.count)
         state.composingText.value.insertAtCursorPosition("き", inputStyle: .direct)
         state.currentCandidateList = [.fromConverter(candidate([element("機械", "キカイ")]))]
         XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success)
@@ -137,11 +100,11 @@ final class ProtectedLearnedWordContextTests: XCTestCase {
         let state = HazkeyServerState(shared: shared)
         defer { state.close() }
         let left = "とてもいい"
-        state.setContext(surroundingText: left, anchorIndex: left.unicodeScalars.count)
+        _ = state.setContext(surroundingText: left, anchorIndex: left.unicodeScalars.count)
         state.composingText.value.insertAtCursorPosition("き", inputStyle: .direct)
         state.currentCandidateList = [.fromConverter(candidate([element("機械", "キカイ")]))]
         let updated = left + "機械"
-        state.setContext(surroundingText: updated, anchorIndex: updated.unicodeScalars.count)
+        _ = state.setContext(surroundingText: updated, anchorIndex: updated.unicodeScalars.count)
         XCTAssertEqual(state.completePrefix(candidateIndex: 0).status, .success)
         XCTAssertEqual(shared.protectedLearnedWords.words(forLeftContext: left), [Word(ruby: "キカイ", word: "機械")])
         XCTAssertEqual(shared.protectedLearnedWords.words(forLeftContext: updated), [])

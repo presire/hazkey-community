@@ -113,120 +113,41 @@ target_link_libraries(hazkey-frontend-common PUBLIC Threads::Threads)
 
 # 共通通信層のテスト
 # IBus単独ビルドでも実行できるよう、このディレクトリで登録する
+# 各テストは1ソース・1実行ファイルで、実行ファイルの統合はしない
 if(BUILD_TESTING)
-    add_executable(hazkey_client_rpc_probe_test
-        hazkey_client_rpc_probe_test.cpp)
-    target_link_libraries(hazkey_client_rpc_probe_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_client_rpc_probe_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_client_rpc_probe_test hazkey-proto-headers)
-    add_test(NAME hazkey_client_rpc_probe_test
-        COMMAND hazkey_client_rpc_probe_test)
+    # テスト実行ファイルの共通設定 (リンク・NDEBUG解除・生成ヘッダ依存) をまとめる
+    function(add_hazkey_frontend_test name source)
+        add_executable(${name} ${source})
+        target_link_libraries(${name} PRIVATE hazkey-frontend-common)
+        target_compile_options(${name} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
+            $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
+        add_dependencies(${name} hazkey-proto-headers)
+        add_test(NAME ${name} COMMAND ${name})
+    endfunction()
 
-    add_executable(hazkey_client_cache_test
+    add_hazkey_frontend_test(hazkey_client_cache_test
         hazkey_client_cache_test.cpp)
-    target_link_libraries(hazkey_client_cache_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_client_cache_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_client_cache_test hazkey-proto-headers)
-    add_test(NAME hazkey_client_cache_test
-        COMMAND hazkey_client_cache_test)
-
-    add_executable(hazkey_client_config_revision_test
+    add_hazkey_frontend_test(hazkey_client_config_revision_test
         hazkey_client_config_revision_test.cpp)
-    target_link_libraries(hazkey_client_config_revision_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_client_config_revision_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_client_config_revision_test hazkey-proto-headers)
-    add_test(NAME hazkey_client_config_revision_test
-        COMMAND hazkey_client_config_revision_test)
-
-    add_executable(hazkey_client_transact_safety_test
+    add_hazkey_frontend_test(hazkey_client_transact_safety_test
         hazkey_client_transact_safety_test.cpp)
-    target_link_libraries(hazkey_client_transact_safety_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_client_transact_safety_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_client_transact_safety_test hazkey-proto-headers)
-    add_test(NAME hazkey_client_transact_safety_test
-        COMMAND hazkey_client_transact_safety_test)
-
     # 両フロントエンドが共有する組成カーソル表示規則のテスト
-    add_executable(hazkey_composing_cursor_view_test
+    add_hazkey_frontend_test(hazkey_composing_cursor_view_test
         composing_cursor_view_test.cpp)
-    target_link_libraries(hazkey_composing_cursor_view_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_composing_cursor_view_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_composing_cursor_view_test hazkey-proto-headers)
-    add_test(NAME hazkey_composing_cursor_view_test
-        COMMAND hazkey_composing_cursor_view_test)
-
     # 両フロントエンドが共有する周辺テキストスナップショット生成規則のテスト
-    add_executable(hazkey_surrounding_snapshot_test
+    add_hazkey_frontend_test(hazkey_surrounding_snapshot_test
         surrounding_text_snapshot_test.cpp)
-    target_link_libraries(hazkey_surrounding_snapshot_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_surrounding_snapshot_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_surrounding_snapshot_test hazkey-proto-headers)
-    add_test(NAME hazkey_surrounding_snapshot_test
-        COMMAND hazkey_surrounding_snapshot_test)
-
     # 両フロントエンドが共有する候補の注記の桁揃え (表示桁数) のテスト
-    add_executable(hazkey_candidate_annotation_test
+    add_hazkey_frontend_test(hazkey_candidate_annotation_test
         candidate_annotation_test.cpp)
-    target_link_libraries(hazkey_candidate_annotation_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_candidate_annotation_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_candidate_annotation_test hazkey-proto-headers)
-    add_test(NAME hazkey_candidate_annotation_test
-        COMMAND hazkey_candidate_annotation_test)
-
     # 両フロントエンドが共有するGLib互換UTF-8修復のテスト
-    add_executable(hazkey_utf8_test
+    add_hazkey_frontend_test(hazkey_utf8_test
         hazkey_utf8_test.cpp)
-    target_link_libraries(hazkey_utf8_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_utf8_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_utf8_test hazkey-proto-headers)
-    add_test(NAME hazkey_utf8_test
-        COMMAND hazkey_utf8_test)
-
     # 両フロントエンドが共有するテンキーの文字キーの分類と半角・全角変換のテスト
-    add_executable(hazkey_keypad_input_test
+    add_hazkey_frontend_test(hazkey_keypad_input_test
         keypad_input_test.cpp)
-    target_link_libraries(hazkey_keypad_input_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_keypad_input_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_keypad_input_test hazkey-proto-headers)
-    add_test(NAME hazkey_keypad_input_test
-        COMMAND hazkey_keypad_input_test)
-
     # IBusのキー処理をブロックさせない非同期通信基盤のテスト
-    add_executable(hazkey_frontend_async_test
+    add_hazkey_frontend_test(hazkey_frontend_async_test
         hazkey_frontend_async_test.cpp)
-    target_link_libraries(hazkey_frontend_async_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(hazkey_frontend_async_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_frontend_async_test hazkey-proto-headers)
-    add_test(NAME hazkey_frontend_async_test
-        COMMAND hazkey_frontend_async_test)
 endif()

@@ -8,85 +8,30 @@ import XCTest
 /// 郵便番号変換のサーバ状態を通したテスト
 ///
 /// 環境変数[HAZKEY_POSTAL_CODE_DICTIONARY]で小さなTSVを指し、候補の並び・確定・学習・先読み・縮退を検証する
-final class PostalCodeServerTests: XCTestCase {
-    private let environmentVariables = [
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_STATE_HOME",
-        "HAZKEY_DICTIONARY",
-        "HAZKEY_POSTAL_CODE_DICTIONARY",
-    ]
-    private var originalEnvironment: [String: String?] = [:]
-    private var temporaryDirectory: URL?
-    private var fixtureURL: URL?
-
-    private enum SetupError: Error {
-        case setFailed(String)
+final class PostalCodeServerTests: HazkeyTestCase {
+    override var sandboxEnvironmentOverrides: [String: String] {
+        [
+            "HAZKEY_POSTAL_CODE_DICTIONARY": temporaryDirectory
+                .appendingPathComponent("postal_codes.tsv").path
+        ]
     }
+
+    override func prepareSandbox() throws {
+        // 2000002 の先頭の住所は変換エンジンの候補 (半角数字の 2000002) と同じ表記で、重複として除かれる
+        let rows =
+            ["1000001\t\(Self.chiyodaAddress)", "not-a-row", "2000002\t2000002", "2000002\t神奈川県テスト町"]
+            + Self.manyTownAddresses.map { "1234567\t\($0)" }
+        let fixture = temporaryDirectory.appendingPathComponent("postal_codes.tsv")
+        try Data((rows.joined(separator: "\n") + "\n").utf8).write(to: fixture)
+        fixtureURL = fixture
+    }
+
+    private var fixtureURL: URL?
 
     /// 町域が1件の番号の住所
     private static let chiyodaAddress = "東京都千代田区千代田"
     /// 町域が11件以上ある番号の住所 (データの出現順)
     private static let manyTownAddresses = (1...12).map { "静岡県テスト市町域\(String(format: "%02d", $0))" }
-
-    private static var repositoryRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
-    override func setUpWithError() throws {
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
-        }
-        // 2000002 の先頭の住所は変換エンジンの候補 (半角数字の 2000002) と同じ表記で、重複として除かれる
-        let rows =
-            ["1000001\t\(Self.chiyodaAddress)", "not-a-row", "2000002\t2000002", "2000002\t神奈川県テスト町"]
-            + Self.manyTownAddresses.map { "1234567\t\($0)" }
-        let fixture = root.appendingPathComponent("postal_codes.tsv")
-        try Data((rows.joined(separator: "\n") + "\n").utf8).write(to: fixture)
-        fixtureURL = fixture
-
-        let paths = [
-            "XDG_DATA_HOME": root.appendingPathComponent("data").path,
-            "XDG_CONFIG_HOME": root.appendingPathComponent("config").path,
-            "XDG_CACHE_HOME": root.appendingPathComponent("cache").path,
-            "XDG_RUNTIME_DIR": root.appendingPathComponent("runtime").path,
-            "XDG_STATE_HOME": root.appendingPathComponent("state").path,
-            "HAZKEY_DICTIONARY": Self.repositoryRoot.appendingPathComponent(
-                "hazkey-server/azooKey_dictionary_storage/Dictionary", isDirectory: true
-            ).path,
-            "HAZKEY_POSTAL_CODE_DICTIONARY": fixture.path,
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            guard let value = paths[variable], setenv(variable, value, 1) == 0 else {
-                throw SetupError.setFailed(variable)
-            }
-        }
-        temporaryDirectory = root
-    }
-
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                setenv(variable, value, 1)
-            } else {
-                unsetenv(variable)
-            }
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-        fixtureURL = nil
-    }
 
     // MARK: 補助
 
@@ -194,21 +139,17 @@ final class PostalCodeServerTests: XCTestCase {
             addresses: Array(Self.manyTownAddresses.prefix(PostalCodeProvider.maxAddressCandidates)))
         XCTAssertEqual(result.candidates.dropFirst().prefix(expected.count).map(\.text), expected)
         XCTAssertFalse(result.candidates.contains { $0.text == Self.manyTownAddresses[10] })
-    }
 
-    func testDuplicateAddressIsSkippedAndLiveTextIndexStillPointsAtLiveText() {
-        let shared = makeShared(enabled: true)
-        let state = HazkeyServerState(shared: shared)
-        defer { state.close() }
-        let result = candidates(state, keys: "2000002")
-        // 先頭の住所 2000002 は変換エンジンの候補と重複するため採用しない
-        // 番号付き・〒付きの候補は、重複の有無に関わらずデータの先頭の住所を使う
+        // 先頭の住所が変換エンジンの候補と重複する番号では、その住所を採用せず残りを使う
+        let duplicateState = HazkeyServerState(shared: shared)
+        defer { duplicateState.close() }
+        let duplicate = candidates(duplicateState, keys: "2000002")
         let adopted = ["神奈川県テスト町", "200-0002\u{3000}2000002", "\u{3012}200-0002\u{3000}2000002"]
-        XCTAssertEqual(result.candidates.dropFirst().prefix(adopted.count).map(\.text), adopted)
-        XCTAssertEqual(result.candidates.filter { $0.text == "2000002" }.count, 1)
-        XCTAssertEqual(Self.postalEntries(state).map(\.word), adopted)
-        XCTAssertGreaterThanOrEqual(result.liveTextIndex, 0)
-        XCTAssertEqual(result.candidates[Int(result.liveTextIndex)].text, result.liveText)
+        XCTAssertEqual(duplicate.candidates.dropFirst().prefix(adopted.count).map(\.text), adopted)
+        XCTAssertEqual(duplicate.candidates.filter { $0.text == "2000002" }.count, 1)
+        XCTAssertEqual(Self.postalEntries(duplicateState).map(\.word), adopted)
+        XCTAssertGreaterThanOrEqual(duplicate.liveTextIndex, 0)
+        XCTAssertEqual(duplicate.candidates[Int(duplicate.liveTextIndex)].text, duplicate.liveText)
     }
 
     func testExistingCandidatesKeepTheirLearningAnnotations() throws {
@@ -278,14 +219,6 @@ final class PostalCodeServerTests: XCTestCase {
         XCTAssertEqual(state.composingText.value.toHiragana(), "です")
     }
 
-    func testTrailingRomajiOffersNoPostalCandidates() {
-        let shared = makeShared(enabled: true)
-        let state = HazkeyServerState(shared: shared)
-        defer { state.close() }
-        _ = candidates(state, keys: "1000001k")
-        XCTAssertTrue(Self.postalEntries(state).isEmpty)
-    }
-
     // MARK: 出さない条件
 
     func testDisabledProfileAndSuggestionOfferNoPostalCandidates() {
@@ -299,24 +232,13 @@ final class PostalCodeServerTests: XCTestCase {
         let suggested = candidates(suggestState, keys: "1000001", isSuggest: true)
         XCTAssertFalse(suggested.candidates.contains { $0.text == Self.chiyodaAddress })
         XCTAssertTrue(Self.postalEntries(suggestState).isEmpty)
+
+        // 末尾に未確定のローマ字が残る読みには候補を出さない
+        _ = candidates(suggestState, keys: "1000001k")
+        XCTAssertTrue(Self.postalEntries(suggestState).isEmpty)
     }
 
     // MARK: 先読み
-
-    func testEnabledProfileLoadsAtStartupAndDisabledDoesNot() throws {
-        let disabled = HazkeySharedResources(emojiDictionaryURL: nil)
-        guard case .notAttempted = disabled.postalCodeProviderLoadState else {
-            return XCTFail("The postal code dictionary must not load while the conversion is off")
-        }
-
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.zenzaiEnable = false
-        profile.usePostalCodeConversion = true
-        try HazkeyServerConfig().saveConfig([profile])
-
-        let enabled = HazkeySharedResources(emojiDictionaryURL: nil)
-        XCTAssertNotNil(Self.loadedProvider(enabled), "Expected the dictionary to be loaded before the first request")
-    }
 
     func testApplyingTheSettingLoadsOnceAndNeverReloads() throws {
         let shared = makeShared(enabled: false)
@@ -334,6 +256,16 @@ final class PostalCodeServerTests: XCTestCase {
         shared.serverConfig.currentProfile.usePostalCodeConversion = true
         shared.reinitializeConfiguration()
         XCTAssertTrue(Self.loadedProvider(shared) === provider)
+
+        // 起動時に有効なら最初の要求を待たずに読み込み、無効なら読み込まない
+        var profile = HazkeyServerConfig.genDefaultConfig()
+        profile.zenzaiEnable = false
+        profile.usePostalCodeConversion = true
+        try HazkeyServerConfig().saveConfig([profile])
+        let startup = HazkeySharedResources(emojiDictionaryURL: nil)
+        XCTAssertNotNil(
+            Self.loadedProvider(startup),
+            "Expected the dictionary to be loaded before the first request")
     }
 
     // MARK: 縮退
@@ -357,19 +289,17 @@ final class PostalCodeServerTests: XCTestCase {
         guard case .failed = shared.postalCodeProviderLoadState else {
             return XCTFail("A failed load must not be retried")
         }
-    }
 
-    func testMalformedDictionaryKeepsNormalConversion() throws {
-        let fixtureURL = try XCTUnwrap(self.fixtureURL)
+        // 有効な行が1つも無い辞書も拒否し、通常の変換を保つ
         try Data("bad\trow\n1000001\t\n".utf8).write(to: fixtureURL)
-        let shared = makeShared(enabled: true)
-        guard case .failed = shared.postalCodeProviderLoadState else {
+        let malformed = makeShared(enabled: true)
+        guard case .failed = malformed.postalCodeProviderLoadState else {
             return XCTFail("Expected a dictionary without valid rows to be rejected")
         }
-        let state = HazkeyServerState(shared: shared)
-        defer { state.close() }
-        let result = candidates(state, keys: "1000001")
-        XCTAssertFalse(result.candidates.isEmpty)
-        XCTAssertTrue(Self.postalEntries(state).isEmpty)
+        let malformedState = HazkeyServerState(shared: malformed)
+        defer { malformedState.close() }
+        XCTAssertFalse(candidates(malformedState, keys: "1000001").candidates.isEmpty)
+        XCTAssertTrue(Self.postalEntries(malformedState).isEmpty)
     }
+
 }

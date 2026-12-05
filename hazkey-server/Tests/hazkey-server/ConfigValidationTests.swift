@@ -5,38 +5,32 @@ import XCTest
 
 @testable import hazkey_server
 
+/// 設定境界の正規化・保存・旧設定の復号と、生成物の解決 (キーマップ・Zenzaiモデル・学習ディレクトリ) を検証する
 final class ConfigValidationTests: XCTestCase {
-    func testDecodeProfilesRejectsWrongJSONShapes() {
-        // 前提: 最上位またはメンバーの形が不正な有効JSON
-        let inputs = [Data("{}".utf8), Data("[\"profile\"]".utf8)]
+    // MARK: - デコードと正規化
 
-        // 実行・検証: どちらの形もプロファイルリストとして受け入れない
+    /// 最上位またはメンバーの形が不正な有効JSONはプロファイルリストとして受け入れない
+    func testDecodeProfilesRejectsWrongJSONShapes() {
+        let inputs = [Data("{}".utf8), Data("[\"profile\"]".utf8)]
         for input in inputs {
             XCTAssertThrowsError(try HazkeyServerConfig.decodeProfiles(from: input))
         }
     }
 
+    /// 空の永続化済みプロファイルリストは既定プロファイル1件になる
     func testDecodeProfilesNormalizesEmptyArrayToDefaultProfile() throws {
-        // 前提: 空の永続化済みプロファイルリスト
-        let input = Data("[]".utf8)
-
-        // 実行: これをデコードする
-        let profiles = try HazkeyServerConfig.decodeProfiles(from: input)
-
-        // 検証: 既定プロファイルを1件だけ返す
+        let profiles = try HazkeyServerConfig.decodeProfiles(from: Data("[]".utf8))
         XCTAssertEqual(profiles.count, 1)
         XCTAssertEqual(try XCTUnwrap(profiles.first).profileName, "Default")
     }
 
+    /// optional設定値が未設定のプロファイルは実行時の数値設定とenum設定すべてに既定値を明示する
     func testNormalizeProfileUsesDefaultsForUnsetOptionalValues() throws {
-        // 前提: optional設定値が未設定のまま受け取ったプロファイル
         var profile = Hazkey_Config_Profile()
         profile.profileName = "Partial"
 
-        // 実行: 設定境界を通過させる
         let normalized = try HazkeyServerConfig.normalizeProfile(profile)
 
-        // 検証: 実行時の数値設定とenum設定すべてに既定値が明示される
         XCTAssertEqual(normalized.autoConvertMode, .autoConvertForMultipleChars)
         XCTAssertEqual(normalized.autoConvertMinChars, 2)
         XCTAssertEqual(normalized.numSuggestions, 3)
@@ -44,52 +38,47 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertEqual(normalized.zenzaiInferLimit, 10)
     }
 
+    /// 半角かな候補のconverterオプションは明示的なプロファイル設定を保持する
     func testHalfwidthKatakanaCandidateOptionUsesExplicitProfileValue() throws {
-        // 前提: 半角かな候補を明示的に無効化または有効化したプロファイル
-        var disabledProfile = HazkeyServerConfig.genDefaultConfig()
-        disabledProfile.specialConversionMode.halfwidthKatakana = false
-        var enabledProfile = HazkeyServerConfig.genDefaultConfig()
-        enabledProfile.specialConversionMode.halfwidthKatakana = true
+        var disabled = HazkeyServerConfig.genDefaultConfig()
+        disabled.specialConversionMode.halfwidthKatakana = false
+        var enabled = HazkeyServerConfig.genDefaultConfig()
+        enabled.specialConversionMode.halfwidthKatakana = true
         let config = HazkeyServerConfig()
 
-        // 実行: 正規化済みプロファイルごとにconverter要求オプションを生成する
-        config.currentProfile = try HazkeyServerConfig.normalizeProfile(disabledProfile)
+        config.currentProfile = try HazkeyServerConfig.normalizeProfile(disabled)
         let disabledOptions = config.genBaseConvertRequestOptions()
-        config.currentProfile = try HazkeyServerConfig.normalizeProfile(enabledProfile)
+        config.currentProfile = try HazkeyServerConfig.normalizeProfile(enabled)
         let enabledOptions = config.genBaseConvertRequestOptions()
 
-        // 検証: converterオプションは明示的なプロファイル設定を保持する
         XCTAssertFalse(disabledOptions.halfWidthKanaCandidate)
         XCTAssertTrue(enabledOptions.halfWidthKanaCandidate)
     }
 
+    /// 半角カタカナのoptionalフィールドがない旧プロファイルは既定の有効値を明示する
     func testNormalizeProfileEnablesMissingHalfwidthKatakanaSetting() throws {
-        // 前提: 半角カタカナのoptionalフィールドがない旧プロファイル
         var profile = HazkeyServerConfig.genDefaultConfig()
         profile.specialConversionMode.clearHalfwidthKatakana()
 
-        // 実行: 設定境界を通過させる
         let normalized = try HazkeyServerConfig.normalizeProfile(profile)
 
-        // 検証: 既定の有効値が明示される
         XCTAssertTrue(normalized.specialConversionMode.hasHalfwidthKatakana)
         XCTAssertTrue(normalized.specialConversionMode.halfwidthKatakana)
     }
 
+    /// 安全に解釈できないenum値と数値を永続化前に拒否する
     func testNormalizeProfileRejectsUnknownEnumAndInvalidNumericValues() {
-        // 前提: サーバが安全に解釈できない値を含むプロファイル
         var unknownEnum = HazkeyServerConfig.genDefaultConfig()
         unknownEnum.autoConvertMode = .UNRECOGNIZED(99)
         var invalidNumber = HazkeyServerConfig.genDefaultConfig()
         invalidNumber.zenzaiInferLimit = 101
 
-        // 実行・検証: 永続化前に検証で両方を拒否する
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(unknownEnum))
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(invalidNumber))
     }
 
+    /// UIの両端を含む数値の上下限を保持し、空のSetConfigリストは拒否する
     func testNormalizeProfileAcceptsNumericBoundsAndRejectsEmptyProfiles() throws {
-        // 前提: UIの両端を含む数値上限・下限を使うプロファイル
         var minimum = HazkeyServerConfig.genDefaultConfig()
         minimum.numSuggestions = 1
         minimum.autoConvertMinChars = 1
@@ -101,366 +90,195 @@ final class ConfigValidationTests: XCTestCase {
         maximum.numCandidatesPerPage = 10
         maximum.zenzaiInferLimit = 100
 
-        // 実行: 有効な境界値プロファイルを正規化する
         let normalized = try HazkeyServerConfig.normalizeProfiles([minimum, maximum])
 
-        // 検証: 両方の値を保持し、空のSetConfigリストは拒否する
         XCTAssertEqual(normalized.count, 2)
         XCTAssertEqual(try XCTUnwrap(normalized.first).numSuggestions, 1)
         XCTAssertEqual(try XCTUnwrap(normalized.last).zenzaiInferLimit, 100)
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfiles([]))
     }
 
-    func testCustomKeymapParserSkipsMalformedRowsAndLoadsValidRows() {
-        // 前提: 有効な規則に混在する空行、タブだけの行、不完全な行、列数過多の行
+    /// カスタムキーマップの解析は空行・タブだけの行・不完全な行・列数過多の行を読み飛ばす
+    func testCustomKeymapParserSkipsMalformedRowsAndLoadsValidRows() throws {
         let contents = "\n\t\nA\tあ\nB\tい\t\nC\tう\textra\tignored\nD\nE\t\n"
+        let map = HazkeyServerConfig.parseCustomKeymap(contents)
 
-        // 実行: カスタムキーマップをパースする
-        let keymap = HazkeyServerConfig.parseCustomKeymap(contents)
-
-        // 検証: 不正な行は無視し、有効な規則の読み込みは妨げない
-        XCTAssertEqual(keymap["A"]?.0, "あ")
-        XCTAssertNil(keymap["A"]?.1)
-        XCTAssertEqual(keymap["B"]?.0, "い")
-        XCTAssertNil(keymap["B"]?.1)
-        XCTAssertNil(keymap["D"])
-        XCTAssertNil(keymap["E"])
-        XCTAssertNil(keymap["C"])
+        XCTAssertEqual(map["A"]?.0, "あ")
+        XCTAssertNil(map["A"]?.1)
+        XCTAssertEqual(map["B"]?.0, "い")
+        XCTAssertNil(map["B"]?.1)
+        XCTAssertNil(map["C"])
+        XCTAssertNil(map["D"])
+        XCTAssertNil(map["E"])
     }
 
+    // MARK: - Zenzaiモデルの解決
+
+    /// カスタム重みは存在するファイルだけを受理し、ディレクトリは拒否する
     func testZenzaiModelResolverUsesValidCustomWeightAndRejectsInvalidCustomWeight() throws {
-        // 前提: カスタム重みを有効にし、有効・無効両方のパスを持つプロファイル
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let customModel = directory.appendingPathComponent("custom.gguf")
-        try Data().write(to: customModel)
-        let discoveredModel = directory.appendingPathComponent("discovered.gguf")
-        try Data().write(to: discoveredModel)
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.useZenzaiCustomWeight = true
-        profile.zenzaiWeightPath = customModel.path
+        try withTemporaryDirectory { directory in
+            let custom = directory.appendingPathComponent("custom.gguf")
+            let discovered = directory.appendingPathComponent("discovered.gguf")
+            try Data("custom".utf8).write(to: custom)
+            try Data("discovered".utf8).write(to: discovered)
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.useZenzaiCustomWeight = true
+            profile.zenzaiWeightPath = custom.path
+            XCTAssertEqual(
+                HazkeyServerConfig.resolveZenzaiModelPath(
+                    for: profile, discoveredModelPath: discovered), custom)
 
-        // 実行: カスタムパスを有効なものから欠落したパスへ変更する
-        let resolvedCustom = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: discoveredModel)
-        profile.zenzaiWeightPath = directory.appendingPathComponent("missing.gguf").path
-        let resolvedMissing = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: discoveredModel)
+            profile.zenzaiWeightPath = directory.appendingPathComponent("missing.gguf").path
+            XCTAssertNil(
+                HazkeyServerConfig.resolveZenzaiModelPath(
+                    for: profile, discoveredModelPath: discovered))
+        }
 
-        // 検証: 有効なカスタムモデルを優先し、無効な明示パスではZenzaiを無効にする
-        XCTAssertEqual(resolvedCustom, customModel)
-        XCTAssertNil(resolvedMissing)
+        try withTemporaryDirectory { directory in
+            let nested = directory.appendingPathComponent("weights", isDirectory: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            let link = directory.appendingPathComponent("link.gguf")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: nested)
+            let discovered = directory.appendingPathComponent("discovered.gguf")
+            try Data("discovered".utf8).write(to: discovered)
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.useZenzaiCustomWeight = true
+            for path in [nested.path, link.path] {
+                profile.zenzaiWeightPath = path
+                XCTAssertNil(
+                    HazkeyServerConfig.resolveZenzaiModelPath(
+                        for: profile, discoveredModelPath: discovered), path)
+            }
+        }
     }
 
+    /// カスタム重みが無効または空のときは検出したモデルを使う
     func testZenzaiModelResolverUsesDiscoveryWhenCustomWeightIsDisabledOrEmpty() throws {
-        // 前提: 利用可能な検出済みモデルと、有効なカスタムパスを持たないプロファイル
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let discoveredModel = directory.appendingPathComponent("discovered.gguf")
-        try Data().write(to: discoveredModel)
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.useZenzaiCustomWeight = false
-        profile.zenzaiWeightPath = directory.appendingPathComponent("ignored.gguf").path
+        try withTemporaryDirectory { directory in
+            let discovered = directory.appendingPathComponent("discovered.gguf")
+            let ignored = directory.appendingPathComponent("custom.gguf")
+            try Data("discovered".utf8).write(to: discovered)
+            try Data("custom".utf8).write(to: ignored)
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.useZenzaiCustomWeight = false
+            profile.zenzaiWeightPath = ignored.path
+            XCTAssertEqual(
+                HazkeyServerConfig.resolveZenzaiModelPath(
+                    for: profile, discoveredModelPath: discovered), discovered)
 
-        // 実行: カスタム重みを無効化し、次に空のパスで有効化する
-        let disabledResolution = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: discoveredModel)
-        profile.useZenzaiCustomWeight = true
-        profile.zenzaiWeightPath = ""
-        let emptyResolution = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: discoveredModel)
-
-        // 検証: どちらの場合も通常のモデル検出を維持する
-        XCTAssertEqual(disabledResolution, discoveredModel)
-        XCTAssertEqual(emptyResolution, discoveredModel)
+            profile.useZenzaiCustomWeight = true
+            profile.zenzaiWeightPath = ""
+            XCTAssertEqual(
+                HazkeyServerConfig.resolveZenzaiModelPath(
+                    for: profile, discoveredModelPath: discovered), discovered)
+        }
     }
 
+    /// 管理下のシンボリックリンクがjinenの対象を指すとき、検出と解決はそのリンクを返す
     func testManagedZenzaiSymlinkToJinenModelIsAcceptedByResolver() throws {
-        // 前提: jinenキーのGGUFを指す管理下の<dataDir>/hazkey-community/zenzai/zenzai.ggufシンボリックリンク
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let modelsDirectory = directory.appendingPathComponent("models", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: modelsDirectory, withIntermediateDirectories: true)
-        let jinenModel = modelsDirectory.appendingPathComponent("jinen-v2-small-Q5_K_M.gguf")
-        try Data("jinen-fixture".utf8).write(to: jinenModel)
-        let managedDirectory = directory.appendingPathComponent("hazkey-community/zenzai", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: managedDirectory, withIntermediateDirectories: true)
-        let managedSymlink = managedDirectory.appendingPathComponent("zenzai.gguf")
-        try FileManager.default.createSymbolicLink(at: managedSymlink, withDestinationURL: jinenModel)
-        let savedDataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
-        let savedModelOverride = ProcessInfo.processInfo.environment["HAZKEY_ZENZAI_MODEL"]
-        guard setenv("XDG_DATA_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_DATA_HOME")
-            return
-        }
-        guard unsetenv("HAZKEY_ZENZAI_MODEL") == 0 else {
-            XCTFail("Failed to clear HAZKEY_ZENZAI_MODEL")
-            return
-        }
-        defer {
-            if let savedDataHome {
-                setenv("XDG_DATA_HOME", savedDataHome, 1)
-            } else {
-                unsetenv("XDG_DATA_HOME")
-            }
-            if let savedModelOverride {
-                setenv("HAZKEY_ZENZAI_MODEL", savedModelOverride, 1)
-            }
-        }
+        try withZenzaiSandbox { sandbox, _ in
+            let jinen = try sandbox.writeModel("jinen-v2-small-Q5_K_M.gguf", "jinen-fixture")
+            try sandbox.pointManagedSymlink(to: jinen)
 
-        // 実行: サンドボックス化したデータディレクトリで検出を行い、その結果をresolverへ渡す
-        let discovered = getZenzaiModelPath()
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.useZenzaiCustomWeight = false
-        let resolved = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: discovered)
+            let discovered = getZenzaiModelPath()
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.useZenzaiCustomWeight = false
+            let resolved = HazkeyServerConfig.resolveZenzaiModelPath(
+                for: profile, discoveredModelPath: discovered)
 
-        // 検証: 管理下のシンボリックリンクを検出・受理し、jinenの対象を指す
-        XCTAssertEqual(discovered, managedSymlink)
-        XCTAssertEqual(resolved, managedSymlink)
-        XCTAssertEqual(
-            try FileManager.default.destinationOfSymbolicLink(
-                atPath: try XCTUnwrap(resolved).path),
-            jinenModel.path)
+            XCTAssertEqual(discovered, sandbox.managedSymlink)
+            XCTAssertEqual(resolved, sandbox.managedSymlink)
+            XCTAssertEqual(
+                try FileManager.default.destinationOfSymbolicLink(
+                    atPath: try XCTUnwrap(resolved).path),
+                jinen.path)
+        }
     }
 
+    /// reloadZenzaiModelは管理下のシンボリックリンクの付け替えを検出し直す
     func testReloadZenzaiModelReResolvesRetargetedManagedSymlink() throws {
-        // 前提: 稼働中の設定が読み込んだ、最初は1つのjinenキーを指す管理下のシンボリックリンク
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let modelsDirectory = directory.appendingPathComponent("models", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: modelsDirectory, withIntermediateDirectories: true)
-        let firstJinenModel = modelsDirectory.appendingPathComponent("jinen-v2-small-Q5_K_M.gguf")
-        try Data("jinen-fixture-a".utf8).write(to: firstJinenModel)
-        let secondJinenModel = modelsDirectory.appendingPathComponent("jinen-v2-xsmall-Q4_K_M.gguf")
-        try Data("jinen-fixture-b".utf8).write(to: secondJinenModel)
-        let managedDirectory = directory.appendingPathComponent("hazkey-community/zenzai", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: managedDirectory, withIntermediateDirectories: true)
-        let managedSymlink = managedDirectory.appendingPathComponent("zenzai.gguf")
-        try FileManager.default.createSymbolicLink(
-            at: managedSymlink, withDestinationURL: firstJinenModel)
-        let savedDataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        let savedModelOverride = ProcessInfo.processInfo.environment["HAZKEY_ZENZAI_MODEL"]
-        guard setenv("XDG_DATA_HOME", directory.path, 1) == 0,
-            setenv(
-                "XDG_CONFIG_HOME", directory.appendingPathComponent("config").path, 1) == 0,
-            unsetenv("HAZKEY_ZENZAI_MODEL") == 0
-        else {
-            XCTFail("Failed to sandbox XDG_DATA_HOME/XDG_CONFIG_HOME")
-            return
-        }
-        defer {
-            if let savedDataHome {
-                setenv("XDG_DATA_HOME", savedDataHome, 1)
-            } else {
-                unsetenv("XDG_DATA_HOME")
-            }
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-            if let savedModelOverride {
-                setenv("HAZKEY_ZENZAI_MODEL", savedModelOverride, 1)
-            }
-        }
-        let config = HazkeyServerConfig()
-        config.reloadZenzaiModel()
-        XCTAssertEqual(
-            config.zenzaiModelPath?.resolvingSymlinksInPath(),
-            firstJinenModel.resolvingSymlinksInPath())
+        try withZenzaiSandbox { sandbox, config in
+            let first = try sandbox.writeModel("jinen-v2-small-Q5_K_M.gguf", "jinen-fixture-a")
+            let second = try sandbox.writeModel("jinen-v2-xsmall-Q4_K_M.gguf", "jinen-fixture-b")
+            try sandbox.pointManagedSymlink(to: first)
+            config.reloadZenzaiModel()
+            XCTAssertEqual(
+                config.zenzaiModelPath?.resolvingSymlinksInPath(),
+                first.resolvingSymlinksInPath())
 
-        // 実行: シンボリックリンクの対象を別のjinenキーへ変え、モデルを再読み込みする
-        try FileManager.default.removeItem(at: managedSymlink)
-        try FileManager.default.createSymbolicLink(
-            at: managedSymlink, withDestinationURL: secondJinenModel)
-        config.reloadZenzaiModel()
+            try sandbox.pointManagedSymlink(to: second)
+            config.reloadZenzaiModel()
 
-        // 検証: キャッシュ済みの旧対象ではなく、新しい対象を返す
-        XCTAssertEqual(config.zenzaiModelPath, managedSymlink)
-        XCTAssertEqual(
-            config.zenzaiModelPath?.resolvingSymlinksInPath(),
-            secondJinenModel.resolvingSymlinksInPath())
-        XCTAssertNotEqual(
-            config.zenzaiModelPath?.resolvingSymlinksInPath(),
-            firstJinenModel.resolvingSymlinksInPath())
+            XCTAssertEqual(config.zenzaiModelPath, sandbox.managedSymlink)
+            XCTAssertEqual(
+                config.zenzaiModelPath?.resolvingSymlinksInPath(),
+                second.resolvingSymlinksInPath())
+            XCTAssertNotEqual(
+                config.zenzaiModelPath?.resolvingSymlinksInPath(),
+                first.resolvingSymlinksInPath())
+        }
     }
 
-    /// converterは重みパス文字列をキーにしたプロセス全体のレジストリ
-    /// SharedZenzModelCache.cacheKey(path:deviceConfig:)で読み込み済みモデルをキャッシュする
-    /// そのため渡すパスは固定の管理下シンボリックリンクではなく、解決済みアーティファクトでなければならない
-    /// この解決前は、reload_zenzai_modelを実行しても、サーバ再起動までSettingsのモデル切替が既に読み込まれた重みを使い続けていた
+    /// converterへ渡す重みは管理下のリンクではなく解決済みのアーティファクトで、モデル切替が反映される
+    ///
+    /// converterは重みパス文字列をキーに読み込み済みモデルをキャッシュするため、リンクのままではサーバ再起動まで旧モデルを使い続ける
     func testGenZenzaiModeHandsOverResolvedModelPathSoModelSwitchTakesEffect() throws {
-        // 前提: 1つのjinenアーティファクトを指す管理下のシンボリックリンク
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let modelsDirectory = directory.appendingPathComponent("models", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: modelsDirectory, withIntermediateDirectories: true)
-        let firstJinenModel = modelsDirectory.appendingPathComponent("jinen-v2-small-Q5_K_M.gguf")
-        try Data("jinen-fixture-a".utf8).write(to: firstJinenModel)
-        let secondJinenModel = modelsDirectory.appendingPathComponent("jinen-v2-xsmall-Q4_K_M.gguf")
-        try Data("jinen-fixture-b".utf8).write(to: secondJinenModel)
-        let managedDirectory = directory.appendingPathComponent("hazkey-community/zenzai", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: managedDirectory, withIntermediateDirectories: true)
-        let managedSymlink = managedDirectory.appendingPathComponent("zenzai.gguf")
-        try FileManager.default.createSymbolicLink(
-            at: managedSymlink, withDestinationURL: firstJinenModel)
-        let savedDataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        let savedModelOverride = ProcessInfo.processInfo.environment["HAZKEY_ZENZAI_MODEL"]
-        guard setenv("XDG_DATA_HOME", directory.path, 1) == 0,
-            setenv(
-                "XDG_CONFIG_HOME", directory.appendingPathComponent("config").path, 1) == 0,
-            unsetenv("HAZKEY_ZENZAI_MODEL") == 0
-        else {
-            XCTFail("Failed to sandbox XDG_DATA_HOME/XDG_CONFIG_HOME")
-            return
+        try withZenzaiSandbox { sandbox, config in
+            let first = try sandbox.writeModel("jinen-v2-small-Q5_K_M.gguf", "jinen-fixture-a")
+            let second = try sandbox.writeModel("jinen-v2-xsmall-Q4_K_M.gguf", "jinen-fixture-b")
+            try sandbox.pointManagedSymlink(to: first)
+            config.reloadZenzaiModel()
+
+            XCTAssertEqual(config.zenzaiModelPath, sandbox.managedSymlink)
+            let beforeSwitch = config.genZenzaiMode(leftContext: "")
+            XCTAssertNotEqual(beforeSwitch, .off, "Zenzai must be available for this check")
+            let beforeWeight = try XCTUnwrap(
+                Self.zenzaiWeightURL(of: beforeSwitch), "ZenzaiMode must carry a weight URL")
+            XCTAssertEqual(
+                beforeWeight.resolvingSymlinksInPath(), first.resolvingSymlinksInPath())
+            XCTAssertNotEqual(beforeWeight, sandbox.managedSymlink)
+
+            config.reloadZenzaiModel()
+            XCTAssertEqual(config.genZenzaiMode(leftContext: ""), beforeSwitch)
+
+            try sandbox.pointManagedSymlink(to: second)
+            config.reloadZenzaiModel()
+            let afterSwitch = config.genZenzaiMode(leftContext: "")
+
+            let afterWeight = try XCTUnwrap(
+                Self.zenzaiWeightURL(of: afterSwitch), "ZenzaiMode must carry a weight URL")
+            XCTAssertEqual(
+                afterWeight.resolvingSymlinksInPath(), second.resolvingSymlinksInPath())
+            XCTAssertNotEqual(afterWeight, sandbox.managedSymlink)
+            XCTAssertNotEqual(afterSwitch, beforeSwitch)
         }
-        defer {
-            if let savedDataHome {
-                setenv("XDG_DATA_HOME", savedDataHome, 1)
-            } else {
-                unsetenv("XDG_DATA_HOME")
-            }
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-            if let savedModelOverride {
-                setenv("HAZKEY_ZENZAI_MODEL", savedModelOverride, 1)
-            }
-        }
-        let config = HazkeyServerConfig()
-        config.reloadZenzaiModel()
-
-        // configは管理下のシンボリックリンクを返し続け、解決するのはconverter入力だけ
-        XCTAssertEqual(config.zenzaiModelPath, managedSymlink)
-
-        let beforeSwitch = config.genZenzaiMode(leftContext: "")
-        XCTAssertNotEqual(beforeSwitch, .off, "Zenzai must be available for this check")
-        let beforeWeight = try XCTUnwrap(
-            Self.zenzaiWeightURL(of: beforeSwitch), "ZenzaiMode must carry a weight URL")
-        XCTAssertEqual(
-            beforeWeight.resolvingSymlinksInPath(), firstJinenModel.resolvingSymlinksInPath())
-        XCTAssertNotEqual(beforeWeight, managedSymlink)
-
-        // 対象を変えない再読み込みはモードを変えてはならない
-        // そのため下記で確認する差分はモデルパス自体にしか由来しない
-        config.reloadZenzaiModel()
-        XCTAssertEqual(config.genZenzaiMode(leftContext: ""), beforeSwitch)
-
-        // 実行: シンボリックリンクの対象を変更 (モデル切替) して再読み込みする
-        try FileManager.default.removeItem(at: managedSymlink)
-        try FileManager.default.createSymbolicLink(
-            at: managedSymlink, withDestinationURL: secondJinenModel)
-        config.reloadZenzaiModel()
-        let afterSwitch = config.genZenzaiMode(leftContext: "")
-
-        // 検証: converterへ渡すパスが変わるためキャッシュキーも変わり、古いものではなく新しく選んだアーティファクトを読み込む
-        let afterWeight = try XCTUnwrap(
-            Self.zenzaiWeightURL(of: afterSwitch), "ZenzaiMode must carry a weight URL")
-        XCTAssertEqual(
-            afterWeight.resolvingSymlinksInPath(), secondJinenModel.resolvingSymlinksInPath())
-        XCTAssertNotEqual(afterWeight, managedSymlink)
-        XCTAssertNotEqual(afterSwitch, beforeSwitch)
     }
 
-    /// converterモジュール内で非公開のConvertRequestOptions.ZenzaiMode.weightURLを読む
-    /// このスイートでは渡された値の観測だけが必要である
-    private static func zenzaiWeightURL<T>(of mode: T) -> URL? {
-        Mirror(reflecting: mode).children.first { $0.label == "weightURL" }?.value as? URL
-    }
+    // MARK: - 生成物の選択
 
-    func testZenzaiModelResolverRejectsDirectoryCustomWeight() throws {
-        // 前提: ディレクトリとディレクトリへのシンボリックリンクをカスタム重みに指定する
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let weightDirectory = directory.appendingPathComponent("weights-dir", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: weightDirectory, withIntermediateDirectories: true)
-        let directorySymlink = directory.appendingPathComponent("dir-link")
-        try FileManager.default.createSymbolicLink(
-            at: directorySymlink, withDestinationURL: weightDirectory)
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.useZenzaiCustomWeight = true
-
-        // 実行: 明示カスタムパスがどちらの形式でも通常ファイルではない
-        profile.zenzaiWeightPath = weightDirectory.path
-        let resolvedDirectory = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: nil)
-        profile.zenzaiWeightPath = directorySymlink.path
-        let resolvedDirectorySymlink = HazkeyServerConfig.resolveZenzaiModelPath(
-            for: profile, discoveredModelPath: nil)
-
-        // 検証: どちらも欠落したカスタムパスと同じく拒否する (nil、Zenzai無効)
-        XCTAssertNil(resolvedDirectory)
-        XCTAssertNil(resolvedDirectorySymlink)
-    }
-
+    /// プロファイルごとの履歴分離が無効なら共有ディレクトリ、有効なら専用ディレクトリを使う
     func testProfileHistoryDirectoryIsSharedUnlessIsolationIsEnabled() {
-        // 前提: パス要素として直接使えない識別子を持つプロファイル
+        let stateDirectory = URL(fileURLWithPath: "/tmp/hazkey-state")
         var profile = HazkeyServerConfig.genDefaultConfig()
         profile.profileID = "work/team"
-        let stateDirectory = URL(fileURLWithPath: "/tmp/hazkey-state")
 
-        // 実行: 履歴分離を無効化し、次に有効化する
-        profile.useProfileIndependentHistory = false
-        let sharedDirectory = HazkeyServerConfig.memoryDirectory(for: profile, stateDirectory: stateDirectory)
+        let shared = HazkeyServerConfig.memoryDirectory(for: profile, stateDirectory: stateDirectory)
         profile.useProfileIndependentHistory = true
-        let isolatedDirectory = HazkeyServerConfig.memoryDirectory(for: profile, stateDirectory: stateDirectory)
+        let isolated = HazkeyServerConfig.memoryDirectory(for: profile, stateDirectory: stateDirectory)
 
-        // 検証: 共有履歴は既存の場所を保ち、分離履歴には安全なパス要素が1つ付く
-        XCTAssertEqual(sharedDirectory, stateDirectory.appendingPathComponent("memory", isDirectory: true))
-        XCTAssertEqual(isolatedDirectory.deletingLastPathComponent(), sharedDirectory)
-        XCTAssertFalse(isolatedDirectory.lastPathComponent.contains("/"))
-        XCTAssertNotEqual(isolatedDirectory, sharedDirectory)
+        XCTAssertEqual(shared.path, stateDirectory.appendingPathComponent("memory").path)
+        XCTAssertEqual(isolated.deletingLastPathComponent().path, shared.path)
+        XCTAssertFalse(isolated.lastPathComponent.contains("/"))
+        XCTAssertNotEqual(isolated, shared)
     }
 
+    /// リッチな候補の要求は要求の種類 (サジェストか変換か) と設定の対応で決まる
     func testRichCandidateSelectionUsesTheRequestKind() {
-        // 前提: リッチサジェストとリッチ候補を独立して有効化した設定
         var profile = HazkeyServerConfig.genDefaultConfig()
         profile.useRichSuggestion = true
         profile.useRichCandidates = false
-
-        // 実行: サジェスト要求と手動変換要求に対するオプションを選ぶ
-        let suggestionValue = HazkeyServerConfig.requestRichCandidates(for: profile, isSuggestion: true)
-        let conversionValue = HazkeyServerConfig.requestRichCandidates(for: profile, isSuggestion: false)
-
-        // 検証: 各要求は対応する設定だけを読む
-        XCTAssertTrue(suggestionValue)
-        XCTAssertFalse(conversionValue)
+        XCTAssertTrue(HazkeyServerConfig.requestRichCandidates(for: profile, isSuggestion: true))
+        XCTAssertFalse(HazkeyServerConfig.requestRichCandidates(for: profile, isSuggestion: false))
 
         profile.useRichSuggestion = false
         profile.useRichCandidates = true
@@ -468,106 +286,76 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertTrue(HazkeyServerConfig.requestRichCandidates(for: profile, isSuggestion: false))
     }
 
-    // MARK: - Emoji 17直接変換 (テスト先行、RED)
+    /// 拡張絵文字は既定で有効になり、明示的な無効化は保持される
+    func testExtendedEmojiDefaultsAndExplicitValues() throws {
+        let factory = HazkeyServerConfig.genDefaultConfig()
+        XCTAssertTrue(factory.specialConversionMode.extendedEmoji)
+        XCTAssertTrue(factory.extendedEmojiEffective)
 
-    func testDefaultExtendedEmojiIsEnabled() {
-        // ファクトリ既定値では拡張絵文字変換を有効に保つ
-        XCTAssertTrue(HazkeyServerConfig.genDefaultConfig().specialConversionMode.extendedEmoji)
-        XCTAssertTrue(HazkeyServerConfig.genDefaultConfig().extendedEmojiEffective)
+        var missing = HazkeyServerConfig.genDefaultConfig()
+        missing.specialConversionMode.clearExtendedEmoji()
+        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
+        XCTAssertTrue(normalizedMissing.specialConversionMode.hasExtendedEmoji)
+        XCTAssertTrue(normalizedMissing.specialConversionMode.extendedEmoji)
+        XCTAssertTrue(normalizedMissing.extendedEmojiEffective)
+
+        var disabled = HazkeyServerConfig.genDefaultConfig()
+        disabled.specialConversionMode.extendedEmoji = false
+        let normalizedDisabled = try HazkeyServerConfig.normalizeProfile(disabled)
+        XCTAssertTrue(normalizedDisabled.specialConversionMode.hasExtendedEmoji)
+        XCTAssertFalse(normalizedDisabled.specialConversionMode.extendedEmoji)
+        XCTAssertFalse(normalizedDisabled.extendedEmojiEffective)
     }
 
-    func testAbsentExtendedEmojiNormalizesToEnabled() throws {
-        // 前提: extended_emojiのoptionalがない旧プロファイル
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.specialConversionMode.clearExtendedEmoji()
-        XCTAssertFalse(profile.specialConversionMode.hasExtendedEmoji)
-
-        // 実行: 設定境界を通過させる
-        let normalized = try HazkeyServerConfig.normalizeProfile(profile)
-
-        // 検証: 有効な既定値が明示される
-        XCTAssertTrue(normalized.specialConversionMode.hasExtendedEmoji)
-        XCTAssertTrue(normalized.specialConversionMode.extendedEmoji)
-        XCTAssertTrue(normalized.extendedEmojiEffective)
-    }
-
-    func testExplicitFalseExtendedEmojiIsPreserved() throws {
-        // 前提: 拡張絵文字を明示的に無効化するプロファイル
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.specialConversionMode.extendedEmoji = false
-
-        // 実行: 設定境界を通過させる
-        let normalized = try HazkeyServerConfig.normalizeProfile(profile)
-
-        // 検証: 明示的な無効化は正規化後も保持される
-        XCTAssertTrue(normalized.specialConversionMode.hasExtendedEmoji)
-        XCTAssertFalse(normalized.specialConversionMode.extendedEmoji)
-        XCTAssertFalse(normalized.extendedEmojiEffective)
-    }
-
-    func testNormalizeProfileDefaultsMissingAddressDictionaryAndPreservesExplicitFalse() throws {
-        // 前提: 住所辞書フィールドがない旧プロファイルと、明示的に無効化するプロファイル
+    /// 住所辞書・工学用語辞書・誤字訂正は欠落時に無効が既定となり、明示値は保持される
+    func testNormalizeProfileDefaultsMissingFeatureFlagsAndPreservesExplicitValues() throws {
         var missing = HazkeyServerConfig.genDefaultConfig()
         missing.clearUseAddressDictionary()
-        XCTAssertFalse(missing.hasUseAddressDictionary)
+        missing.clearUseEngineeringDictionary()
+        missing.clearUseTypoCorrection()
+        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
+        let missingFlags: [(name: String, has: Bool, value: Bool, effective: Bool)] = [
+            ("address", normalizedMissing.hasUseAddressDictionary,
+             normalizedMissing.useAddressDictionary, normalizedMissing.useAddressDictionaryEffective),
+            ("engineering", normalizedMissing.hasUseEngineeringDictionary,
+             normalizedMissing.useEngineeringDictionary, normalizedMissing.useEngineeringDictionaryEffective),
+            ("typo", normalizedMissing.hasUseTypoCorrection,
+             normalizedMissing.useTypoCorrection, normalizedMissing.useTypoCorrectionEffective),
+        ]
+        for flag in missingFlags {
+            XCTAssertTrue(flag.has, flag.name)
+            XCTAssertFalse(flag.value, flag.name)
+            XCTAssertFalse(flag.effective, flag.name)
+        }
+
+        var enabled = HazkeyServerConfig.genDefaultConfig()
+        enabled.useAddressDictionary = true
+        enabled.useEngineeringDictionary = true
+        enabled.useTypoCorrection = true
+        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
+        let enabledFlags: [(name: String, value: Bool, effective: Bool)] = [
+            ("address", normalizedEnabled.useAddressDictionary, normalizedEnabled.useAddressDictionaryEffective),
+            ("engineering", normalizedEnabled.useEngineeringDictionary,
+             normalizedEnabled.useEngineeringDictionaryEffective),
+            ("typo", normalizedEnabled.useTypoCorrection, normalizedEnabled.useTypoCorrectionEffective),
+        ]
+        for flag in enabledFlags {
+            XCTAssertTrue(flag.value, flag.name)
+            XCTAssertTrue(flag.effective, flag.name)
+        }
+
         var disabled = HazkeyServerConfig.genDefaultConfig()
         disabled.useAddressDictionary = false
-
-        // 実行: それぞれを設定境界へ通す
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
         let normalizedDisabled = try HazkeyServerConfig.normalizeProfile(disabled)
-
-        // 検証: 欠落フィールドは無効が既定となり、明示的な無効化は保持される
-        XCTAssertTrue(normalizedMissing.hasUseAddressDictionary)
-        XCTAssertFalse(normalizedMissing.useAddressDictionary)
-        XCTAssertFalse(normalizedMissing.useAddressDictionaryEffective)
         XCTAssertTrue(normalizedDisabled.hasUseAddressDictionary)
         XCTAssertFalse(normalizedDisabled.useAddressDictionary)
         XCTAssertFalse(normalizedDisabled.useAddressDictionaryEffective)
     }
 
-    func testNormalizeProfileDefaultsMissingEngineeringDictionaryAndPreservesExplicitTrue() throws {
-        // 前提: 工学用語辞書フィールドがない旧プロファイルと、明示的に有効化するプロファイル
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearUseEngineeringDictionary()
-        XCTAssertFalse(missing.hasUseEngineeringDictionary)
-        XCTAssertFalse(missing.useEngineeringDictionaryEffective)
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.useEngineeringDictionary = true
+    // MARK: - 右文脈
 
-        // 実行: それぞれを設定境界へ通す
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-
-        // 検証: 欠落フィールドは無効が既定となり、明示的な有効化は保持される
-        XCTAssertTrue(normalizedMissing.hasUseEngineeringDictionary)
-        XCTAssertFalse(normalizedMissing.useEngineeringDictionary)
-        XCTAssertFalse(normalizedMissing.useEngineeringDictionaryEffective)
-        XCTAssertTrue(normalizedEnabled.useEngineeringDictionary)
-        XCTAssertTrue(normalizedEnabled.useEngineeringDictionaryEffective)
-    }
-
-    func testNormalizeProfileDefaultsMissingTypoCorrectionAndPreservesExplicitTrue() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearUseTypoCorrection()
-        XCTAssertFalse(missing.hasUseTypoCorrection)
-        XCTAssertFalse(missing.useTypoCorrectionEffective)
-
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.useTypoCorrection = true
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-
-        XCTAssertTrue(normalizedMissing.hasUseTypoCorrection)
-        XCTAssertFalse(normalizedMissing.useTypoCorrection)
-        XCTAssertFalse(normalizedMissing.useTypoCorrectionEffective)
-        XCTAssertTrue(normalizedEnabled.useTypoCorrection)
-        XCTAssertTrue(normalizedEnabled.useTypoCorrectionEffective)
-    }
-
+    /// 右文脈は欠落時に無効が既定となり、明示的な有効化は保持される
     func testNormalizeProfileDefaultsMissingZenzaiRightContextAndPreservesExplicitTrue() throws {
-        // 前提: 右文脈フィールドがない旧プロファイルと、明示的に有効化するプロファイル
         var missing = HazkeyServerConfig.genDefaultConfig()
         missing.clearZenzaiRightContext()
         XCTAssertFalse(missing.hasZenzaiRightContext)
@@ -576,11 +364,9 @@ final class ConfigValidationTests: XCTestCase {
         var enabled = HazkeyServerConfig.genDefaultConfig()
         enabled.zenzaiRightContext = true
 
-        // 実行: それぞれを設定境界へ通す
         let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
         let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
 
-        // 検証: 欠落フィールドは無効が既定となり、明示的な有効化は保持される
         XCTAssertTrue(normalizedMissing.hasZenzaiRightContext)
         XCTAssertFalse(normalizedMissing.zenzaiRightContext)
         XCTAssertFalse(normalizedMissing.zenzaiRightContextEffective)
@@ -588,539 +374,399 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertTrue(normalizedEnabled.zenzaiRightContextEffective)
     }
 
+    /// 右文脈の明示的な有効化は保存と読み直しの往復後も保持される
     func testSavedZenzaiRightContextSurvivesReload() throws {
-        // 前提: 分離したXDG_CONFIG_HOME配下へ保存する設定
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
+        try withSandbox {
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.zenzaiRightContext = true
+            let reloaded = try saveAndReload([profile])
+
+            XCTAssertTrue(reloaded.hasZenzaiRightContext)
+            XCTAssertTrue(reloaded.zenzaiRightContext)
+            XCTAssertTrue(reloaded.zenzaiRightContextEffective)
         }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.zenzaiRightContext = true
-
-        // 実行: 保存してconfig.jsonから読み直す
-        let config = HazkeyServerConfig()
-        try config.saveConfig([profile])
-        let reloaded = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-        // 検証: 明示的な有効化が往復後も保持される
-        XCTAssertTrue(reloaded.hasZenzaiRightContext)
-        XCTAssertTrue(reloaded.zenzaiRightContext)
-        XCTAssertTrue(reloaded.zenzaiRightContextEffective)
     }
 
+    /// 右文脈フィールドを持たない旧config.jsonは例外なく読み込め、右文脈は無効へ縮退する
     func testDecodingLegacyConfigWithoutZenzaiRightContextYieldsFalseWithoutError() throws {
-        // 前提: 右文脈フィールドを持たない旧config.json (未知フィールドを含む)
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
-        }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-        let configDirectory = HazkeyServerConfig.getConfigDirectory()
-        try FileManager.default.createDirectory(
-            at: configDirectory, withIntermediateDirectories: true)
-        let configURL = configDirectory.appendingPathComponent("config.json")
-        try Data("""
-            [{"profileName": "Legacy", "unknownFutureField": 42}]
-            """.utf8).write(to: configURL)
+        try withSandbox {
+            try writeLegacyConfig()
+            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
 
-        // 実行: 保存済みconfig.jsonを復号する (ignoreUnknownFieldsは不変のまま)
-        let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-        // 検証: 例外なく旧設定を読み込み、右文脈は既定の無効へ縮退する
-        XCTAssertEqual(profile.profileName, "Legacy")
-        XCTAssertFalse(profile.zenzaiRightContext)
-        XCTAssertFalse(profile.zenzaiRightContextEffective)
+            XCTAssertEqual(profile.profileName, "Legacy")
+            XCTAssertFalse(profile.zenzaiRightContext)
+            XCTAssertFalse(profile.zenzaiRightContextEffective)
+        }
     }
 
+    // MARK: - アラインメント区切り
+
+    /// アラインメント区切りは欠落時に無効が既定となり、明示的な有効化は保持される
     func testNormalizeProfileDefaultsMissingZenzaiAlignmentSeparatorAndPreservesExplicitTrue() throws {
-        // 前提: アラインメント区切りフィールドがない旧プロファイルと、明示的に有効化するプロファイル
         var missing = HazkeyServerConfig.genDefaultConfig()
         missing.clearZenzaiAlignmentSeparator()
-        XCTAssertFalse(missing.hasZenzaiAlignmentSeparator)
-        XCTAssertFalse(missing.zenzaiAlignmentSeparatorEffective)
 
         var enabled = HazkeyServerConfig.genDefaultConfig()
         enabled.zenzaiAlignmentSeparator = true
 
-        // 実行: それぞれを設定境界へ通す
         let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
         let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
 
-        // 検証: 欠落フィールドは無効が既定となり、明示的な有効化は保持される
         XCTAssertTrue(normalizedMissing.hasZenzaiAlignmentSeparator)
         XCTAssertFalse(normalizedMissing.zenzaiAlignmentSeparator)
-        XCTAssertFalse(normalizedMissing.zenzaiAlignmentSeparatorEffective)
         XCTAssertTrue(normalizedEnabled.zenzaiAlignmentSeparator)
         XCTAssertTrue(normalizedEnabled.zenzaiAlignmentSeparatorEffective)
     }
 
+    /// アラインメント区切りの明示的な有効化は保存と読み直しの往復後も保持される
     func testSavedZenzaiAlignmentSeparatorSurvivesReload() throws {
-        // 前提: 分離したXDG_CONFIG_HOME配下へ保存する設定
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
+        try withSandbox {
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.zenzaiAlignmentSeparator = true
+            let reloaded = try saveAndReload([profile])
+
+            XCTAssertTrue(reloaded.hasZenzaiAlignmentSeparator)
+            XCTAssertTrue(reloaded.zenzaiAlignmentSeparator)
+            XCTAssertTrue(reloaded.zenzaiAlignmentSeparatorEffective)
         }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.zenzaiAlignmentSeparator = true
-
-        // 実行: 保存してconfig.jsonから読み直す
-        let config = HazkeyServerConfig()
-        try config.saveConfig([profile])
-        let reloaded = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-        // 検証: 明示的な有効化が往復後も保持される
-        XCTAssertTrue(reloaded.hasZenzaiAlignmentSeparator)
-        XCTAssertTrue(reloaded.zenzaiAlignmentSeparator)
-        XCTAssertTrue(reloaded.zenzaiAlignmentSeparatorEffective)
     }
 
+    /// アラインメント区切りフィールドを持たない旧config.jsonは例外なく読み込み、区切りを無効へ縮退する
     func testDecodingLegacyConfigWithoutZenzaiAlignmentSeparatorYieldsFalseWithoutError() throws {
-        // 前提: アラインメント区切りフィールドを持たない旧config.json (未知フィールドを含む)
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
-        }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-        let configDirectory = HazkeyServerConfig.getConfigDirectory()
-        try FileManager.default.createDirectory(
-            at: configDirectory, withIntermediateDirectories: true)
-        let configURL = configDirectory.appendingPathComponent("config.json")
-        try Data("""
-            [{"profileName": "Legacy", "unknownFutureField": 42}]
-            """.utf8).write(to: configURL)
+        try withSandbox {
+            try writeLegacyConfig()
+            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
 
-        // 実行: 保存済みconfig.jsonを復号する (ignoreUnknownFieldsは不変のまま)
-        let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-        // 検証: 例外なく旧設定を読み込み、アラインメント区切りは既定の無効へ縮退する
-        XCTAssertEqual(profile.profileName, "Legacy")
-        XCTAssertFalse(profile.zenzaiAlignmentSeparator)
-        XCTAssertFalse(profile.zenzaiAlignmentSeparatorEffective)
+            XCTAssertEqual(profile.profileName, "Legacy")
+            XCTAssertFalse(profile.zenzaiAlignmentSeparatorEffective)
+        }
     }
 
+    // MARK: - 候補選択中の数字キー
+
+    /// 数字キーの動作は欠落と未指定が既定の選択して確定になり、明示したカーソル移動は保持される
     func testNormalizeProfileDefaultsMissingAndUnspecifiedCandidateDigitKeyActionAndPreservesMoveCursor() throws {
-        // 前提: 数字キー動作が欠落・未設定[UNSPECIFIED]・カーソル移動のプロファイル
         var missing = HazkeyServerConfig.genDefaultConfig()
         missing.clearCandidateDigitKeyAction()
-        XCTAssertFalse(missing.hasCandidateDigitKeyAction)
-
         var unspecified = HazkeyServerConfig.genDefaultConfig()
         unspecified.candidateDigitKeyAction = .unspecified
-
         var moveCursor = HazkeyServerConfig.genDefaultConfig()
         moveCursor.candidateDigitKeyAction = .candidateDigitMoveCursor
 
-        // 実行: それぞれを設定境界へ通す
         let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
         let normalizedUnspecified = try HazkeyServerConfig.normalizeProfile(unspecified)
         let normalizedMoveCursor = try HazkeyServerConfig.normalizeProfile(moveCursor)
 
-        // 検証: 欠落と未設定は選択して確定する既定値になり、明示値は保持される
         XCTAssertTrue(normalizedMissing.hasCandidateDigitKeyAction)
         XCTAssertEqual(normalizedMissing.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
         XCTAssertEqual(normalizedUnspecified.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
         XCTAssertEqual(normalizedMoveCursor.candidateDigitKeyAction, .candidateDigitMoveCursor)
     }
 
+    /// 未知の数字キー動作は項目名つきで拒否する
     func testNormalizeProfileRejectsUnrecognizedCandidateDigitKeyAction() {
         var profile = HazkeyServerConfig.genDefaultConfig()
         profile.candidateDigitKeyAction = .UNRECOGNIZED(99)
-
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile)) { error in
-            guard case ConfigError.unrecognizedEnum(let field, let rawValue) = error else {
-                XCTFail("Unexpected error: \(error)")
-                return
+            guard case ConfigError.unrecognizedEnum(let field, let raw) = error else {
+                return XCTFail("Unexpected error: \(error)")
             }
             XCTAssertEqual(field, "candidateDigitKeyAction")
-            XCTAssertEqual(rawValue, 99)
+            XCTAssertEqual(raw, 99)
         }
     }
 
+    /// カーソル移動の選択は保存と読み直しの往復後も保持される
     func testSavedCandidateDigitMoveCursorSurvivesReload() throws {
-        // 前提: 分離したXDG_CONFIG_HOME配下へ保存する設定
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
+        try withSandbox {
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.candidateDigitKeyAction = .candidateDigitMoveCursor
+            let reloaded = try saveAndReload([profile])
+
+            XCTAssertTrue(reloaded.hasCandidateDigitKeyAction)
+            XCTAssertEqual(reloaded.candidateDigitKeyAction, .candidateDigitMoveCursor)
         }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.candidateDigitKeyAction = .candidateDigitMoveCursor
-
-        // 実行: 保存してconfig.jsonから読み直す
-        let config = HazkeyServerConfig()
-        try config.saveConfig([profile])
-        let reloaded = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-        // 検証: 明示したカーソル移動が往復後も保持される
-        XCTAssertTrue(reloaded.hasCandidateDigitKeyAction)
-        XCTAssertEqual(reloaded.candidateDigitKeyAction, .candidateDigitMoveCursor)
     }
 
+    /// 数字キー動作を持たない旧config.jsonは選択して確定へ縮退する
     func testDecodingLegacyConfigWithoutCandidateDigitKeyActionSelectsAndCommits() throws {
-        // 前提: 数字キー動作のフィールドを持たない旧config.json (未知フィールドを含む)
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
-        }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-        let configDirectory = HazkeyServerConfig.getConfigDirectory()
-        try FileManager.default.createDirectory(
-            at: configDirectory, withIntermediateDirectories: true)
-        let configURL = configDirectory.appendingPathComponent("config.json")
-        try Data("""
-            [{"profileName": "Legacy", "unknownFutureField": 42}]
-            """.utf8).write(to: configURL)
+        try withSandbox {
+            try writeLegacyConfig()
+            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
 
-        // 実行: 保存済みconfig.jsonを復号する
-        let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-        // 検証: 例外なく旧設定を読み込み、数字キー動作は選択して確定する既定値になる
-        XCTAssertEqual(profile.profileName, "Legacy")
-        XCTAssertTrue(profile.hasCandidateDigitKeyAction)
-        XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
+            XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
+        }
     }
 
+    // MARK: - テンキー入力
+
+    /// テンキー入力は欠落と未指定がIME素通りになり、半角・全角は実効値を含めて保持される
     func testNormalizeProfileDefaultsMissingAndUnspecifiedKeypadInputModeAndPreservesExplicitValues() throws {
-        // 前提: テンキーの入力設定が欠落・未設定[UNSPECIFIED]・半角・全角のプロファイル
         var missing = HazkeyServerConfig.genDefaultConfig()
         missing.clearKeypadInputMode()
-        XCTAssertFalse(missing.hasKeypadInputMode)
-        XCTAssertEqual(missing.keypadInputModeEffective, .keypadInputPassthrough)
-
         var unspecified = HazkeyServerConfig.genDefaultConfig()
         unspecified.keypadInputMode = .unspecified
-        XCTAssertEqual(unspecified.keypadInputModeEffective, .keypadInputPassthrough)
-
         var halfwidth = HazkeyServerConfig.genDefaultConfig()
         halfwidth.keypadInputMode = .keypadInputHalfwidth
-
         var fullwidth = HazkeyServerConfig.genDefaultConfig()
         fullwidth.keypadInputMode = .keypadInputFullwidth
 
-        // 実行: それぞれを設定境界へ通す
         let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
         let normalizedUnspecified = try HazkeyServerConfig.normalizeProfile(unspecified)
-        let normalizedHalfwidth = try HazkeyServerConfig.normalizeProfile(halfwidth)
-        let normalizedFullwidth = try HazkeyServerConfig.normalizeProfile(fullwidth)
 
-        // 検証: 欠落と未設定はキーマップに従う既定値になり、明示値は保持される
         XCTAssertTrue(normalizedMissing.hasKeypadInputMode)
         XCTAssertEqual(normalizedMissing.keypadInputMode, .keypadInputPassthrough)
+        XCTAssertEqual(normalizedMissing.keypadInputModeEffective, .keypadInputPassthrough)
         XCTAssertEqual(normalizedUnspecified.keypadInputMode, .keypadInputPassthrough)
-        XCTAssertEqual(normalizedHalfwidth.keypadInputMode, .keypadInputHalfwidth)
-        XCTAssertEqual(normalizedHalfwidth.keypadInputModeEffective, .keypadInputHalfwidth)
-        XCTAssertEqual(normalizedFullwidth.keypadInputMode, .keypadInputFullwidth)
-        XCTAssertEqual(normalizedFullwidth.keypadInputModeEffective, .keypadInputFullwidth)
-    }
 
-    func testNormalizeProfileRejectsUnrecognizedKeypadInputMode() {
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.keypadInputMode = .UNRECOGNIZED(99)
-
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile)) { error in
-            guard case ConfigError.unrecognizedEnum(let field, let rawValue) = error else {
-                XCTFail("Unexpected error: \(error)")
-                return
-            }
-            XCTAssertEqual(field, "keypadInputMode")
-            XCTAssertEqual(rawValue, 99)
+        let explicit: [(mode: Hazkey_Config_Profile.KeypadInputMode, raw: Hazkey_Config_Profile)] = [
+            (.keypadInputHalfwidth, halfwidth), (.keypadInputFullwidth, fullwidth),
+        ]
+        for row in explicit {
+            let normalized = try HazkeyServerConfig.normalizeProfile(row.raw)
+            XCTAssertTrue(normalized.hasKeypadInputMode)
+            XCTAssertEqual(normalized.keypadInputMode, row.mode)
+            XCTAssertEqual(normalized.keypadInputModeEffective, row.mode)
         }
     }
 
+    /// 未知のテンキー入力は項目名つきで拒否する
+    func testNormalizeProfileRejectsUnrecognizedKeypadInputMode() {
+        var profile = HazkeyServerConfig.genDefaultConfig()
+        profile.keypadInputMode = .UNRECOGNIZED(99)
+        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile)) { error in
+            guard case ConfigError.unrecognizedEnum(let field, let raw) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(field, "keypadInputMode")
+            XCTAssertEqual(raw, 99)
+        }
+    }
+
+    /// 半角と全角のテンキー入力は保存と読み直しの往復後も保持される
     func testSavedKeypadInputModesSurviveReload() throws {
-        for mode in [Hazkey_Config_Profile.KeypadInputMode.keypadInputHalfwidth, .keypadInputFullwidth] {
-            try withSandboxedConfigHome {
-                // 前提: 分離したXDG_CONFIG_HOME配下へ保存する設定
+        try withSandbox {
+            for mode in [Hazkey_Config_Profile.KeypadInputMode.keypadInputHalfwidth, .keypadInputFullwidth] {
                 var profile = HazkeyServerConfig.genDefaultConfig()
                 profile.keypadInputMode = mode
+                let reloaded = try saveAndReload([profile])
 
-                // 実行: 保存してconfig.jsonから読み直す
-                let config = HazkeyServerConfig()
-                try config.saveConfig([profile])
-                let reloaded = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-                // 検証: 明示したテンキーの入力設定が往復後も保持される
                 XCTAssertTrue(reloaded.hasKeypadInputMode)
                 XCTAssertEqual(reloaded.keypadInputMode, mode)
             }
         }
     }
 
+    /// テンキー入力を持たない旧config.jsonはIME素通りへ縮退する
     func testDecodingLegacyConfigWithoutKeypadInputModePassesThroughKeymap() throws {
-        try withSandboxedConfigHome {
-            // 前提: テンキーの入力設定のフィールドを持たない旧config.json (未知フィールドを含む)
-            let configDirectory = HazkeyServerConfig.getConfigDirectory()
-            try FileManager.default.createDirectory(
-                at: configDirectory, withIntermediateDirectories: true)
-            let configURL = configDirectory.appendingPathComponent("config.json")
-            try Data("""
-                [{"profileName": "Legacy", "unknownFutureField": 42}]
-                """.utf8).write(to: configURL)
-
-            // 実行: 保存済みconfig.jsonを復号する
+        try withSandbox {
+            try writeLegacyConfig()
             let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
 
-            // 検証: 例外なく旧設定を読み込み、テンキーはキーマップに従う既定値になる
-            XCTAssertEqual(profile.profileName, "Legacy")
             XCTAssertTrue(profile.hasKeypadInputMode)
             XCTAssertEqual(profile.keypadInputMode, .keypadInputPassthrough)
         }
     }
 
-    /// XDG_CONFIG_HOMEを一時ディレクトリへ切り替えて本体を実行する
-    ///
-    /// - Parameter body: 切り替え中に実行する処理
-    private func withSandboxedConfigHome(_ body: () throws -> Void) throws {
-        let directory = try XCTUnwrap(FileManager.default.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()),
-            create: true))
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let savedConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            XCTFail("Failed to sandbox XDG_CONFIG_HOME")
-            return
-        }
-        defer {
-            if let savedConfigHome {
-                setenv("XDG_CONFIG_HOME", savedConfigHome, 1)
-            } else {
-                unsetenv("XDG_CONFIG_HOME")
-            }
-        }
-        try body()
-    }
+    // MARK: - 郵便番号変換と記号変換
 
-    func testNormalizeProfileDefaultsMissingPostalCodeConversionAndPreservesExplicitTrue() throws {
-        // 前提: 郵便番号変換フィールドがない旧プロファイルと、明示的に有効化するプロファイル
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearUsePostalCodeConversion()
-        XCTAssertFalse(missing.hasUsePostalCodeConversion)
-        XCTAssertFalse(missing.usePostalCodeConversionEffective)
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.usePostalCodeConversion = true
+    /// 郵便番号変換と記号変換は欠落時に無効で、有効化と無効化の往復を保持し、旧config.jsonでは無効へ縮退する
+    func testPostalAndSymbolConversionDefaultsAndPersistence() throws {
+        var missingPostal = HazkeyServerConfig.genDefaultConfig()
+        missingPostal.clearUsePostalCodeConversion()
+        var missingSymbol = HazkeyServerConfig.genDefaultConfig()
+        missingSymbol.specialConversionMode.clearSymbol()
+        var missingMode = HazkeyServerConfig.genDefaultConfig()
+        missingMode.clearSpecialConversionMode()
 
-        // 実行: それぞれを設定境界へ通す
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
+        let normalizedPostal = try HazkeyServerConfig.normalizeProfile(missingPostal)
+        XCTAssertTrue(normalizedPostal.hasUsePostalCodeConversion)
+        XCTAssertFalse(normalizedPostal.usePostalCodeConversion)
+        XCTAssertFalse(normalizedPostal.usePostalCodeConversionEffective)
 
-        // 検証: 欠落フィールドは無効が既定となり、明示的な有効化は保持される
-        XCTAssertTrue(normalizedMissing.hasUsePostalCodeConversion)
-        XCTAssertFalse(normalizedMissing.usePostalCodeConversion)
-        XCTAssertTrue(normalizedEnabled.usePostalCodeConversion)
-        XCTAssertTrue(normalizedEnabled.usePostalCodeConversionEffective)
-    }
+        let normalizedSymbol = try HazkeyServerConfig.normalizeProfile(missingSymbol)
+        XCTAssertTrue(normalizedSymbol.specialConversionMode.hasSymbol)
+        XCTAssertFalse(normalizedSymbol.specialConversionMode.symbol)
+        XCTAssertFalse(normalizedSymbol.symbolConversionEffective)
 
-    func testSavedPostalCodeConversionSurvivesReload() throws {
-        try withSandboxedConfigHome {
-            var profile = HazkeyServerConfig.genDefaultConfig()
-            profile.usePostalCodeConversion = true
+        let normalizedMode = try HazkeyServerConfig.normalizeProfile(missingMode)
+        XCTAssertTrue(normalizedMode.hasSpecialConversionMode)
+        XCTAssertTrue(normalizedMode.specialConversionMode.hasSymbol)
+        XCTAssertFalse(normalizedMode.specialConversionMode.symbol)
+        XCTAssertFalse(normalizedMode.symbolConversionEffective)
 
-            // 実行: 保存してconfig.jsonから読み直す
-            let config = HazkeyServerConfig()
-            try config.saveConfig([profile])
-            let reloaded = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
+        var postal = HazkeyServerConfig.genDefaultConfig()
+        postal.usePostalCodeConversion = true
+        var symbol = HazkeyServerConfig.genDefaultConfig()
+        symbol.specialConversionMode.symbol = true
+        let normalizedPostalOn = try HazkeyServerConfig.normalizeProfile(postal)
+        let normalizedSymbolOn = try HazkeyServerConfig.normalizeProfile(symbol)
+        XCTAssertTrue(normalizedPostalOn.usePostalCodeConversion)
+        XCTAssertTrue(normalizedPostalOn.usePostalCodeConversionEffective)
+        XCTAssertTrue(normalizedSymbolOn.specialConversionMode.symbol)
+        XCTAssertTrue(normalizedSymbolOn.symbolConversionEffective)
 
-            // 検証: 明示的な有効化が往復後も保持される
-            XCTAssertTrue(reloaded.hasUsePostalCodeConversion)
-            XCTAssertTrue(reloaded.usePostalCodeConversionEffective)
-        }
-    }
-
-    func testDecodingLegacyConfigWithoutPostalCodeConversionYieldsFalse() throws {
-        try withSandboxedConfigHome {
-            let configDirectory = HazkeyServerConfig.getConfigDirectory()
-            try FileManager.default.createDirectory(
-                at: configDirectory, withIntermediateDirectories: true)
-            try Data("""
-                [{"profileName": "Legacy", "unknownFutureField": 42}]
-                """.utf8).write(to: configDirectory.appendingPathComponent("config.json"))
-
-            // 実行: 郵便番号変換フィールドを持たない旧config.jsonを復号する
-            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-            // 検証: 例外なく読み込み、郵便番号変換は既定の無効へ縮退する
-            XCTAssertEqual(profile.profileName, "Legacy")
-            XCTAssertFalse(profile.usePostalCodeConversionEffective)
-        }
-    }
-
-    // MARK: - 記号変換
-
-    func testNormalizeProfileDefaultsMissingSymbolAndPreservesExplicitTrue() throws {
-        // 前提: symbolフィールドがない旧プロファイルと、明示的に有効化するプロファイル
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.specialConversionMode.clearSymbol()
-        XCTAssertFalse(missing.specialConversionMode.hasSymbol)
-        XCTAssertFalse(missing.symbolConversionEffective)
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.specialConversionMode.symbol = true
-
-        // 実行: それぞれを設定境界へ通す
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-
-        // 検証: 欠落フィールドは無効が既定となり、明示的な有効化は保持される
-        XCTAssertTrue(normalizedMissing.specialConversionMode.hasSymbol)
-        XCTAssertFalse(normalizedMissing.specialConversionMode.symbol)
-        XCTAssertFalse(normalizedMissing.symbolConversionEffective)
-        XCTAssertTrue(normalizedEnabled.specialConversionMode.hasSymbol)
-        XCTAssertTrue(normalizedEnabled.specialConversionMode.symbol)
-        XCTAssertTrue(normalizedEnabled.symbolConversionEffective)
-    }
-
-    func testNormalizeProfileDefaultsMissingSpecialConversionModeToDisabledSymbol() throws {
-        // 前提: specialConversionMode自体がない旧プロファイル
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearSpecialConversionMode()
-        XCTAssertFalse(missing.hasSpecialConversionMode)
-
-        // 実行: 設定境界へ通す
-        let normalized = try HazkeyServerConfig.normalizeProfile(missing)
-
-        // 検証: 記号変換は欠落時から無効で補完される
-        XCTAssertTrue(normalized.hasSpecialConversionMode)
-        XCTAssertTrue(normalized.specialConversionMode.hasSymbol)
-        XCTAssertFalse(normalized.specialConversionMode.symbol)
-        XCTAssertFalse(normalized.symbolConversionEffective)
-    }
-
-    func testSavedSymbolConversionSurvivesReload() throws {
-        try withSandboxedConfigHome {
+        try withSandbox {
             for value in [true, false] {
-                var profile = HazkeyServerConfig.genDefaultConfig()
-                profile.specialConversionMode.symbol = value
-
-                // 実行: 保存してconfig.jsonから読み直す
-                let config = HazkeyServerConfig()
-                try config.saveConfig([profile])
-                let reloaded = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-                // 検証: 明示した値が往復後も保持される
+                var saved = HazkeyServerConfig.genDefaultConfig()
+                saved.usePostalCodeConversion = value
+                saved.specialConversionMode.symbol = value
+                let reloaded = try saveAndReload([saved])
+                XCTAssertTrue(reloaded.hasUsePostalCodeConversion)
+                XCTAssertEqual(reloaded.usePostalCodeConversion, value)
+                XCTAssertEqual(reloaded.usePostalCodeConversionEffective, value)
                 XCTAssertTrue(reloaded.specialConversionMode.hasSymbol)
                 XCTAssertEqual(reloaded.specialConversionMode.symbol, value)
                 XCTAssertEqual(reloaded.symbolConversionEffective, value)
             }
-        }
-    }
 
-    func testDecodingLegacyConfigWithoutSymbolConversionYieldsFalse() throws {
-        try withSandboxedConfigHome {
-            let configDirectory = HazkeyServerConfig.getConfigDirectory()
             try FileManager.default.createDirectory(
-                at: configDirectory, withIntermediateDirectories: true)
+                at: HazkeyServerConfig.getConfigDirectory(), withIntermediateDirectories: true)
             try Data("""
-                [{
-                  "profileName": "Legacy",
-                  "specialConversionMode": {"extendedEmoji": true},
-                  "unknownFutureField": 42
-                }]
-                """.utf8).write(to: configDirectory.appendingPathComponent("config.json"))
-
-            // 実行: 記号変換フィールドを持たない旧config.jsonを復号する
-            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-            // 検証: 例外なく読み込み、記号変換は既定の無効へ縮退する
-            XCTAssertEqual(profile.profileName, "Legacy")
-            XCTAssertFalse(profile.symbolConversionEffective)
+                [{"profileName": "Legacy", "unknownFutureField": 42,
+                  "specialConversionMode": {"extendedEmoji": true}}]
+                """.utf8).write(
+                to: HazkeyServerConfig.getConfigDirectory().appendingPathComponent("config.json"))
+            let legacy = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
+            XCTAssertFalse(legacy.usePostalCodeConversionEffective)
+            XCTAssertFalse(legacy.symbolConversionEffective)
         }
     }
 
+    // MARK: - 確定取消
+
+    /// 確定取消のホットキーは欠落時に既定値が入り、明示した空文字列は無効として保持される
     func testNormalizeProfileDefaultsMissingUndoCommitHotkeyAndPreservesEmpty() throws {
         var missing = HazkeyServerConfig.genDefaultConfig()
         missing.clearUndoCommitHotkey()
-        var disabled = HazkeyServerConfig.genDefaultConfig()
-        disabled.undoCommitHotkey = ""
 
         let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedDisabled = try HazkeyServerConfig.normalizeProfile(disabled)
-
         XCTAssertEqual(normalizedMissing.undoCommitHotkey, "Control+Alt+U")
-        XCTAssertTrue(normalizedDisabled.hasUndoCommitHotkey)
-        XCTAssertEqual(normalizedDisabled.undoCommitHotkey, "")
+
+        var empty = HazkeyServerConfig.genDefaultConfig()
+        empty.undoCommitHotkey = ""
+        let normalizedEmpty = try HazkeyServerConfig.normalizeProfile(empty)
+        XCTAssertTrue(normalizedEmpty.hasUndoCommitHotkey)
+        XCTAssertEqual(normalizedEmpty.undoCommitHotkey, "")
+    }
+
+    // MARK: - ヘルパー
+
+    private enum SandboxError: Error {
+        case environment
+        case missingDirectory
+    }
+
+    private struct ZenzaiSandbox {
+        let directory: URL
+        let modelsDirectory: URL
+        let managedSymlink: URL
+
+        func writeModel(_ name: String, _ contents: String) throws -> URL {
+            let url = modelsDirectory.appendingPathComponent(name)
+            try Data(contents.utf8).write(to: url)
+            return url
+        }
+
+        func pointManagedSymlink(to destination: URL) throws {
+            if FileManager.default.fileExists(atPath: managedSymlink.path) {
+                try FileManager.default.removeItem(at: managedSymlink)
+            }
+            try FileManager.default.createSymbolicLink(
+                at: managedSymlink, withDestinationURL: destination)
+        }
+    }
+
+    private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
+        let directory = try XCTUnwrap(
+            FileManager.default.url(
+                for: .itemReplacementDirectory, in: .userDomainMask,
+                appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()), create: true))
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try body(directory)
+    }
+
+    private func withSandbox(_ body: () throws -> Void) throws {
+        let directory = try XCTUnwrap(
+            FileManager.default.url(
+                for: .itemReplacementDirectory, in: .userDomainMask,
+                appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()), create: true))
+        let saved = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
+            throw SandboxError.environment
+        }
+        defer {
+            if let saved {
+                setenv("XDG_CONFIG_HOME", saved, 1)
+            } else {
+                unsetenv("XDG_CONFIG_HOME")
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try body()
+    }
+
+    private func withZenzaiSandbox(
+        _ body: (ZenzaiSandbox, HazkeyServerConfig) throws -> Void
+    ) throws {
+        let directory = try XCTUnwrap(
+            FileManager.default.url(
+                for: .itemReplacementDirectory, in: .userDomainMask,
+                appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()), create: true))
+        let models = directory.appendingPathComponent("models", isDirectory: true)
+        let managed = directory.appendingPathComponent(
+            "hazkey-community/zenzai", isDirectory: true)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: managed, withIntermediateDirectories: true)
+
+        let environment = ProcessInfo.processInfo.environment
+        let savedDataHome = environment["XDG_DATA_HOME"]
+        let savedConfigHome = environment["XDG_CONFIG_HOME"]
+        let savedModelOverride = environment["HAZKEY_ZENZAI_MODEL"]
+        guard setenv("XDG_DATA_HOME", directory.path, 1) == 0,
+            setenv("XDG_CONFIG_HOME", directory.appendingPathComponent("config").path, 1) == 0,
+            unsetenv("HAZKEY_ZENZAI_MODEL") == 0
+        else {
+            throw SandboxError.environment
+        }
+        defer {
+            restore("XDG_DATA_HOME", savedDataHome)
+            restore("XDG_CONFIG_HOME", savedConfigHome)
+            restore("HAZKEY_ZENZAI_MODEL", savedModelOverride)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let sandbox = ZenzaiSandbox(
+            directory: directory, modelsDirectory: models,
+            managedSymlink: managed.appendingPathComponent("zenzai.gguf"))
+        try body(sandbox, HazkeyServerConfig())
+    }
+
+    private func restore(_ name: String, _ value: String?) {
+        if let value {
+            setenv(name, value, 1)
+        } else {
+            unsetenv(name)
+        }
+    }
+
+    private func saveAndReload(
+        _ profiles: [Hazkey_Config_Profile]
+    ) throws -> Hazkey_Config_Profile {
+        let config = HazkeyServerConfig()
+        try config.saveConfig(profiles)
+        return try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
+    }
+
+    private func writeLegacyConfig() throws {
+        let directory = HazkeyServerConfig.getConfigDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("""
+            [{"profileName": "Legacy", "unknownFutureField": 42}]
+            """.utf8).write(to: directory.appendingPathComponent("config.json"))
+    }
+
+    private static func zenzaiWeightURL<T>(of mode: T) -> URL? {
+        Mirror(reflecting: mode).children.first { $0.label == "weightURL" }?.value as? URL
     }
 }

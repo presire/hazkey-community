@@ -46,61 +46,26 @@ REQUIRED_READINGS = (
 
 
 def mozc_text(*rows: str) -> str:
-    """
-    @brief Mozcのsymbol.tsvと同じ列構成の本文を作る
-
-    Args:
-        rows: タブ区切りの1行分の文字列 (可変長)
-
-    Returns:
-        各行に改行を付けて連結した本文
-    """
+    """Mozcのsymbol.tsvと同じ列構成の本文を作る"""
     return "".join(f"{row}\n" for row in rows)
 
 
 def write_priority(directory: Path, text: str) -> Path:
-    """
-    @brief 一時ディレクトリに優先表を書く
-
-    Args:
-        directory: 書き込み先のディレクトリ
-        text: 優先表の内容
-
-    Returns:
-        書いた優先表のパス
-    """
+    """一時ディレクトリに優先表を書く"""
     path = directory / "symbol_priority.tsv"
     path.write_text(text, encoding="utf-8")
     return path
 
 
 def write_mozc(directory: Path, text: str) -> Path:
-    """
-    @brief 一時ディレクトリにMozcのsymbol.tsvを書く
-
-    Args:
-        directory: 書き込み先のディレクトリ
-        text: symbol.tsvの内容
-
-    Returns:
-        書いたsymbol.tsvのパス
-    """
+    """一時ディレクトリにMozcのsymbol.tsvを書く"""
     path = directory / "symbol.tsv"
     path.write_text(text, encoding="utf-8")
     return path
 
 
 def real_mozc_path() -> Path:
-    """
-    @brief 実データの検査に使うMozcのsymbol.tsvのパスを返す
-
-    Returns:
-        symbol.tsvのパス
-
-    Note:
-        環境変数HAZKEY_MOZC_SYMBOL_TSVで差し替えられる
-        リポジトリに同梱しない入力なので、無い環境では検査を飛ばす
-    """
+    """HAZKEY_MOZC_SYMBOL_TSVで差し替えられる入力パスを返す"""
     return Path(os.environ.get("HAZKEY_MOZC_SYMBOL_TSV", str(DEFAULT_MOZC_PATH)))
 
 
@@ -109,22 +74,16 @@ class ReadingValidationTests(unittest.TestCase):
     @brief 読みの文字集合と長さの判定を固定する
     """
 
-    def test_hiragana_and_long_vowel_are_valid(self) -> None:
-        for reading in ("やじるし", "りーだー", "かっこいい", "から", "あー"):
+    def test_valid_and_invalid_readings_table(self) -> None:
+        valid = ("やじるし", "りーだー", "かっこいい", "から", "あー")
+        for reading in valid:
             with self.subTest(reading=reading):
                 self.assertTrue(builder.is_valid_reading(reading))
-
-    def test_single_character_is_invalid(self) -> None:
-        for reading in ("ほ", "ー", "や", ""):
+        # 1文字・長音符だけ・空・カタカナ・漢字・英字・記号・空白は読みとして扱わない
+        invalid = ("ほ", "ー", "や", "", "ヤジルシ", "矢印", "arrow", "やじるし!", "やじ るし", "→")
+        for reading in invalid:
             with self.subTest(reading=reading):
                 self.assertFalse(builder.is_valid_reading(reading))
-
-    def test_katakana_kanji_ascii_and_symbol_are_invalid(self) -> None:
-        for reading in ("ヤジルシ", "矢印", "arrow", "やじるし!", "やじ るし", "→"):
-            with self.subTest(reading=reading):
-                self.assertFalse(builder.is_valid_reading(reading))
-
-    def test_long_vowel_is_u30fc(self) -> None:
         # 読みの許可文字にU+30FCを入れているため、カタカナの「ー」が同じ符号点であることを固定する
         self.assertEqual("りーだー"[1], "\u30fc")
 
@@ -134,48 +93,39 @@ class MozcParsingTests(unittest.TestCase):
     @brief Mozcのsymbol.tsvの読み飛ばし・読みの展開・除外を固定する
     """
 
-    def test_expands_space_separated_readings(self) -> None:
-        pairs = builder.parse_mozc_symbols(
-            mozc_text("記号\t→\tやじるし みぎ ゆびさし")
-        )
+    def test_parses_valid_rows_and_skips_invalid_rows(self) -> None:
+        # 空白区切りの読みは展開し、長音符を含む読みはそのまま残す
         self.assertEqual(
-            pairs,
+            builder.parse_mozc_symbols(mozc_text("記号\t→\tやじるし みぎ ゆびさし")),
             [("やじるし", "→"), ("みぎ", "→"), ("ゆびさし", "→")],
         )
-
-    def test_keeps_long_vowel_in_reading(self) -> None:
-        pairs = builder.parse_mozc_symbols(
-            mozc_text("句読点\t…\tさんてんりーだー りーだー")
-        )
         self.assertEqual(
-            pairs,
+            builder.parse_mozc_symbols(mozc_text("句読点\t…\tさんてんりーだー りーだー")),
             [("さんてんりーだー", "…"), ("りーだー", "…")],
         )
-        self.assertEqual(pairs[1][0], "りーだー")
-
-    def test_skips_header_comment_blank_short_and_empty_symbol(self) -> None:
-        text = mozc_text(
-            "POS\tCHAR\tReading (space separated)",
-            "# コメント行",
-            "",
-            "記号\t\tから",
-            "記号\t×",
-            "記号\t○\tまる\t説明",
+        # 見出し・コメント・空行・記号の無い行・読みの無い行は読み飛ばす
+        self.assertEqual(
+            builder.parse_mozc_symbols(
+                mozc_text(
+                    "POS\tCHAR\tReading (space separated)",
+                    "# コメント行",
+                    "",
+                    "記号\t\tから",
+                    "記号\t×",
+                    "記号\t○\tまる\t説明",
+                )
+            ),
+            [("まる", "○")],
         )
-        self.assertEqual(builder.parse_mozc_symbols(text), [("まる", "○")])
-
-    def test_skips_invalid_readings(self) -> None:
-        text = mozc_text("記号\t↑\tうえ ヤジルシ 矢印 arrow → ほ")
-        self.assertEqual(builder.parse_mozc_symbols(text), [("うえ", "↑")])
-
-    def test_preserves_input_order(self) -> None:
-        text = mozc_text(
-            "記号\t■\tしかく",
-            "記号\t□\tしかく",
-            "記号\t○\tまる",
+        # 不正な読みだけを捨て、入力順は保つ
+        self.assertEqual(
+            builder.parse_mozc_symbols(mozc_text("記号\t↑\tうえ ヤジルシ 矢印 arrow → ほ")),
+            [("うえ", "↑")],
         )
         self.assertEqual(
-            builder.parse_mozc_symbols(text),
+            builder.parse_mozc_symbols(
+                mozc_text("記号\t■\tしかく", "記号\t□\tしかく", "記号\t○\tまる")
+            ),
             [("しかく", "■"), ("しかく", "□"), ("まる", "○")],
         )
 
@@ -192,29 +142,21 @@ class PriorityParsingTests(unittest.TestCase):
             [("やじるし", "→", "A"), ("やじるし", "←", "A"), ("きごう", "※", "B")],
         )
 
-    def test_rejects_wrong_column_count(self) -> None:
-        for text in ("やじるし\t→\n", "やじるし\t→\tA\textra\n"):
-            with self.subTest(text=text):
+    def test_rejects_malformed_priority_tables(self) -> None:
+        malformed = {
+            "列が足りない": "やじるし\t→\n",
+            "列が多い": "やじるし\t→\tA\textra\n",
+            "未知のtier": "やじるし\t→\tC\n",
+            "カタカナの読み": "ヤジルシ\t→\tA\n",
+            "漢字の読み": "矢印\t→\tA\n",
+            "1文字の読み": "ほ\t→\tA\n",
+            "記号が空": "やじるし\t\tA\n",
+            "同じ読みのtierの矛盾": "やじるし\t→\tA\nやじるし\t←\tB\n",
+        }
+        for name, text in malformed.items():
+            with self.subTest(case=name):
                 with self.assertRaises(builder.SymbolDictionaryBuildError):
                     builder.parse_priority(text)
-
-    def test_rejects_invalid_tier(self) -> None:
-        with self.assertRaises(builder.SymbolDictionaryBuildError):
-            builder.parse_priority("やじるし\t→\tC\n")
-
-    def test_rejects_invalid_reading(self) -> None:
-        for reading in ("ヤジルシ", "矢印", "ほ"):
-            with self.subTest(reading=reading):
-                with self.assertRaises(builder.SymbolDictionaryBuildError):
-                    builder.parse_priority(f"{reading}\t→\tA\n")
-
-    def test_rejects_empty_symbol(self) -> None:
-        with self.assertRaises(builder.SymbolDictionaryBuildError):
-            builder.parse_priority("やじるし\t\tA\n")
-
-    def test_rejects_conflicting_tier_for_same_reading(self) -> None:
-        with self.assertRaises(builder.SymbolDictionaryBuildError):
-            builder.parse_priority("やじるし\t→\tA\nやじるし\t←\tB\n")
 
 
 class EntryBuildingTests(unittest.TestCase):
@@ -222,7 +164,7 @@ class EntryBuildingTests(unittest.TestCase):
     @brief 優先表とMozcの統合・tierの継承・重複排除・並び順を固定する
     """
 
-    def test_priority_symbols_come_before_mozc_symbols(self) -> None:
+    def test_merges_priority_before_mozc_with_inherited_tiers(self) -> None:
         priority = [("うえ", "↑", "A"), ("あい", "あ", "A")]
         mozc = [("あい", "い"), ("うえ", "上"), ("あい", "あ")]
         self.assertEqual(
@@ -234,34 +176,28 @@ class EntryBuildingTests(unittest.TestCase):
                 ("うえ", "上", "A"),
             ],
         )
-
-    def test_readings_are_sorted_by_code_point(self) -> None:
+        # 読みは符号点順、同じ読みの中では優先表の並びが先で、MozcはBになる
         rows = builder.build_entries(
-            [("りーだー", "…", "A")],
-            [("あい", "あ"), ("たす", "＋")],
+            [("りーだー", "…", "A"), ("ほし", "☆", "B"), ("やじるし", "↓", "A"), ("やじるし", "→", "A")],
+            [("あい", "あ"), ("たす", "＋"), ("りーだー", "‥"), ("やじるし", "↑")],
         )
-        self.assertEqual([reading for reading, _, _ in rows], ["あい", "たす", "りーだー"])
-
-    def test_duplicate_reading_symbol_pair_is_kept_once(self) -> None:
-        rows = builder.build_entries([("あい", "○", "A")], [("あい", "○"), ("あい", "●")])
-        self.assertEqual(rows, [("あい", "○", "A"), ("あい", "●", "A")])
-
-    def test_priority_tier_is_inherited_and_mozc_defaults_to_b(self) -> None:
-        rows = builder.build_entries(
-            [("りーだー", "…", "A"), ("ほし", "☆", "B")],
-            [("りーだー", "‥"), ("たす", "＋")],
+        self.assertEqual(
+            [reading for reading, _, _ in rows],
+            ["あい", "たす", "ほし", "やじるし", "やじるし", "やじるし", "りーだー", "りーだー"],
+        )
+        self.assertEqual(
+            [symbol for reading, symbol, _ in rows if reading == "やじるし"],
+            ["↓", "→", "↑"],
         )
         tiers = {reading: tier for reading, _, tier in rows}
         self.assertEqual(tiers["りーだー"], "A")
         self.assertEqual(tiers["ほし"], "B")
         self.assertEqual(tiers["たす"], "B")
-
-    def test_priority_order_is_kept_per_reading(self) -> None:
-        rows = builder.build_entries(
-            [("やじるし", "↓", "A"), ("やじるし", "→", "A")],
-            [("やじるし", "↑")],
+        # 同じ読みと記号の組は優先表のtierを残して1回だけにする
+        self.assertEqual(
+            builder.build_entries([("あい", "○", "A")], [("あい", "○"), ("あい", "●")]),
+            [("あい", "○", "A"), ("あい", "●", "A")],
         )
-        self.assertEqual([symbol for _, symbol, _ in rows], ["↓", "→", "↑"])
 
 
 class RenderTests(unittest.TestCase):
@@ -269,25 +205,21 @@ class RenderTests(unittest.TestCase):
     @brief TSVの書式と上限を固定する
     """
 
-    def test_renders_tab_separated_rows_with_trailing_newline(self) -> None:
+    def test_renders_tsv(self) -> None:
         self.assertEqual(
             builder.render([("あい", "○", "A"), ("たす", "＋", "B")]),
             "あい\t○\tA\nたす\t＋\tB\n".encode("utf-8"),
         )
 
-    def test_rejects_output_larger_than_limit(self) -> None:
-        entries = (("あい", f"{index}", "B") for index in range(120_000))
+    def test_enforces_output_limit(self) -> None:
         with self.assertRaises(builder.SymbolDictionaryBuildError):
-            builder.render(entries)
-
-    def test_accepts_output_at_the_limit(self) -> None:
+            builder.render(("あい", f"{index}", "B") for index in range(120_000))
         # サーバの読込上限と同じ1MiBちょうどは許可し、1バイトでも超えたら拒否する
         entry = ("ああ", "abcdef", "A")
         row = builder.render([entry])
         self.assertEqual(len(row), 16)
         count = builder.MAX_OUTPUT_BYTES // len(row)
-        data = builder.render([entry] * count)
-        self.assertEqual(len(data), builder.MAX_OUTPUT_BYTES)
+        self.assertEqual(len(builder.render([entry] * count)), builder.MAX_OUTPUT_BYTES)
         with self.assertRaises(builder.SymbolDictionaryBuildError):
             builder.render([entry] * (count + 1))
 
@@ -349,13 +281,14 @@ class CommittedDictionaryTests(unittest.TestCase):
         cls.data = COMMITTED_DICTIONARY_PATH.read_bytes()
         cls.text = cls.data.decode("utf-8")
 
-    def test_output_is_at_most_one_mib_with_trailing_newline(self) -> None:
+    def test_rows_are_valid_contiguous_and_complete(self) -> None:
         self.assertLessEqual(len(self.data), builder.MAX_OUTPUT_BYTES)
         self.assertTrue(self.data.endswith(b"\n"))
-
-    def test_every_row_has_three_columns_and_valid_values(self) -> None:
         rows = self.text.splitlines()
         self.assertTrue(rows)
+        tier_by_reading: dict[str, str] = {}
+        finished: set[str] = set()
+        previous = None
         for line_number, line in enumerate(rows, start=1):
             columns = line.split("\t")
             with self.subTest(line=line_number):
@@ -364,13 +297,6 @@ class CommittedDictionaryTests(unittest.TestCase):
                 self.assertTrue(builder.is_valid_reading(reading))
                 self.assertTrue(symbol)
                 self.assertIn(tier, builder.VALID_TIERS)
-
-    def test_readings_are_contiguous_and_keep_one_tier(self) -> None:
-        tier_by_reading: dict[str, str] = {}
-        finished: set[str] = set()
-        previous = None
-        for line in self.text.splitlines():
-            reading, _, tier = line.split("\t")
             if reading != previous:
                 if previous is not None:
                     finished.add(previous)
@@ -378,14 +304,12 @@ class CommittedDictionaryTests(unittest.TestCase):
                 previous = reading
             self.assertEqual(tier_by_reading.setdefault(reading, tier), tier)
         self.assertIsNotNone(previous)
-
-    def test_contains_the_required_readings(self) -> None:
-        readings = {line.split("\t")[0] for line in self.text.splitlines()}
+        readings = {line.split("\t")[0] for line in rows}
         for reading in REQUIRED_READINGS:
             with self.subTest(reading=reading):
                 self.assertIn(reading, readings)
 
-    def test_priority_rows_are_present_in_the_dictionary(self) -> None:
+    def test_priority_rows_are_present(self) -> None:
         symbols_by_reading: dict[str, set[str]] = {}
         for line in self.text.splitlines():
             reading, symbol, _ = line.split("\t")
@@ -407,13 +331,11 @@ class PinnedMozcDataTests(unittest.TestCase):
         if not self.mozc.is_file():
             self.skipTest(f"Mozc symbol.tsv not found: {self.mozc}")
 
-    def test_build_matches_the_committed_dictionary(self) -> None:
+    def test_build_and_main_match_the_committed_dictionary(self) -> None:
         self.assertEqual(
             builder.build(self.mozc, PRIORITY_PATH),
             COMMITTED_DICTIONARY_PATH.read_bytes(),
         )
-
-    def test_main_writes_the_committed_dictionary(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "symbol_dictionary.tsv"
             status = builder.main(

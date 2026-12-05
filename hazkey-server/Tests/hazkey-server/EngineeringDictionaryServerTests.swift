@@ -9,31 +9,27 @@ import XCTest
 ///
 /// コンバータ構築時に工学用語ソースを住所ソースと並べて登録し、Profile.use_engineering_dictionaryで有効化を制御する
 /// これらのテストは、コミット済みサブモジュールアセットに対して実際のサーバ状態を操作する
-final class EngineeringDictionaryServerTests: XCTestCase {
-    private let environmentVariables = [
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_STATE_HOME",
-        "HAZKEY_DICTIONARY",
-        "HAZKEY_ADDRESS_DICTIONARY",
-        "HAZKEY_ENGINEERING_DICTIONARY",
-    ]
-    private var originalEnvironment: [String: String?] = [:]
-    private var temporaryDirectory: URL?
-
-    private enum SetupError: Error {
-        case setFailed(String)
-        case missingPath(String)
+final class EngineeringDictionaryServerTests: HazkeyTestCase {
+    override var sandboxEnvironmentOverrides: [String: String] {
+        [
+            "HAZKEY_ADDRESS_DICTIONARY": Self.addressDictionaryURL.path,
+            "HAZKEY_ENGINEERING_DICTIONARY": Self.engineeringDictionaryURL.path,
+        ]
     }
 
-    private static var repositoryRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
+    private func setEnvironment(_ variable: String, _ value: String) {
+        XCTAssertEqual(setenv(variable, value, 1), 0, variable)
+    }
+
+    override func prepareSandbox() throws {
+        for asset in [Self.engineeringDictionaryURL, Self.addressDictionaryURL] {
+            guard
+                FileManager.default.isReadableFile(
+                    atPath: asset.appendingPathComponent("louds/charID.chid").path)
+            else {
+                throw XCTSkip("the dictionary is not checked out")
+            }
+        }
     }
 
     private static var systemDictionaryURL: URL {
@@ -60,75 +56,6 @@ final class EngineeringDictionaryServerTests: XCTestCase {
     private static let engineeringWord = "Xilinx"
     private static let addressReading = "ひとつや"
     private static let addressWord = "一ツ家"
-
-    override func setUpWithError() throws {
-        for asset in [Self.engineeringDictionaryURL, Self.addressDictionaryURL] {
-            guard
-                FileManager.default.isReadableFile(
-                    atPath: asset.appendingPathComponent("louds/charID.chid").path)
-            else {
-                throw XCTSkip("\(asset.deletingLastPathComponent().lastPathComponent) is not checked out")
-            }
-        }
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
-        }
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("config/hazkey-community"), withIntermediateDirectories: true)
-
-        let paths = [
-            "XDG_DATA_HOME": "data",
-            "XDG_CONFIG_HOME": "config",
-            "XDG_CACHE_HOME": "cache",
-            "XDG_RUNTIME_DIR": "runtime",
-            "XDG_STATE_HOME": "state",
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            let overridePath: String? =
-                switch variable {
-                case "HAZKEY_DICTIONARY":
-                    Self.systemDictionaryURL.path
-                case "HAZKEY_ADDRESS_DICTIONARY":
-                    Self.addressDictionaryURL.path
-                case "HAZKEY_ENGINEERING_DICTIONARY":
-                    Self.engineeringDictionaryURL.path
-                default:
-                    nil
-                }
-            if let overridePath {
-                try self.setEnvironment(variable, overridePath)
-                continue
-            }
-            guard let directory = paths[variable] else {
-                throw SetupError.missingPath(variable)
-            }
-            try self.setEnvironment(variable, root.appendingPathComponent(directory).path)
-        }
-        temporaryDirectory = root
-    }
-
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                setenv(variable, value, 1)
-            } else {
-                unsetenv(variable)
-            }
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
-
-    private func setEnvironment(_ variable: String, _ value: String) throws {
-        guard setenv(variable, value, 1) == 0 else {
-            throw SetupError.setFailed(variable)
-        }
-    }
 
     private func candidateWords(_ shared: HazkeySharedResources, reading: String) -> [String] {
         let state = HazkeyServerState(shared: shared)
@@ -233,7 +160,7 @@ final class EngineeringDictionaryServerTests: XCTestCase {
     }
 
     func testMissingEngineeringAssetLeavesAddressAndNormalConversionWorking() throws {
-        try self.setEnvironment("HAZKEY_ENGINEERING_DICTIONARY", "/nonexistent/hazkey-engineering-dictionary")
+        self.setEnvironment("HAZKEY_ENGINEERING_DICTIONARY", "/nonexistent/hazkey-engineering-dictionary")
         let shared = self.makeSharedResources(useEngineeringDictionary: true, useAddressDictionary: true)
         XCTAssertNil(shared.serverConfig.engineeringDictionaryPath)
         XCTAssertFalse(

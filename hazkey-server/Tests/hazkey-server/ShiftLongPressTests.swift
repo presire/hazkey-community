@@ -26,29 +26,27 @@ final class ShiftLongPressTests: XCTestCase {
         XCTAssertEqual(currentInputMode(of: state), .normal)
     }
 
-    func testLongShiftPressDoesNotToggleSubInputMode() {
-        let state = HazkeyServerState()
-        XCTAssertEqual(currentInputMode(of: state), .normal)
-
-        XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .press).status, .success)
-        // 押下時刻を過去に設定し、600[ms]の長押しを再現する
-        state.shiftPressedAt = ContinuousClock.now - .milliseconds(600)
-        XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .release).status, .success)
-
-        XCTAssertFalse(state.isSubInputMode)
-        XCTAssertEqual(currentInputMode(of: state), .normal)
-    }
-
-    func testShiftWithCharacterDoesNotToggle() {
-        let state = HazkeyServerState()
-        XCTAssertEqual(currentInputMode(of: state), .normal)
-
-        XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .press).status, .success)
-        XCTAssertEqual(state.inputChar(inputString: "a").status, .success)
-        XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .release).status, .success)
-
-        XCTAssertFalse(state.isSubInputMode)
-        XCTAssertEqual(currentInputMode(of: state), .normal)
+    /// 長押し・文字キー併用ではサブ入力を切り替えない
+    func testNonTapShiftDoesNotToggleSubInputMode() {
+        let scenarios: [(name: String, release: (HazkeyServerState) -> Void)] = [
+            ("長押し", { state in
+                // 押下時刻を過去に設定し、600[ms]の長押しを再現する
+                state.shiftPressedAt = ContinuousClock.now - .milliseconds(600)
+                XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .release).status, .success)
+            }),
+            ("文字キー併用", { state in
+                XCTAssertEqual(state.inputChar(inputString: "a").status, .success)
+                XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .release).status, .success)
+            }),
+        ]
+        for scenario in scenarios {
+            let state = HazkeyServerState()
+            XCTAssertEqual(currentInputMode(of: state), .normal, scenario.name)
+            XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .press).status, .success, scenario.name)
+            scenario.release(state)
+            XCTAssertFalse(state.isSubInputMode, scenario.name)
+            XCTAssertEqual(currentInputMode(of: state), .normal, scenario.name)
+        }
     }
 
     func testCancelEventDoesNotToggleSubInputMode() {

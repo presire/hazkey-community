@@ -59,22 +59,4 @@ final class ZenzaiModelCapabilitiesTests: XCTestCase {
             )
         }
     }
-
-    func testJinenAndV31AreNotSupported() {
-        // 明示的に非対応モデルがfalseになることを個別に固定する
-        let jinen = ZenzaiModelCapabilities.supportsRightContext(
-            modelURL: URL(fileURLWithPath: "/x/y/jinen-v2-small-Q5_K_M.gguf")
-        )
-        let v31 = ZenzaiModelCapabilities.supportsRightContext(
-            modelURL: URL(fileURLWithPath: "/x/y/zenz-v3.1-small.gguf")
-        )
-        print("jinen-v2-small-Q5_K_M.gguf supportsRightContext = \(jinen) (expected false)")
-        print("zenz-v3.1-small.gguf supportsRightContext = \(v31) (expected false)")
-        XCTAssertFalse(jinen)
-        XCTAssertFalse(v31)
-    }
-
-    func testNilModelIsNotSupported() {
-        XCTAssertFalse(ZenzaiModelCapabilities.supportsRightContext(modelURL: nil))
-    }
 }

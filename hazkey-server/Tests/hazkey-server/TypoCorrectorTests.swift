@@ -6,8 +6,8 @@ import XCTest
 
 /// 誤字訂正 (TypoCorrector) の純粋ロジックを変換器なしで検証するテストスイート
 ///
-/// トリガー検出、訂正候補 (variant) の生成と優先順位、表示条件 (shouldOffer)、
-/// 変換候補からの完全一致選択、訂正用オプションの構築を対象にする
+/// トリガー検出 訂正候補 (variant) の生成と優先順位 表示条件 変換候補からの完全一致選択
+/// 訂正用オプションの構築を対象にする
 ///
 /// 実際の変換スコアによる閾値の較正は TypoCorrectionCalibrationTests が担う
 final class TypoCorrectorTests: XCTestCase {
@@ -15,9 +15,6 @@ final class TypoCorrectorTests: XCTestCase {
     private static let tableName = "typo-corrector-tests"
 
     /// テストクラス全体で使うローマ字入力テーブルを登録する
-    ///
-    /// 本番と同じ構成 (文節区切り表 compositionSeparatorTable とローマ字表 romajiTable、
-    /// 後着優先の order lastInputWins) を tableName の名前で登録する
     override class func setUp() {
         super.setUp()
         InputStyleManager.registerInputStyle(
@@ -27,15 +24,13 @@ final class TypoCorrectorTests: XCTestCase {
     }
 
     /// 登録済みの tableName を使う mapped 入力スタイルを返す
-    ///
-    /// 組成テキストへ挿入する各要素がこのスタイルを持つ
     private static var mappedStyle: InputStyle { .mapped(id: .tableName(tableName)) }
 
     /// ローマ字の打鍵列から組成テキストを作る
     ///
     /// - Parameters:
     ///   - romaji: 1文字ずつ入力する打鍵列
-    ///   - separator: 変換時と同じく末尾に文節区切りを入れる (末尾のnを「ん」へ確定させる)
+    ///   - separator: 変換時と同じく末尾に文節区切りを入れる (末尾のnを ん へ確定させる)
     private func compose(_ romaji: String, separator: Bool = true) -> ComposingText {
         var text = ComposingText()
         for character in romaji {
@@ -51,257 +46,148 @@ final class TypoCorrectorTests: XCTestCase {
         return text
     }
 
+    /// 1文字ずつ入力した組成テキストから そのままの読みを取り出す
+    private func readingInput(_ reading: String) -> ComposingText {
+        var text = ComposingText()
+        text.insertAtCursorPosition(
+            reading.map { .init(piece: .character($0), inputStyle: .mapped(id: .empty)) })
+        return text
+    }
+
     /// ローマ字の打鍵列から得られる訂正候補の読み一覧を返す
-    ///
-    /// - Parameter romaji: 1文字ずつ入力する打鍵列
-    /// - Returns: トリガー検出と訂正案生成を通した後の読みの配列
     private func readings(of romaji: String) -> [String] {
         let text = compose(romaji)
         return TypoCorrector.variants(of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
             .map(\.reading)
     }
 
+    /// 組成テキストから生成した訂正候補を返す
+    private func variants(of text: ComposingText, allowsTrailingRomaji: Bool = false) -> [TypoCorrector.Variant] {
+        TypoCorrector.variants(
+            of: text,
+            triggers: TypoCorrector.triggers(
+                in: text.convertTarget, allowsTrailingRomaji: allowsTrailingRomaji),
+            allowsTrailingRomaji: allowsTrailingRomaji)
+    }
+
     // MARK: - トリガー
 
-    /// 連打した促音と撥音がトリガーとして検出されることを検証する
+    /// 連打 残留 ASCII 撥音の欠落などのトリガー検出を表で検証する
     ///
-    /// しっっぱいした と こんんにちは のいずれも位置 1..<3 にトリガーが立つ
+    /// 末尾の残留ローマ字は入力途中として扱い 許可した場合だけかな直後の英字を検出する
     func testTriggersDetectRepeatedSokuonAndN() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "しっっぱいした").map(\.range), [1..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "こんんにちは").map(\.range), [1..<3])
-    }
-
-    /// 連打した長音符がトリガーとして検出されることを検証する
-    ///
-    /// すーーぱー の位置 1..<3 にトリガーが立つ
-    func testRepeatedLongVowelTriggers() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "すーーぱー").map(\.range), [1..<3])
-    }
-
-    /// 連打した小書きやがトリガーとして検出されることを検証する
-    ///
-    /// こんにゃゃく の位置 3..<5 にトリガーが立つ
-    func testRepeatedSmallYaTriggers() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "こんにゃゃく").map(\.range), [3..<5])
-    }
-
-    /// 小書きや以外の連続した小書きかなもトリガーとして検出されることを検証する
-    ///
-    /// きょょう の位置 1..<3、しゅゅみ の位置 1..<3 にトリガーが立つ
-    func testRepeatedOtherSmallKanaTriggers() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "きょょう").map(\.range), [1..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "しゅゅみ").map(\.range), [1..<3])
-    }
-
-    /// 連続した促音がトリガーとして検出されることを検証する
-    ///
-    /// しっっ の位置 1..<3、さらに しっっっ では重なる 1..<3 と 2..<4 の両方にトリガーが立つ
-    func testRepeatedSokuonTriggers() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "しっっ").map(\.range), [1..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "しっっっ").map(\.range), [1..<3, 2..<4])
-    }
-
-    /// 母音・撥音・長音符の直前にある促音が単独でトリガーになることを検証する
-    ///
-    /// えっあの・あっんと・あっーとのいずれも位置 1..<3 にトリガーが立つ
-    func testTriggersDetectSokuonBeforeVowelNOrLongVowel() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "えっあの").map(\.range), [1..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "あっんと").map(\.range), [1..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "あっーと").map(\.range), [1..<3])
-    }
-
-    /// かなに挟まれた半角英字がトリガーとして検出されることを検証する
-    ///
-    /// ありgたおう は 2..<3、でsqうね は 1..<3 にトリガーが立つ
-    func testTriggersDetectLatinLettersEnclosedByKana() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "ありgたおう").map(\.range), [2..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "でsqうね").map(\.range), [1..<3])
-    }
-
-    /// 読みの末尾に残ったローマ字がトリガーにならないことを検証する
-    ///
-    /// しっぱいしt・しっぱいsh・mch のいずれもトリガーが空になる
-    func testTrailingRomajiIsNotATrigger() {
-        XCTAssertTrue(TypoCorrector.triggers(in: "しっぱいしt").isEmpty)
-        XCTAssertTrue(TypoCorrector.triggers(in: "しっぱいsh").isEmpty)
-        XCTAssertTrue(TypoCorrector.triggers(in: "mch").isEmpty)
-    }
-
-    /// 末尾ローマ字を許可した場合に、かな直後の末尾英字だけがトリガーになることを検証する
-    func testTrailingRomajiTriggersWhenAllowedAfterKanaAndIgnoresPureAscii() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "ありがtp", allowsTrailingRomaji: true).map(\.range), [3..<5])
-        XCTAssertEqual(TypoCorrector.triggers(in: "にほんg", allowsTrailingRomaji: true).map(\.range), [3..<4])
-        XCTAssertEqual(TypoCorrector.triggers(in: "まt", allowsTrailingRomaji: true).map(\.range), [1..<2])
-        XCTAssertEqual(TypoCorrector.triggers(in: "おはyp", allowsTrailingRomaji: true).map(\.range), [2..<4])
-        XCTAssertTrue(TypoCorrector.triggers(in: "hello", allowsTrailingRomaji: true).isEmpty)
-        XCTAssertTrue(TypoCorrector.triggers(in: "mch", allowsTrailingRomaji: true).isEmpty)
-        XCTAssertTrue(TypoCorrector.triggers(in: "123abc", allowsTrailingRomaji: true).isEmpty)
-    }
-
-    /// 読みの先頭に残ったローマ字が直後のかなと組でトリガーになることを検証する
-    ///
-    /// mちがい と gあいう のいずれも位置 0..<1 にトリガーが立つ
-    func testLeadingRomajiFollowedByKanaIsATrigger() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "mちがい").map(\.range), [0..<1])
-        XCTAssertEqual(TypoCorrector.triggers(in: "gあいう").map(\.range), [0..<1])
-    }
-
-    /// 先頭子音の後の母音を打ち忘れた入力に母音挿入の訂正が提示されることを検証する
-    ///
-    /// mchigai からは まちがい、mchigaeru からは みちがえる が得られる
-    func testMissingVowelInsertionRestoresTheSkippedLeadingKana() {
-        // Given: 先頭子音の後の母音が抜けている (machigai / michigaeru)
-        XCTAssertEqual(compose("mchigai").convertTarget, "mちがい")
-
-        // Then: 意図した読みを復元する母音挿入が訂正候補に含まれる
-        XCTAssertTrue(readings(of: "mchigai").contains("まちがい"))
-        XCTAssertTrue(readings(of: "mchigaeru").contains("みちがえる"))
-    }
-
-    /// 他の編集で編集枠が埋まっていても母音挿入の全候補が評価されることを検証する
-    ///
-    /// matgaeru から またがえる・まちがえる・まつがえる・まてがえる・まとがえる が得られる
-    func testEveryVowelIsInsertedEvenAfterOtherEditsFillTheSlots() {
-        // Given: 残存ローマ字の削除と入れ替えで3つの編集枠のうち2つが既に埋まっている (まtがえる)
-        XCTAssertEqual(compose("matgaeru").convertTarget, "まtがえる")
-
-        // Then: 母音挿入の位置が1枠を使い、2番目の母音 i を含む5母音すべてが評価される
-        let readings = readings(of: "matgaeru")
-        for reading in ["またがえる", "まちがえる", "まつがえる", "まてがえる", "まとがえる"] {
-            XCTAssertTrue(readings.contains(reading), "\(reading): \(readings)")
-        }
-    }
-
-    /// 通常のかな読みにはトリガーが検出されないことを検証する
-    ///
-    /// 日常的な文12件のいずれもトリガーが空になる
-    func testOrdinaryReadingsHaveNoTrigger() {
-        let ordinary = [
-            "わたしはがくせいです", "きょうはいいてんきですね", "こんにちは", "がっこうにいきます",
-            "ありがとうございます", "しっぱいした", "こーひーをのむ", "ほんとうにそう",
-            "きっとだいじょうぶ", "らーめんがたべたい", "かんじへんかん", "よろしくおねがいします",
+        let cases: [(reading: String, allowsTrailingRomaji: Bool, ranges: [Range<Int>])] = [
+            ("しっっぱいした", false, [1..<3]),
+            ("こんんにちは", false, [1..<3]),
+            ("すーーぱー", false, [1..<3]),
+            ("こんにゃゃく", false, [3..<5]),
+            ("きょょう", false, [1..<3]),
+            ("しゅゅみ", false, [1..<3]),
+            ("しっっ", false, [1..<3]),
+            ("しっっっ", false, [1..<3, 2..<4]),
+            ("えっあの", false, [1..<3]),
+            ("あっんと", false, [1..<3]),
+            ("あっーと", false, [1..<3]),
+            ("ありgたおう", false, [2..<3]),
+            ("でsqうね", false, [1..<3]),
+            ("mちがい", false, [0..<1]),
+            ("gあいう", false, [0..<1]),
+            ("きにょうび", false, [1..<3]),
+            ("こにゃく", false, [1..<3]),
+            ("こんにゃく", false, []),
+            ("にゅうりょく", false, []),
+            ("しっぱいしt", false, []),
+            ("しっぱいsh", false, []),
+            ("mch", false, []),
+            ("ありがtp", true, [3..<5]),
+            ("にほんg", true, [3..<4]),
+            ("まt", true, [1..<2]),
+            ("おはyp", true, [2..<4]),
+            ("hello", true, []),
+            ("123abc", true, []),
         ]
-        for reading in ordinary {
-            XCTAssertTrue(TypoCorrector.triggers(in: reading).isEmpty, reading)
+        for testCase in cases {
+            XCTAssertEqual(
+                TypoCorrector.triggers(in: testCase.reading, allowsTrailingRomaji: testCase.allowsTrailingRomaji)
+                    .map(\.range),
+                testCase.ranges,
+                testCase.reading)
         }
     }
 
     // MARK: - 訂正案
 
-    /// 促音の連打を削除する訂正が先頭に提示されることを検証する
-    ///
-    /// shipppaishita の先頭候補は しっぱいした で編集種別は repeatedKey になる
-    func testRepeatedKeyDeletionFixesDoubledSokuon() {
-        XCTAssertEqual(compose("shipppaishita").convertTarget, "しっっぱいした")
-        let text = compose("shipppaishita")
-        let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        XCTAssertEqual(variants.first?.reading, "しっぱいした")
-        XCTAssertEqual(variants.first?.edit.kind, .repeatedKey)
-    }
-
-    /// 促音以外の連打も削除で訂正されることを検証する
-    ///
-    /// gakkkou は がっこう、mottto は もっと になる
-    func testRepeatedKeyDeletionFixesDoubledNAndSokuonInOtherWords() {
-        XCTAssertEqual(readings(of: "gakkkou").first, "がっこう")
-        XCTAssertEqual(readings(of: "mottto").first, "もっと")
-    }
-
     /// 連打の長い並びがトリガーを消す最小の削除数に縮約されることを検証する
     ///
-    /// shippppai は count 2 の削除で しっぱい になり、より長い連打も同じ結果になる
+    /// 促音 撥音 長音符の連打はいずれも先頭の訂正が repeatedKey の1文字削除になる
     func testRepeatedKeyRunCollapsesToTheSmallestFix() {
-        XCTAssertEqual(compose("shippppai").convertTarget, "しっっっぱい")
-        let text = compose("shippppai")
-        let variant = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget)).first
-        XCTAssertEqual(variant?.reading, "しっぱい")
-        XCTAssertEqual(variant?.edit.kind, .repeatedKey)
-        XCTAssertEqual(variant?.edit.count, 2)
+        let firsts: [(romaji: String, reading: String)] = [
+            ("shipppaishita", "しっっぱいした"),
+            ("gakkkou", "がっっこう"),
+            ("mottto", "もっっと"),
+        ]
+        for testCase in firsts {
+            let text = compose(testCase.romaji)
+            XCTAssertEqual(text.convertTarget, testCase.reading, testCase.romaji)
+            let variant = variants(of: text).first
+            XCTAssertEqual(variant?.edit.kind, .repeatedKey, testCase.romaji)
+        }
+        XCTAssertEqual(variants(of: compose("shipppaishita")).first?.reading, "しっぱいした")
+        XCTAssertEqual(variants(of: compose("gakkkou")).first?.reading, "がっこう")
+        XCTAssertEqual(variants(of: compose("mottto")).first?.reading, "もっと")
+
+        let long = variants(of: compose("shippppai"))
+        XCTAssertEqual(long.first?.reading, "しっぱい")
+        XCTAssertEqual(long.first?.edit.kind, .repeatedKey)
+        XCTAssertEqual(long.first?.edit.count, 2)
         XCTAssertEqual(readings(of: "shipppppai").first, "しっぱい")
     }
 
-    /// 連打した長音符が1つに縮約されることを検証する
-    ///
-    /// suーーpaー と suーーーーーpaー のいずれも すーぱー になる
-    func testRepeatedLongVowelRunCollapsesToOne() {
-        // 本番の"-"はキーマップで"ー"になるため、テスト表では"ー"を直接打鍵する
+    /// 離れた複数の連打や重なる連打がまとめて訂正されることを検証する
+    func testSeparateRunsAreCorrectedTogether() {
         XCTAssertEqual(compose("suーーpaー").convertTarget, "すーーぱー")
         XCTAssertEqual(readings(of: "suーーpaー").first, "すーぱー")
-        XCTAssertEqual(compose("suーーーーーpaー").convertTarget, "すーーーーーぱー")
         XCTAssertEqual(readings(of: "suーーーーーpaー").first, "すーぱー")
-    }
-
-    /// 離れた複数の長音符の連打がまとめて訂正されることを検証する
-    ///
-    /// suーーpaーーー から すーぱー が得られる
-    func testSeparateLongVowelRunsAreCorrectedTogether() {
-        let text = compose("suーーpaーーー")
-        XCTAssertEqual(text.convertTarget, "すーーぱーーー")
         XCTAssertTrue(readings(of: "suーーpaーーー").contains("すーぱー"))
-    }
-
-    /// 離れた促音と長音符の連打が2編集でまとめて訂正されることを検証する
-    ///
-    /// yattttaーーーman から やったーまん が得られる
-    func testSeparateSokuonAndLongVowelRunsAreCorrectedTogether() {
-        let text = compose("yattttaーーーman")
-        XCTAssertEqual(text.convertTarget, "やっっったーーーまん")
-        let variants = readings(of: "yattttaーーーman")
-        XCTAssertTrue(variants.contains("やったーまん"), "actual variants: \(variants)")
-    }
-
-    /// 離れた撥音と小書きやの連打がまとめて訂正されることを検証する
-    ///
-    /// konnnnnnnixyaxyaku から こんにゃく が得られる
-    func testSeparateNAndSmallYaRunsAreCorrectedTogether() {
-        let text = compose("konnnnnnnixyaxyaku")
-        XCTAssertEqual(text.convertTarget, "こんんんにゃゃく")
+        XCTAssertTrue(readings(of: "yattttaーーーman").contains("やったーまん"))
         XCTAssertTrue(readings(of: "konnnnnnnixyaxyaku").contains("こんにゃく"))
-    }
+        XCTAssertTrue(readings(of: "shixtuxtupai").contains("しっぱい"))
+        XCTAssertTrue(readings(of: "kyoxyou").contains("きょう"))
 
-    /// キーをまたいだ促音と小書きやの重なる連続が、まとめて1文字へ縮約されることを検証する
-    ///
-    /// chaxyaxyaxtuxtuxtuto・chaxyaxyatttto・chalyalyaltultultuto は、いずれも読み ちゃゃゃっっっと になり
-    /// 先頭の訂正が collapsedRepeats の ちゃっと (2箇所の縮約) になる
-    func testOverlappingRunsAreCollapsedTogetherAcrossKeys() {
+        // キーをまたいだ重なる連続は 2箇所の縮約をまとめた collapsedRepeats になる
         for romaji in ["chaxyaxyaxtuxtuxtuto", "chaxyaxyatttto", "chalyalyaltultultuto"] {
             let text = compose(romaji)
             XCTAssertEqual(text.convertTarget, "ちゃゃゃっっっと", romaji)
-            let variants = TypoCorrector.variants(
-                of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-            XCTAssertTrue(variants.map(\.reading).contains("ちゃっと"), "\(romaji): \(variants.map(\.reading))")
-            XCTAssertEqual(variants.first?.edit.kind, .collapsedRepeats, romaji)
-            XCTAssertEqual(variants.first?.reading, "ちゃっと", romaji)
-            XCTAssertEqual(variants.first?.editCount, 2, romaji)
+            let variant = variants(of: text).first
+            XCTAssertEqual(variant?.reading, "ちゃっと", romaji)
+            XCTAssertEqual(variant?.edit.kind, .collapsedRepeats, romaji)
+            XCTAssertEqual(variant?.editCount, 2, romaji)
         }
     }
 
-    /// 別々のローマ字キーで打った促音と小書きかなの連続が1文字へ縮約されることを検証する
+    /// 先頭と途中の母音の打ち忘れが母音挿入で復元されることを検証する
     ///
-    /// shixtuxtupai から しっぱい、kyoxyou から きょう が得られる
-    func testSmallKanaAndSokuonTypedByDistinctKeysCollapse() {
-        XCTAssertEqual(compose("shixtuxtupai").convertTarget, "しっっぱい")
-        XCTAssertTrue(readings(of: "shixtuxtupai").contains("しっぱい"))
-        XCTAssertEqual(compose("kyoxyou").convertTarget, "きょょう")
-        XCTAssertTrue(readings(of: "kyoxyou").contains("きょう"))
+    /// 他の編集で枠が埋まっていても母音挿入の全候補が評価される
+    func testMissingVowelInsertionRestoresTheSkippedKana() {
+        XCTAssertEqual(compose("mchigai").convertTarget, "mちがい")
+        XCTAssertTrue(readings(of: "mchigai").contains("まちがい"))
+        XCTAssertTrue(readings(of: "mchigaeru").contains("みちがえる"))
+
+        XCTAssertEqual(compose("matgaeru").convertTarget, "まtがえる")
+        let allVowels = readings(of: "matgaeru")
+        for reading in ["またがえる", "まちがえる", "まつがえる", "まてがえる", "まとがえる"] {
+            XCTAssertTrue(allVowels.contains(reading), "\(reading): \(allVowels)")
+        }
+
+        for testCase in [("arigtou", "ありgとう"), ("argatou", "あrがとう")] {
+            let text = compose(testCase.0)
+            XCTAssertEqual(text.convertTarget, testCase.1)
+            XCTAssertTrue(
+                variants(of: text).contains { $0.edit.kind == .missingVowel && $0.reading == "ありがとう" })
+        }
     }
 
-    /// かなの直後で ん を伴わない にゃ・にゅ・にょ だけがトリガーになることを検証する
-    ///
-    /// きにょうび は 1..<3、こにゃく は 1..<3 にトリガーが立ち、こんにゃく と読み先頭の にゅうりょく には立たない
-    func testTriggersDetectNyaWithoutPrecedingN() {
-        XCTAssertEqual(TypoCorrector.triggers(in: "きにょうび").map(\.range), [1..<3])
-        XCTAssertEqual(TypoCorrector.triggers(in: "こにゃく").map(\.range), [1..<3])
-        XCTAssertTrue(TypoCorrector.triggers(in: "こんにゃく").isEmpty)
-        XCTAssertTrue(TypoCorrector.triggers(in: "にゅうりょく").isEmpty)
-    }
-
-    /// 母音の代わりに隣の子音キーを打った入力が、その子音を母音へ置き換えて訂正されることを検証する
-    ///
-    /// arigatpu (p→o)、sayonsra (s→a)、shitsumkn (k→o) の意図した読みが adjacentKey の訂正として得られ、
-    /// どの訂正案にも半角英字が残らない
+    /// 母音の代わりに隣の子音キーを打った入力が その子音を母音へ置き換えて訂正されることを検証する
     func testAdjacentKeySubstitutionRestoresMistypedVowel() {
         let cases = [
             ("arigatpu", "ありがtぷ", "ありがとう"),
@@ -311,20 +197,17 @@ final class TypoCorrectorTests: XCTestCase {
         for (romaji, reading, expected) in cases {
             let text = compose(romaji)
             XCTAssertEqual(text.convertTarget, reading, romaji)
-            let variants = TypoCorrector.variants(
-                of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
+            let found = variants(of: text)
             XCTAssertTrue(
-                variants.contains { $0.edit.kind == .adjacentKey && $0.reading == expected },
-                "\(romaji): \(variants.map(\.reading))")
-            for variant in variants {
+                found.contains { $0.edit.kind == .adjacentKey && $0.reading == expected },
+                "\(romaji): \(found.map(\.reading))")
+            for variant in found {
                 XCTAssertFalse(variant.reading.contains { $0.isASCII && $0.isLetter }, "\(romaji) -> \(variant.reading)")
             }
         }
     }
 
-    /// ん を打ち忘れて にゃ・にゅ・にょ になった入力に、ん を補う訂正が提示されることを検証する
-    ///
-    /// kinyoubi は きんようび、konyaku は こんやく、hanyou は はんよう の missingN の訂正を得る
+    /// ん を打ち忘れて にゃ にゅ にょ になった入力に ん を補う訂正が提示されることを検証する
     func testMissingNInsertionRestoresNBeforeYaRow() {
         let cases = [
             ("kinyoubi", "きにょうび", "きんようび"),
@@ -334,17 +217,13 @@ final class TypoCorrectorTests: XCTestCase {
         for (romaji, reading, expected) in cases {
             let text = compose(romaji)
             XCTAssertEqual(text.convertTarget, reading, romaji)
-            let variants = TypoCorrector.variants(
-                of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
             XCTAssertTrue(
-                variants.contains { $0.edit.kind == .missingN && $0.reading == expected },
-                "\(romaji): \(variants.map(\.reading))")
+                variants(of: text).contains { $0.edit.kind == .missingN && $0.reading == expected },
+                "\(romaji): \(variants(of: text).map(\.reading))")
         }
     }
 
     /// 最良の訂正から1編集分のペナルティ以上離れた訂正が除かれることを検証する
-    ///
-    /// 最良 38.2 に対して 26.2 ちょうどは除かれ、それより近い値は元の順序のまま残る
     func testCompetitiveKeepsOnlyCorrectionsNearTheBest() {
         let best = 38.2
         let values = [best, best - TypoCorrector.competitiveMargin + 0.1, best - TypoCorrector.competitiveMargin, 13.1]
@@ -352,75 +231,41 @@ final class TypoCorrectorTests: XCTestCase {
         XCTAssertTrue(TypoCorrector.competitive([Double](), adjustedValue: { $0 }).isEmpty)
     }
 
-    /// かなに挟まれた英字に母音を補って読みを復元する訂正を検証する
+    /// 読みに残った英字だけを削除する訂正が先頭に提示されることを検証する
     ///
-    /// arigtou と argatou のいずれも missingVowel の訂正で ありがとう になる
-    func testMissingVowelInsertionRestoresTheSkippedKana() {
-        XCTAssertEqual(compose("arigtou").convertTarget, "ありgとう")
-        XCTAssertTrue(
-            TypoCorrector.variants(of: compose("arigtou"), triggers: TypoCorrector.triggers(in: "ありgとう"))
-                .contains { $0.edit.kind == .missingVowel && $0.reading == "ありがとう" })
-        XCTAssertEqual(compose("argatou").convertTarget, "あrがとう")
-        XCTAssertTrue(
-            TypoCorrector.variants(of: compose("argatou"), triggers: TypoCorrector.triggers(in: "あrがとう"))
-                .contains { $0.edit.kind == .missingVowel && $0.reading == "ありがとう" })
-    }
+    /// 入れ替えによる訂正は削除の後ろに回り どの候補にも半角英字は残らない
+    func testStrayRomajiDeletionRemovesOnlyTheLetterLeftInTheReading() {
+        XCTAssertEqual(compose("arigaqtou").convertTarget, "ありがqとう")
+        let stray = variants(of: compose("arigaqtou"))
+        XCTAssertEqual(stray.first?.reading, "ありがとう")
+        XCTAssertEqual(stray.first?.edit.kind, .strayRomaji)
 
-    /// 訂正候補の読みに半角英字が残らないことを検証する
-    ///
-    /// 英字を含む複数の打鍵列で、生成されたどの候補にも半角英字が含まれない
-    func testVariantsNeverLeaveLatinLettersAroundTheEdit() {
+        let swap = variants(of: compose("arigtaou"))
+        XCTAssertEqual(swap.first?.edit.kind, .strayRomaji)
+        XCTAssertTrue(swap.contains { $0.edit.kind == .adjacentSwap && $0.reading == "ありがとう" })
+
+        // トリガーを消せない編集は提示せず 全候補でトリガーが消える
+        let residual = variants(of: compose("shitsumkon"))
+        XCTAssertEqual(residual.first?.reading, "しつこん")
+        XCTAssertFalse(residual.contains { $0.edit.kind == .adjacentSwap })
+        for variant in residual {
+            XCTAssertTrue(TypoCorrector.triggers(in: variant.reading).isEmpty, variant.reading)
+        }
+
         for romaji in ["argatou", "arigtou", "arigtaou", "arigaqtou", "shitsumkon"] {
-            let text = compose(romaji)
-            for variant in TypoCorrector.variants(of: text, triggers: TypoCorrector.triggers(in: text.convertTarget)) {
+            for variant in variants(of: compose(romaji)) {
                 XCTAssertFalse(variant.reading.contains { $0.isASCII && $0.isLetter }, "\(romaji) -> \(variant.reading)")
             }
         }
-    }
 
-    /// 読みに残った英字だけを削除する訂正が先頭に提示されることを検証する
-    ///
-    /// arigaqtou の先頭候補は ありがとう で編集種別は strayRomaji になる
-    func testStrayRomajiDeletionRemovesOnlyTheLetterLeftInTheReading() {
-        XCTAssertEqual(compose("arigaqtou").convertTarget, "ありがqとう")
-        let text = compose("arigaqtou")
-        let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        XCTAssertEqual(variants.first?.reading, "ありがとう")
-        XCTAssertEqual(variants.first?.edit.kind, .strayRomaji)
-    }
-
-    /// 残存ローマ字削除に続いて隣接文字の入れ替え訂正も提示されることを検証する
-    ///
-    /// arigtaou では先頭が strayRomaji で、adjacentSwap の ありがとう も候補に含まれる
-    func testAdjacentSwapIsOfferedAfterStrayRomajiDeletion() {
-        XCTAssertEqual(compose("arigtaou").convertTarget, "ありgたおう")
-        let text = compose("arigtaou")
-        let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        XCTAssertEqual(variants.first?.edit.kind, .strayRomaji)
-        XCTAssertTrue(variants.contains { $0.edit.kind == .adjacentSwap && $0.reading == "ありがとう" })
-    }
-
-    /// トリガーを解消できない編集が候補から除外されることを検証する
-    ///
-    /// shitsumkon では m が残る入れ替えは提示されず、全候補でトリガーが消える
-    func testEditThatDoesNotRemoveTheTriggerIsRejected() {
-        // "しつmこん"の"m"だけが残存ローマ字で、他の編集では"m"が残る
-        let text = compose("shitsumkon")
-        XCTAssertEqual(text.convertTarget, "しつmこん")
-        let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        XCTAssertEqual(variants.first?.reading, "しつこん")
-        XCTAssertFalse(variants.contains { $0.edit.kind == .adjacentSwap })
-        for variant in variants {
-            XCTAssertTrue(TypoCorrector.triggers(in: variant.reading).isEmpty)
-        }
+        // 末尾の残留ローマ字は文節区切り付きで削除すると直前の n が ん へ確定する
+        let trailing = compose("nihons", separator: true)
+        XCTAssertTrue(
+            variants(of: trailing, allowsTrailingRomaji: true)
+                .contains { $0.reading == "にほん" && $0.edit.kind == .strayRomaji })
     }
 
     /// トリガーが無い入力では訂正候補が生成されないことを検証する
-    ///
-    /// しっぱいした はトリガーが空で、明示的な空トリガーでも候補が空になる
     func testNoTriggerYieldsNoVariant() {
         let text = compose("shippaishita")
         XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget).isEmpty)
@@ -429,30 +274,23 @@ final class TypoCorrectorTests: XCTestCase {
 
     /// 訂正候補が編集種別と位置で優先順位付けされ上限3件に制限されることを検証する
     ///
-    /// 先頭は全並びをまとめて縮約する collapsedRepeats で、その後に同じ並びの数だけ縮約箇所を数えた
-    /// 連打削除 (repeatedKey) が左から続く
-    ///
-    /// collapsedRepeats は1回で全ての並びを消せるため、1箇所だけを縮約する partial な案より先に置く
+    /// 全並びをまとめて縮約する collapsedRepeats を先頭に置き その後に左からの連打削除が続く
     func testVariantsArePrioritizedByEditKindThenPositionAndCappedAtThree() {
-        // 優先順位: 全並び縮約 → 連打削除 (左から)、上限は縮約箇所の数で3
         let text = compose("arigaqtoushipppaigakkkoumottto")
-        let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        XCTAssertEqual(variants.count, TypoCorrector.maxVariants)
-        XCTAssertEqual(variants.map(\.edit.kind), [.collapsedRepeats, .repeatedKey, .repeatedKey])
+        let found = variants(of: text)
+        XCTAssertEqual(found.count, TypoCorrector.maxVariants)
+        XCTAssertEqual(found.map(\.edit.kind), [.collapsedRepeats, .repeatedKey, .repeatedKey])
         XCTAssertEqual(
-            variants.map(\.reading),
+            found.map(\.reading),
             [
                 "ありがqとうしっぱいがっこうもっと",
                 "ありがqとうしっぱいがっっこうもっっと",
                 "ありがqとうしっっぱいがっこうもっっと",
             ])
-        XCTAssertEqual(variants.first?.editCount, 3)
+        XCTAssertEqual(found.first?.editCount, 3)
 
-        let mixed = compose("shipppaiarigaqtou")
-        let mixedVariants = TypoCorrector.variants(
-            of: mixed, triggers: TypoCorrector.triggers(in: mixed.convertTarget))
-        let kinds = mixedVariants.map(\.edit.kind)
+        let mixed = variants(of: compose("shipppaiarigaqtou"))
+        let kinds = mixed.map(\.edit.kind)
         XCTAssertEqual(kinds.first, .repeatedKey)
         if let strayIndex = kinds.firstIndex(of: .strayRomaji),
             let swapIndex = kinds.firstIndex(of: .adjacentSwap)
@@ -462,37 +300,26 @@ final class TypoCorrectorTests: XCTestCase {
     }
 
     /// 訂正後の組成テキストが各要素の元の入力スタイルを保つことを検証する
-    ///
-    /// 要素数は削除分だけ減り、全要素が mappedStyle で、カーソルは末尾に残る
     func testVariantsKeepTheOriginalInputStyleOfEachElement() {
         let text = compose("shipppaishita")
-        let variant = try? XCTUnwrap(
-            TypoCorrector.variants(of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-                .first)
+        let variant = variants(of: text).first
         XCTAssertEqual(variant?.composingText.input.count, text.input.count - 1)
         XCTAssertTrue(variant?.composingText.input.allSatisfy { $0.inputStyle == Self.mappedStyle } ?? false)
         XCTAssertTrue(variant?.composingText.isAtEndIndex ?? false)
     }
 
     /// 直接入力の要素が訂正で削除も入れ替えもされないことを検証する
-    ///
-    /// 直接入力の っ が2つ並んでトリガーが立っても訂正候補は生成されない
     func testDirectInputElementsAreNeverEdited() {
-        // 直接入力の"っ"が2つ並んでトリガーになるが、直接入力の要素は削除も入れ替えもしない
         var text = ComposingText()
         text.insertAtCursorPosition("shi".map { .init(piece: .character($0), inputStyle: Self.mappedStyle) })
         text.insertAtCursorPosition("っっ", inputStyle: .direct)
         text.insertAtCursorPosition("pai".map { .init(piece: .character($0), inputStyle: Self.mappedStyle) })
         XCTAssertEqual(text.convertTarget, "しっっぱい")
         XCTAssertFalse(TypoCorrector.triggers(in: text.convertTarget).isEmpty)
-        XCTAssertTrue(
-            TypoCorrector.variants(of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-                .isEmpty)
+        XCTAssertTrue(variants(of: text).isEmpty)
     }
 
     /// 訂正によって文節区切りの要素が増減しないことを検証する
-    ///
-    /// 候補が生成される入力でも全候補で区切りの個数が元と一致する
     func testCompositionSeparatorsAreNeverEdited() {
         var text = ComposingText()
         let separator = ComposingText.InputElement(piece: .compositionSeparator, inputStyle: Self.mappedStyle)
@@ -501,85 +328,32 @@ final class TypoCorrectorTests: XCTestCase {
         text.insertAtCursorPosition("aishita".map { .init(piece: .character($0), inputStyle: Self.mappedStyle) })
         text.insertAtCursorPosition([separator])
         let separatorCount = text.input.filter { $0.piece == .compositionSeparator }.count
-        let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        XCTAssertFalse(variants.isEmpty)
-        for variant in variants {
+        let found = variants(of: text)
+        XCTAssertFalse(found.isEmpty)
+        for variant in found {
             XCTAssertEqual(
                 variant.composingText.input.filter { $0.piece == .compositionSeparator }.count,
                 separatorCount)
         }
     }
 
-    /// 凍結された残留 ASCII 英字が、ローマ字スタイル指定時だけ E4/E5 で復元されることを検証する
-    func testFrozenAsciiRunPromotesInMissingVowelAndAdjacentKeyWhenStyleProvided() {
-        func frozenText(_ reading: String) -> ComposingText {
-            var text = ComposingText()
-            text.insertAtCursorPosition(
-                reading.map { .init(piece: .character($0), inputStyle: .mapped(id: .empty)) })
-            return text
-        }
-
-        let adjacentText = frozenText("ありがtp")
-        let adjacentTriggers = TypoCorrector.triggers(in: adjacentText.convertTarget, allowsTrailingRomaji: true)
-        let adjacentWithStyle = TypoCorrector.variants(
-            of: adjacentText, triggers: adjacentTriggers,
-            allowsTrailingRomaji: true, frozenAsciiInputStyle: Self.mappedStyle)
-        XCTAssertTrue(adjacentWithStyle.contains { $0.reading == "ありがと" && $0.edit.kind == .adjacentKey })
-        let adjacentWithoutStyle = TypoCorrector.variants(
-            of: adjacentText, triggers: adjacentTriggers,
-            allowsTrailingRomaji: true, frozenAsciiInputStyle: nil)
-        XCTAssertFalse(adjacentWithoutStyle.contains { $0.reading == "ありがと" })
-
-        let missingVowelText = frozenText("ありがt")
-        let missingTriggers = TypoCorrector.triggers(in: missingVowelText.convertTarget, allowsTrailingRomaji: true)
-        let missingWithStyle = TypoCorrector.variants(
-            of: missingVowelText, triggers: missingTriggers,
-            allowsTrailingRomaji: true, frozenAsciiInputStyle: Self.mappedStyle)
-        let missingReadings = missingWithStyle.map(\.reading)
-        for expected in ["ありがた", "ありがち", "ありがつ", "ありがて", "ありがと"] {
-            XCTAssertTrue(missingReadings.contains(expected), "\(expected): \(missingReadings)")
-        }
-        let missingWithoutStyle = TypoCorrector.variants(
-            of: missingVowelText, triggers: missingTriggers,
-            allowsTrailingRomaji: true, frozenAsciiInputStyle: nil)
-        XCTAssertFalse(missingWithoutStyle.contains { $0.reading == "ありがと" })
-    }
-
-    /// 凍結された [に][ゃ/ゅ/ょ] でも E6 の撥音補完が働くことを検証する
+    /// 凍結された [に][ゃ/ゅ/ょ] でも撥音補完が働くことを検証する
     func testFrozenMissingNReplacesFrozenNiAndSmallKana() {
         for (reading, expected) in [("きにょうび", "きんようび"), ("こにゃく", "こんやく"), ("はにゅう", "はんゆう")] {
-            var frozen = ComposingText()
-            frozen.insertAtCursorPosition(
-                reading.map { .init(piece: .character($0), inputStyle: .mapped(id: .empty)) })
-            let triggers = TypoCorrector.triggers(in: frozen.convertTarget)
-            let variants = TypoCorrector.variants(of: frozen, triggers: triggers)
+            let frozen = readingInput(reading)
             XCTAssertTrue(
-                variants.contains { $0.reading == expected && $0.edit.kind == .missingN },
-                "\(reading): \(variants.map(\.reading))")
+                variants(of: frozen).contains { $0.reading == expected && $0.edit.kind == .missingN },
+                "\(reading): \(variants(of: frozen).map(\.reading))")
         }
 
         var direct = ComposingText()
         direct.insertAtCursorPosition("きにょうび", inputStyle: .direct)
-        let directVariants = TypoCorrector.variants(
-            of: direct, triggers: TypoCorrector.triggers(in: direct.convertTarget))
-        XCTAssertTrue(directVariants.isEmpty)
-    }
-
-    /// 末尾の残留ローマ字を文節区切り付きで削除すると直前の n が ん へ確定されることを検証する
-    func testTrailingStrayRomajiWithCompositionSeparatorProducesCleanN() {
-        let withSeparator = compose("nihons", separator: true)
-        let triggers = TypoCorrector.triggers(in: withSeparator.convertTarget, allowsTrailingRomaji: true)
-        let variants = TypoCorrector.variants(
-            of: withSeparator, triggers: triggers, allowsTrailingRomaji: true)
-        XCTAssertTrue(variants.contains { $0.reading == "にほん" && $0.edit.kind == .strayRomaji })
+        XCTAssertTrue(variants(of: direct).isEmpty)
     }
 
     // MARK: - 表示条件
 
     /// 表示条件が編集数に応じたペナルティを減算して判定されることを検証する
-    ///
-    /// 1編集ではペナルティ分の差まで提示し、2編集では同じ差でも提示しない
     func testOfferConditionSubtractsThePenaltyPerEdit() {
         let penalty = Double(TypoCorrector.typoEditPenalty)
         XCTAssertTrue(TypoCorrector.shouldOffer(variantValue: -10, baselineValue: -10 - penalty, editCount: 1))
@@ -589,12 +363,10 @@ final class TypoCorrectorTests: XCTestCase {
     }
 
     /// 完全な訂正が提示される場合はトリガーが残る部分的な訂正が除かれることを検証する
-    ///
-    /// ちゃっと が候補にあるときは ゃゃ が残る ちゃゃっっっと を落とし、完全な訂正が無いときは全件を返す
     func testPreferringCompleteDropsPartialCorrectionsWhenACompleteOneExists() {
         let partials = ["ちゃゃっっっと", "ちゃゃゃっっと"]
-        let withComplete = TypoCorrector.preferringComplete(["ちゃゃっっっと", "ちゃっと"], reading: { $0 })
-        XCTAssertEqual(withComplete, ["ちゃっと"])
+        XCTAssertEqual(
+            TypoCorrector.preferringComplete(["ちゃゃっっっと", "ちゃっと"], reading: { $0 }), ["ちゃっと"])
         XCTAssertEqual(TypoCorrector.preferringComplete(partials, reading: { $0 }), partials)
         XCTAssertTrue(TypoCorrector.preferringComplete([String](), reading: { $0 }).isEmpty)
         XCTAssertEqual(
@@ -603,16 +375,7 @@ final class TypoCorrectorTests: XCTestCase {
     }
 
     /// 読み全体を覆わない候補を除外して完全一致する候補を選ぶことを検証する
-    ///
-    /// 読み長6では 失敗した が選ばれ、読み長7では一致する候補が無い
     func testBestExactMatchIgnoresCandidatesThatDoNotCoverTheWholeReading() {
-        /// 指定した表記と読み長を持つテスト用の変換候補を作る
-        ///
-        /// - Parameters:
-        ///   - text: 候補の表記
-        ///   - ruby: 候補の読み (カタカナ)
-        ///   - value: 候補のスコア
-        /// - Returns: 組み立てた Candidate
         func candidate(_ text: String, ruby: String, value: PValue) -> Candidate {
             Candidate(
                 text: text, value: value, composingCount: .surfaceCount(ruby.count),
@@ -625,8 +388,6 @@ final class TypoCorrectorTests: XCTestCase {
     }
 
     /// 訂正用オプションが不要な変換機能を無効化することを検証する
-    ///
-    /// 候補数1・特別候補なし・Zenzaiオフ・予測無効・古典訂正無効を設定し学習種別は維持する
     func testCorrectionOptionsDisableZenzaiPredictionAndSpecialCandidates() {
         let memory = FileManager.default.temporaryDirectory
         let base = ConvertRequestOptions(

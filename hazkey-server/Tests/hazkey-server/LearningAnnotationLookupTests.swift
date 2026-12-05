@@ -344,7 +344,15 @@ final class LearningAnnotationLookupTests: XCTestCase {
     /// 注釈は絵文字・相対日付・かな数字の注入より前に確定する
     ///
     /// 相対日付は候補列の中間にinsertするため、注入が先に走ると以降の候補が別の読みで判定される
+    ///
+    /// 学習が無い読みでは、どの候補にも注釈を付けない
     func testInjectedCandidatesDoNotDisturbAnnotationAlignment() throws {
+        try withTemporaryXDG { _ in
+            let unlearned = try candidates(for: "きょう", in: HazkeyServerState())
+            XCTAssertFalse(unlearned.candidates.isEmpty)
+            XCTAssertTrue(unlearned.candidates.allSatisfy { !$0.hasLearningEntry_p })
+        }
+
         try withTemporaryXDG { root in
             let fixture = try writeEmojiFixture(
                 "🌞\tきょう,きょうのひ\t\n", named: "emoji_fixture.txt", in: root)
@@ -362,12 +370,7 @@ final class LearningAnnotationLookupTests: XCTestCase {
             XCTAssertEqual(annotated("今日", in: result), true)
             try assertOnlyConverterCandidatesAreAnnotated(result, in: state)
         }
-    }
 
-    /// かな数字の注入が注釈の整列を崩さないことを検証する
-    ///
-    /// 漢数字由来の候補が注入されても、変換エンジン由来の候補は注釈の位置を保つ
-    func testKanaNumberInjectionDoesNotDisturbAnnotationAlignment() throws {
         try withTemporaryXDG { root in
             let fixture = try writeEmojiFixture(
                 "🔟\tじゅう\t\n", named: "emoji_fixture.txt", in: root)
@@ -557,19 +560,6 @@ final class LearningAnnotationLookupTests: XCTestCase {
 
             let pauseURL = markLearningPaused(in: state)
             defer { try? FileManager.default.removeItem(at: pauseURL) }
-
-            let result = try candidates(for: "きょう", in: state)
-            XCTAssertFalse(result.candidates.isEmpty)
-            XCTAssertTrue(result.candidates.allSatisfy { !$0.hasLearningEntry_p })
-        }
-    }
-
-    /// 学習していない読みの候補には注釈が付かないことを検証する
-    ///
-    /// 履歴が空の状態で取得した候補は、いずれも未注釈である
-    func testUnlearnedReadingIsNeverAnnotated() throws {
-        try withTemporaryXDG { _ in
-            let state = HazkeyServerState()
 
             let result = try candidates(for: "きょう", in: state)
             XCTAssertFalse(result.candidates.isEmpty)

@@ -51,47 +51,4 @@ final class PostalCodeDataTests: XCTestCase {
         XCTAssertEqual(provider.addresses(forKey: "0600000"), ["北海道札幌市中央区"])
     }
 
-    /// 実データでの構築時間・初回と平均の照会時間・常駐メモリの増分を記録する
-    func testPostalCodeProviderBenchmark() throws {
-        let lines = try loadLines()
-        let keys = lines.compactMap { $0.split(separator: "\t").first.map(String.init) }
-        let firstKey = try XCTUnwrap(keys.first)
-
-        let residentBefore = Self.residentBytes()
-        let clock = ContinuousClock()
-        var provider: PostalCodeProvider?
-        let buildDuration = clock.measure { provider = PostalCodeProvider(tsvURL: Self.tsvURL) }
-        let residentAfter = Self.residentBytes()
-        let loaded = try XCTUnwrap(provider)
-
-        var firstAddresses: [String] = []
-        let firstLookupDuration = clock.measure { firstAddresses = loaded.addresses(forKey: firstKey) }
-        XCTAssertFalse(firstAddresses.isEmpty)
-        var hitCount = 0
-        let lookupDuration = clock.measure {
-            for key in keys { hitCount += loaded.addresses(forKey: key).count }
-        }
-        let normalizeDuration = clock.measure {
-            for key in keys { _ = PostalCodeProvider.normalize(key) }
-        }
-        XCTAssertGreaterThan(hitCount, 0)
-        let lookupMicroseconds = Double(lookupDuration.components.attoseconds) / 1e12
-            + Double(lookupDuration.components.seconds) * 1e6
-        let normalizeMicroseconds = Double(normalizeDuration.components.attoseconds) / 1e12
-            + Double(normalizeDuration.components.seconds) * 1e6
-        print(
-            "POSTAL_BENCH rows=\(loaded.entryCount) build=\(buildDuration)"
-                + " first_lookup=\(firstLookupDuration)"
-                + " lookup_avg_us=\(lookupMicroseconds / Double(keys.count))"
-                + " normalize_avg_us=\(normalizeMicroseconds / Double(keys.count))"
-                + " rss_delta_kib=\((residentAfter - residentBefore) / 1024)")
-    }
-
-    /// /proc/self/statm から常駐メモリ (バイト) を読む
-    private static func residentBytes() -> Int {
-        guard let statm = try? String(contentsOfFile: "/proc/self/statm", encoding: .utf8) else { return 0 }
-        let fields = statm.split(separator: " ")
-        guard fields.count > 1, let pages = Int(fields[1]) else { return 0 }
-        return pages * Int(sysconf(Int32(_SC_PAGESIZE)))
-    }
 }

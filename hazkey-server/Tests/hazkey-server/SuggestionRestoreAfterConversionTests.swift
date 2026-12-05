@@ -11,7 +11,8 @@ import XCTest
 /// [Space]は同じ読みを通常変換へ切り替えるため、サーバは変換エンジンへ予測なしの要求 (requireJapanesePredictionがdisabled) を渡す
 ///
 /// 変換エンジンがこの要求でセッションの予測候補のキャッシュを消すと、続く[Esc]のサジェスト要求で[Space]の前の予測候補が戻らない
-final class SuggestionRestoreAfterConversionTests: XCTestCase {
+final class SuggestionRestoreAfterConversionTests: HazkeyTestCase {
+
     /// テストごとに復元する環境変数
     private let environmentVariables = [
         "XDG_DATA_HOME",
@@ -23,77 +24,10 @@ final class SuggestionRestoreAfterConversionTests: XCTestCase {
     ]
 
     /// テスト開始前の環境変数の値
-    private var originalEnvironment: [String: String?] = [:]
 
     /// テスト用の一時ディレクトリ
-    private var temporaryDirectory: URL?
 
     /// テストのセットアップに失敗した理由
-    private enum SetupError: Error {
-        /// 環境変数を設定できなかった
-        case setFailed(String)
-
-        /// 一時ディレクトリのパスを解決できなかった
-        case missingPath(String)
-    }
-
-    override func setUpWithError() throws {
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory),
-                withIntermediateDirectories: true
-            )
-        }
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("config/hazkey-community"),
-            withIntermediateDirectories: true
-        )
-
-        let paths = [
-            "XDG_DATA_HOME": "data",
-            "XDG_CONFIG_HOME": "config",
-            "XDG_CACHE_HOME": "cache",
-            "XDG_RUNTIME_DIR": "runtime",
-            "XDG_STATE_HOME": "state",
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            if variable == "HAZKEY_DICTIONARY" {
-                let dictionaryPath = URL(fileURLWithPath: #filePath)
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("azooKey_dictionary_storage/Dictionary", isDirectory: true)
-                guard setenv(variable, dictionaryPath.path, 1) == 0 else {
-                    throw SetupError.setFailed(variable)
-                }
-                continue
-            }
-            guard let directory = paths[variable] else {
-                throw SetupError.missingPath(variable)
-            }
-            guard setenv(variable, root.appendingPathComponent(directory).path, 1) == 0 else {
-                throw SetupError.setFailed(variable)
-            }
-        }
-        temporaryDirectory = root
-    }
-
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                setenv(variable, value, 1)
-            } else {
-                unsetenv(variable)
-            }
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
-
     /// [Space]の前後でサジェスト候補が同じ並びで復元されることを検証する
     ///
     /// 読みを1文字ずつ入力し、各打鍵でサジェストを要求したときの最後の候補一覧を記録する

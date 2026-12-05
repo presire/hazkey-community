@@ -4,35 +4,7 @@ import XCTest
 
 @testable import hazkey_server
 
-final class ZenzaiToggleTests: XCTestCase {
-    private var originalConfigHome: String?
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        originalConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "hazkey-zenzai-toggle-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard setenv("XDG_CONFIG_HOME", directory.path, 1) == 0 else {
-            throw ZenzaiToggleTestError.environmentUpdateFailed
-        }
-        temporaryDirectory = directory
-    }
-
-    override func tearDownWithError() throws {
-        if let originalConfigHome {
-            guard setenv("XDG_CONFIG_HOME", originalConfigHome, 1) == 0 else {
-                throw ZenzaiToggleTestError.environmentUpdateFailed
-            }
-        } else {
-            guard unsetenv("XDG_CONFIG_HOME") == 0 else {
-                throw ZenzaiToggleTestError.environmentUpdateFailed
-            }
-        }
-        if let temporaryDirectory {
-            try FileManager.default.removeItem(at: temporaryDirectory)
-        }
-    }
+final class ZenzaiToggleTests: HazkeyTestCase {
 
     func testToggleZenzaiPersistsActiveProfileAndChangesGeneratedMode() throws {
         // 前提: Zenzaiが有効で、利用可能なモデルを持つアクティブプロファイル
@@ -89,6 +61,3 @@ final class ZenzaiToggleTests: XCTestCase {
     }
 }
 
-private enum ZenzaiToggleTestError: Error {
-    case environmentUpdateFailed
-}

@@ -165,26 +165,22 @@ class ServerConnectorIoTest : public QObject {
     Q_OBJECT
 
    private slots:
-    /** @brief 生きている相手へ全バイトを書き込める */
-    void writeAllDeliversBytesToLivePeer();
-    /** @brief 相手が閉じたソケットへの書込は、SIGPIPEでプロセスを終了させずfalseを返す */
+    /** @brief 生きている相手への書込は成功し、閉じた相手への書込はSIGPIPEで終了せずfalseを返す */
     void writeAllFailsWithoutSigpipeWhenPeerClosed();
     /** @brief 相手が読まず送信バッファが満杯の非ブロッキングソケットでは、期限でfalseを返す */
     void writeAllHonoursDeadlineOnFullBuffer();
     /** @brief サーバ起動パスは configure 時に確定した絶対パスで、PATH検索に依存しない */
     void serverExecutablePathIsAbsolute();
-    /** @brief 実行中のRPCがなくても [cancelPendingTransaction] は安全に呼べ、何度呼んでも同じ (冪等) である */
-    void cancelWithoutTransactionIsSafeAndIdempotent();
-    /** @brief [cancelPendingTransaction] の後に開始する全RPCは、接続試行をせず直ちに失敗する (作業スレッド開始前の中断が失われない) */
-    void cancelBeforeRpcFailsWithoutConnecting();
-    /** @brief [beginSession] の後で [cancelPendingTransaction] を呼ぶと、続くセッションRPCと再接続が直ちに失敗する */
-    void cancelBetweenSessionRpcsFailsFollowUpCalls();
+    /** @brief 中断の有無 (RPC前 / セッション中) ごとの入力条件を用意する */
+    void cancelBlocksFollowUpCalls_data();
+    /** @brief [cancelPendingTransaction] の後に開始する全RPCは、接続試行をせず直ちに失敗する */
+    void cancelBlocksFollowUpCalls();
     /** @brief RPC終了後はソケットの追跡が外れており、再利用されたfdに対して [cancelPendingTransaction] が shutdown を呼ばない */
     void cancelDoesNotTouchReusedDescriptorAfterRpc();
-    /** @brief 応答しない相手への一時接続RPC ([getConfig]) を [cancelPendingTransaction] が直ちに打ち切る */
-    void cancelInterruptsUnresponsiveTransact();
-    /** @brief 応答しない相手へのセッションRPC ([getConfigInSession]) も同様に打ち切る */
-    void cancelInterruptsUnresponsiveSessionCall();
+    /** @brief 応答しないRPCの種別 (一時接続 / セッション) を用意する */
+    void cancelInterruptsUnresponsiveRpc_data();
+    /** @brief 応答しない相手へのRPCを [cancelPendingTransaction] が直ちに打ち切る */
+    void cancelInterruptsUnresponsiveRpc();
 
    private:
     /**
@@ -194,19 +190,6 @@ class ServerConnectorIoTest : public QObject {
     void verifyCancelReturnsQuickly(bool useSession);
 };
 
-void ServerConnectorIoTest::writeAllDeliversBytesToLivePeer() {
-    int fds[2];
-    QCOMPARE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-    const char payload[] = "hazkey";
-    QVERIFY(writeAll(fds[0], payload, sizeof(payload), deadlineAfter(1000)));
-    std::array<char, sizeof(payload)> received{};
-    QCOMPARE(read(fds[1], received.data(), received.size()),
-             static_cast<ssize_t>(sizeof(payload)));
-    QCOMPARE(QByteArray(received.data(), sizeof(payload) - 1), QByteArray("hazkey"));
-    close(fds[0]);
-    close(fds[1]);
-}
-
 void ServerConnectorIoTest::writeAllFailsWithoutSigpipeWhenPeerClosed() {
     // SIG_IGNではなく数えるだけのハンドラを使い、SIGPIPEが配送されたかどうかを観測する
     SigpipeHandlerScope scope;
@@ -214,13 +197,22 @@ void ServerConnectorIoTest::writeAllFailsWithoutSigpipeWhenPeerClosed() {
 
     int fds[2];
     QCOMPARE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+
+    // 対照1: 生きている相手には全バイトが届く
+    const char live[] = "hazkey";
+    QVERIFY(writeAll(fds[0], live, sizeof(live), deadlineAfter(1000)));
+    std::array<char, sizeof(live)> received{};
+    QCOMPARE(read(fds[1], received.data(), received.size()),
+             static_cast<ssize_t>(sizeof(live)));
+    QCOMPARE(QByteArray(received.data(), sizeof(live) - 1), QByteArray("hazkey"));
+
     close(fds[1]);
 
     const char payload[] = "payload";
     QVERIFY(!writeAll(fds[0], payload, sizeof(payload), deadlineAfter(1000)));
     QCOMPARE(static_cast<int>(sigpipeCount), 0);
 
-    // 対照: 通常のwrite()は同じ状況でSIGPIPEを配送する。テストが検出力を持つことの確認
+    // 対照2: 通常のwrite()は同じ状況でSIGPIPEを配送する。テストが検出力を持つことの確認
     const ssize_t plain = write(fds[0], payload, sizeof(payload));
     QCOMPARE(plain, static_cast<ssize_t>(-1));
     QCOMPARE(errno, EPIPE);
@@ -253,62 +245,51 @@ void ServerConnectorIoTest::serverExecutablePathIsAbsolute() {
     QVERIFY2(path.endsWith(QStringLiteral("/hazkey-community-server")), qPrintable(path));
 }
 
-void ServerConnectorIoTest::cancelWithoutTransactionIsSafeAndIdempotent() {
-    ServerConnector connector;
-    connector.cancelPendingTransaction();
-    connector.cancelPendingTransaction();
-    connector.cancelPendingTransaction();
+void ServerConnectorIoTest::cancelBlocksFollowUpCalls_data() {
+    QTest::addColumn<bool>("useSession");
+    QTest::newRow("before any rpc") << false;
+    QTest::newRow("between session rpcs") << true;
 }
 
-void ServerConnectorIoTest::cancelBeforeRpcFailsWithoutConnecting() {
+void ServerConnectorIoTest::cancelBlocksFollowUpCalls() {
+    QFETCH(bool, useSession);
+
     SilentServer server;
     QVERIFY(server.ready());
 
     ServerConnector connector;
-    // 作業スレッドが開始する前 (RPC未実行) の中断
+    if (useSession) {
+        QVERIFY(connector.beginSession());
+        QVERIFY(server.acceptClient(2000));
+    }
+
+    // 作業スレッドが開始する前、または [beginSession] の直後に閉じられた状況
     connector.cancelPendingTransaction();
 
     const auto start = std::chrono::steady_clock::now();
-    QVERIFY(!connector.getConfig().has_value());
-    QVERIFY(!connector.getDefaultProfile().has_value());
-    QVERIFY(!connector.reloadZenzaiModel());
-    QVERIFY(!connector.clearAllHistory("default"));
-    QVERIFY(!connector.beginSession());
-    QVERIFY_EXCEPTION_THROWN(
-        connector.setCurrentConfig(hazkey::config::CurrentConfig()),
-        std::runtime_error);
+    if (useSession) {
+        QVERIFY(!connector.getDefaultProfileInSession().has_value());
+        QVERIFY(!connector.getConfigInSession().has_value());
+        QVERIFY(!connector.reloadZenzaiModelInSession());
+        QVERIFY(!connector.beginSession());
+    } else {
+        QVERIFY(!connector.getConfig().has_value());
+        QVERIFY(!connector.getDefaultProfile().has_value());
+        QVERIFY(!connector.reloadZenzaiModel());
+        QVERIFY(!connector.clearAllHistory("default"));
+        QVERIFY(!connector.beginSession());
+        QVERIFY_EXCEPTION_THROWN(
+            connector.setCurrentConfig(hazkey::config::CurrentConfig()),
+            std::runtime_error);
+    }
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
     // 接続リトライ (8回x250ms) やサーバ起動の待ちに入らず、直ちに戻る
     QVERIFY2(elapsed.count() < 500,
              qPrintable(QStringLiteral("elapsed=%1ms").arg(elapsed.count())));
-    // 待ち受けソケットには接続が一度も来ていない
+    // 待ち受けソケットには新しい接続が来ていない
     QVERIFY(!server.acceptClient(200));
-}
-
-void ServerConnectorIoTest::cancelBetweenSessionRpcsFailsFollowUpCalls() {
-    SilentServer server;
-    QVERIFY(server.ready());
-
-    ServerConnector connector;
-    QVERIFY(connector.beginSession());
-    QVERIFY(server.acceptClient(2000));
-
-    // [MainWindow::onResetConfiguration] の [beginSession] の直後に閉じられた状況
-    connector.cancelPendingTransaction();
-
-    const auto start = std::chrono::steady_clock::now();
-    QVERIFY(!connector.getDefaultProfileInSession().has_value());
-    QVERIFY(!connector.getConfigInSession().has_value());
-    QVERIFY(!connector.reloadZenzaiModelInSession());
-    QVERIFY(!connector.beginSession());
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start);
-    QVERIFY2(elapsed.count() < 500,
-             qPrintable(QStringLiteral("elapsed=%1ms").arg(elapsed.count())));
-    // 再接続も試みていない
-    QVERIFY(!server.acceptClient(200));
-    connector.endSession();
+    if (useSession) connector.endSession();
 }
 
 void ServerConnectorIoTest::cancelDoesNotTouchReusedDescriptorAfterRpc() {
@@ -389,12 +370,15 @@ void ServerConnectorIoTest::verifyCancelReturnsQuickly(bool useSession) {
     fresh.endSession();
 }
 
-void ServerConnectorIoTest::cancelInterruptsUnresponsiveTransact() {
-    verifyCancelReturnsQuickly(false);
+void ServerConnectorIoTest::cancelInterruptsUnresponsiveRpc_data() {
+    QTest::addColumn<bool>("useSession");
+    QTest::newRow("transact") << false;
+    QTest::newRow("session call") << true;
 }
 
-void ServerConnectorIoTest::cancelInterruptsUnresponsiveSessionCall() {
-    verifyCancelReturnsQuickly(true);
+void ServerConnectorIoTest::cancelInterruptsUnresponsiveRpc() {
+    QFETCH(bool, useSession);
+    verifyCancelReturnsQuickly(useSession);
 }
 
 QTEST_GUILESS_MAIN(ServerConnectorIoTest)

@@ -186,52 +186,33 @@ final class LearningHistoryServerTests: XCTestCase {
         }
     }
 
-    func testHistoryFiltersByReadingSubstring() throws {
+    /// 読みの部分一致・ひらがなとカタカナの相互一致・表記の部分一致で絞り込む
+    func testHistoryFiltersByReadingAndWord() throws {
         try withTemporaryXDG { root in
             let state = makeState(memoryURL: root.appendingPathComponent("memory", isDirectory: true))
-            seed([
-                .init(word: "漢字", ruby: "カンジ", lcid: 10, rcid: 11, mid: 1, value: -5),
-                .init(word: "仮名", ruby: "カナ", lcid: 12, rcid: 13, mid: 1, value: -5),
-            ], in: state)
+            let entries: [DicdataElement] = [
+                DicdataElement(word: "漢字", ruby: "カンジ", lcid: 10, rcid: 11, mid: 1, value: -5),
+                DicdataElement(word: "仮名", ruby: "カナ", lcid: 12, rcid: 13, mid: 1, value: -5),
+                DicdataElement(word: "切符", ruby: "キリン", lcid: 14, rcid: 15, mid: 1, value: -5),
+                DicdataElement(word: "東京都", ruby: "トウキョウト", lcid: 16, rcid: 17, mid: 1, value: -5),
+                DicdataElement(word: "京都府", ruby: "キョウトフ", lcid: 18, rcid: 19, mid: 1, value: -5),
+            ]
+            seed(entries, in: state)
 
-            let response = try send(historyRequest(query: "ンジ"), to: state)
-
-            XCTAssertEqual(response.status, .success)
-            XCTAssertEqual(response.getLearningHistoryResult.entries.map(\.word), ["漢字"])
-            XCTAssertEqual(response.getLearningHistoryResult.totalCount, 1)
-        }
-    }
-
-    func testGetLearningHistoryMatchesHiraganaQueryAgainstKatakanaReading() throws {
-        try withTemporaryXDG { root in
-            let state = makeState(memoryURL: root.appendingPathComponent("memory", isDirectory: true))
-            seed([.init(word: "切符", ruby: "キリン", lcid: 10, rcid: 11, mid: 1, value: -5)], in: state)
-
-            let response = try send(historyRequest(query: "きりん"), to: state)
-
-            XCTAssertEqual(response.status, .success)
-            XCTAssertEqual(response.getLearningHistoryResult.entries.map(\.word), ["切符"])
-            XCTAssertEqual(response.getLearningHistoryResult.totalCount, 1)
-        }
-    }
-
-    func testGetLearningHistoryMatchesKatakanaQueryAgainstHiraganaReading() throws {
-        XCTAssertTrue(learningHistoryMatches(query: "キリン", reading: "きりん", word: "切符"))
-    }
-
-    func testHistoryFiltersByWordSubstring() throws {
-        try withTemporaryXDG { root in
-            let state = makeState(memoryURL: root.appendingPathComponent("memory", isDirectory: true))
-            seed([
-                .init(word: "東京都", ruby: "トウキョウト", lcid: 10, rcid: 11, mid: 1, value: -5),
-                .init(word: "京都府", ruby: "キョウトフ", lcid: 12, rcid: 13, mid: 1, value: -5),
-            ], in: state)
-
-            let response = try send(historyRequest(query: "京都府"), to: state)
-
-            XCTAssertEqual(response.status, .success)
-            XCTAssertEqual(response.getLearningHistoryResult.entries.map(\.word), ["京都府"])
-            XCTAssertEqual(response.getLearningHistoryResult.totalCount, 1)
+            let rows: [(query: String, expected: [String])] = [
+                ("ンジ", ["漢字"]),
+                ("きりん", ["切符"]),
+                ("キリン", ["切符"]),
+                ("京都府", ["京都府"]),
+            ]
+            for row in rows {
+                let response = try send(historyRequest(query: row.query), to: state)
+                let result = response.getLearningHistoryResult
+                XCTAssertEqual(response.status, .success, row.query)
+                XCTAssertEqual(result.entries.map(\.word), row.expected, row.query)
+                XCTAssertEqual(result.totalCount, UInt32(0) + UInt32(row.expected.count), row.query)
+            }
+            XCTAssertTrue(learningHistoryMatches(query: "キリン", reading: "きりん", word: "切符"))
         }
     }
 

@@ -14,7 +14,18 @@ import XCTest
 ///
 /// - Note: 修正はAzooKeyConverterフォーク (presire/AzooKeyKanaKanjiConverter、hazkeyブランチ、コミットID: 7d38b85) の
 ///         Kana2Kanji.getPredictionCandidatesにあり、フォーク側のテストはHazkeyTrailingRomanUserDictionaryTests.swiftにある
-final class UserDictionaryTrailingRomanTests: XCTestCase {
+final class UserDictionaryTrailingRomanTests: HazkeyTestCase {
+    override func prepareSandbox() throws {
+        // 列は読み、表記、コメント、品詞の順 (user_dictionary.tsvの形式)
+        let tsv = temporaryDirectory.appendingPathComponent("config/hazkey-community/user_dictionary.tsv")
+        try """
+            ばん\t登録版\tregression test\tnoun
+            らん\t登録蘭\tregression test\tnoun
+            ばんぐみ\t登録番組\tregression test\tnoun
+
+            """.write(to: tsv, atomically: true, encoding: .utf8)
+    }
+
     /// テスト中に差し替え、終了時に元へ戻す環境変数の一覧
     ///
     /// XDG系の変数で設定・学習データの保存先を一時ディレクトリへ隔離し、HAZKEY_DICTIONARYでシステム辞書の場所を指定する
@@ -27,18 +38,9 @@ final class UserDictionaryTrailingRomanTests: XCTestCase {
         "HAZKEY_DICTIONARY",
     ]
     /// 差し替える前の環境変数の値 (未設定の変数はnil)
-    private var originalEnvironment: [String: String?] = [:]
     /// テストごとに作成する一時ディレクトリ (終了時に削除する)
-    private var temporaryDirectory: URL?
 
     /// テスト環境の準備に失敗した場合のエラー
-    private enum SetupError: Error {
-        /// setenvによる環境変数の設定に失敗した (関連値は変数名)
-        case setFailed(String)
-        /// 環境変数に対応する一時ディレクトリ名が定義されていない (関連値は変数名)
-        case missingPath(String)
-    }
-
     /// 一時ディレクトリと環境変数を準備し、ユーザ辞書を書き出す
     ///
     /// ユーザ辞書には、読み「ばん」「らん」「ばんぐみ」の語を登録する
@@ -46,72 +48,9 @@ final class UserDictionaryTrailingRomanTests: XCTestCase {
     /// 「登録番組」は「ばn」から予測候補として出ることを確かめるための語である
     ///
     /// - Throws: ディレクトリの作成、環境変数の設定、ユーザ辞書の書き込みに失敗した場合
-    override func setUpWithError() throws {
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
-        }
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("config/hazkey-community"), withIntermediateDirectories: true)
-
-        let paths = [
-            "XDG_DATA_HOME": "data",
-            "XDG_CONFIG_HOME": "config",
-            "XDG_CACHE_HOME": "cache",
-            "XDG_RUNTIME_DIR": "runtime",
-            "XDG_STATE_HOME": "state",
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            if variable == "HAZKEY_DICTIONARY" {
-                let dictionaryPath = URL(fileURLWithPath: #filePath)
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("azooKey_dictionary_storage/Dictionary", isDirectory: true)
-                guard setenv(variable, dictionaryPath.path, 1) == 0 else {
-                    throw SetupError.setFailed(variable)
-                }
-                continue
-            }
-            guard let directory = paths[variable] else {
-                throw SetupError.missingPath(variable)
-            }
-            guard setenv(variable, root.appendingPathComponent(directory).path, 1) == 0 else {
-                throw SetupError.setFailed(variable)
-            }
-        }
-        temporaryDirectory = root
-
-        // 列は読み、表記、コメント、品詞の順 (user_dictionary.tsvの形式)
-        let tsv = root.appendingPathComponent("config/hazkey-community/user_dictionary.tsv")
-        try """
-            ばん\t登録版\tregression test\tnoun
-            らん\t登録蘭\tregression test\tnoun
-            ばんぐみ\t登録番組\tregression test\tnoun
-
-            """
-            .write(to: tsv, atomically: true, encoding: .utf8)
-    }
-
     /// 環境変数を元に戻し、一時ディレクトリを削除する
     ///
     /// - Note: 一時ディレクトリの削除に失敗しても、テストは失敗させない
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                setenv(variable, value, 1)
-            } else {
-                unsetenv(variable)
-            }
-        }
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
-
     /// 予測候補を表示する設定で、新しい組成を開始した接続を作成する
     ///
     /// ニューラル変換 (Zenzai) は無効にし、変換エンジンの辞書だけで候補を作る

@@ -40,49 +40,39 @@ final class BackendProbeTests: XCTestCase {
 
     // MARK: Vulkan環境変数の上書き判定
 
-    func testVulkanEnvOverridePresentTrueForEachKnownVariable() {
+    func testVulkanEnvOverrideTable() {
         for variable in vulkanOverrideEnvironmentVariables {
             XCTAssertTrue(
                 vulkanEnvOverridePresent(in: [variable: "anything"]),
                 "\(variable) should be recognized as a Vulkan override")
         }
-    }
-
-    func testVulkanEnvOverridePresentFalseWithoutKnownVariables() {
         XCTAssertFalse(vulkanEnvOverridePresent(in: [:]))
         XCTAssertFalse(vulkanEnvOverridePresent(in: ["PATH": "/usr/bin", "HOME": "/home/x"]))
     }
 
     // MARK: バックエンドプローブの安全な実行
 
-    func testProbeSuccessOnCleanExit() {
-        let outcome = probeVulkanBackendsSafely(
-            executablePath: "/bin/sh", arguments: ["-c", "exit 0"])
-        XCTAssertEqual(outcome, .success)
-    }
-
-    func testProbeFailedExitOnNonZeroExit() {
-        let outcome = probeVulkanBackendsSafely(
-            executablePath: "/bin/sh", arguments: ["-c", "exit 3"])
-        XCTAssertEqual(outcome, .failedExit(code: 3))
-    }
-
-    func testProbeCrashedOnSignal() {
-        let outcome = probeVulkanBackendsSafely(
-            executablePath: "/bin/sh", arguments: ["-c", "kill -ILL $$"])
-        XCTAssertEqual(outcome, .crashed(signal: SIGILL))
-    }
-
-    func testProbeTimedOutWhenChildHangs() {
-        let outcome = probeVulkanBackendsSafely(
-            executablePath: "/bin/sh", arguments: ["-c", "sleep 30"], timeoutSeconds: 0.3)
-        XCTAssertEqual(outcome, .timedOut)
-    }
-
-    func testProbeSpawnFailedOnMissingExecutable() {
-        let outcome = probeVulkanBackendsSafely(executablePath: "/nonexistent/hazkey-probe-fixture")
-        guard case .spawnFailed = outcome else {
-            return XCTFail("expected .spawnFailed, got \(outcome)")
+    func testProbeOutcomesTable() {
+        let cases: [(name: String, path: String, arguments: [String], timeout: Double, expected: BackendProbeOutcome)] = [
+            ("正常終了", "/bin/sh", ["-c", "exit 0"], 5, .success),
+            ("非ゼロ終了", "/bin/sh", ["-c", "exit 3"], 5, .failedExit(code: 3)),
+            ("シグナル", "/bin/sh", ["-c", "kill -ILL $$"], 5, .crashed(signal: SIGILL)),
+            ("タイムアウト", "/bin/sh", ["-c", "sleep 30"], 0.3, .timedOut),
+        ]
+        for testCase in cases {
+            let outcome = probeVulkanBackendsSafely(
+                executablePath: testCase.path,
+                arguments: testCase.arguments,
+                timeoutSeconds: testCase.timeout)
+            XCTAssertEqual(outcome, testCase.expected, testCase.name)
+        }
+        guard case .spawnFailed = probeVulkanBackendsSafely(
+            executablePath: "/nonexistent/hazkey-probe-fixture") else {
+            return XCTFail("expected .spawnFailed for a missing executable")
+        }
+        guard case .spawnFailed = probeVulkanBackendsSafely(
+            executablePath: "/bin/sh", arguments: ["-c", "exit 0\0exit 1"]) else {
+            return XCTFail("Expected argument validation failure")
         }
     }
 
@@ -118,13 +108,6 @@ final class BackendProbeTests: XCTestCase {
             var status: Int32 = 0
             XCTAssertEqual(waitpid(pid, &status, WNOHANG), -1)
             XCTAssertEqual(errno, ECHILD)
-        }
-    }
-
-    func testProbeRejectsNulArgumentWithoutSpawning() {
-        guard case .spawnFailed = probeVulkanBackendsSafely(
-            executablePath: "/bin/sh", arguments: ["-c", "exit 0\0exit 1"]) else {
-            return XCTFail("Expected argument validation failure")
         }
     }
 
@@ -166,11 +149,9 @@ final class BackendProbeTests: XCTestCase {
             "GGML_BACKEND_DIR (build/bin など libggml-cpu を含むディレクトリ) を指定した場合だけ実行する")
     }
 
-    /// 利用者がVulkan環境変数を指定している場合は、安全確認の子プロセスを起動せず、利用者の指定を信頼する
+    /// 利用者がVulkan環境変数を指定していれば子プロセスを起動しない
     ///
-    /// 子プロセスを起動していないことは、プローブ結果が[nil]であること (起動すれば必ず何らかの結果が返る) で確かめる
-    ///
-    /// 存在しないICDを指定するため、実GPUを使う意図はない (ただしVulkanローダーが呼ばれないことまでは保証しない)
+    /// プローブ結果が[nil]であることで起動していないことを確かめる
     func testLoadDevicesSafelySkipsProbeWhenVulkanOverrideIsSet() throws {
         try requireGGMLBackendDirectory()
         let result = withVulkanEnvironment(["VK_ICD_FILENAMES": "/nonexistent/hazkey-test-icd.json"]) {
@@ -181,13 +162,9 @@ final class BackendProbeTests: XCTestCase {
         XCTAssertTrue(result.devices.contains { $0.type == .cpu }, "CPUデバイスが列挙されるはず")
     }
 
-    /// 環境変数の指定が無く、安全確認の子プロセスが失敗した場合は、CPUデバイスだけを返し、フォールバックを通知する
+    /// 環境変数が無くプローブが失敗したらCPUだけを返してフォールバックを通知する
     ///
-    /// テストの実行ファイルはサーバ専用の[--probe-backends]を受け付けず、非ゼロ終了またはシグナルで終わる
-    ///
-    /// ここで確かめるのは「失敗の結果をCPU専用の列挙へ結び付ける分岐」であり、Vulkanローダーが読み込まれないこと自体は保証しない
-    ///
-    /// (GGMLの登録先はプロセス共有であり、他のテストが先にVulkanを登録していても、返す一覧にはCPUだけが残ることを検査する)
+    /// テスト実行ファイルは[--probe-backends]を受け付けず失敗する
     func testLoadDevicesSafelyFallsBackToCPUOnlyWhenProbeFails() throws {
         try requireGGMLBackendDirectory()
         let result = withVulkanEnvironment([:]) { loadZenzaiDevicesSafely() }
@@ -201,24 +178,12 @@ final class BackendProbeTests: XCTestCase {
             "フォールバック後はCPU以外のデバイスを返さない: \(result.devices.map(\.name))")
     }
 
-    // MARK: 実行中バイナリのパス取得
-
-    func testResolveSelfExecutablePathReturnsNonEmptyPath() {
-        let path = resolveSelfExecutablePath()
-        XCTAssertNotNil(path)
-        XCTAssertFalse(path?.isEmpty ?? true)
-    }
-
     // MARK: GPUフォールバックの有効判定
 
-    func testGPUFallbackActiveForUnsafeOutcomes() {
-        XCTAssertTrue(zenzaiGPUFallbackActive(.crashed(signal: SIGILL)))
-        XCTAssertTrue(zenzaiGPUFallbackActive(.failedExit(code: 1)))
-        XCTAssertTrue(zenzaiGPUFallbackActive(.timedOut))
-        XCTAssertTrue(zenzaiGPUFallbackActive(.spawnFailed("reason")))
-    }
-
-    func testGPUFallbackInactiveForSafeOrUnhandledOutcomes() {
+    func testGPUFallbackActiveTable() {
+        for outcome in [BackendProbeOutcome.crashed(signal: SIGILL), .failedExit(code: 1), .timedOut, .spawnFailed("reason")] {
+            XCTAssertTrue(zenzaiGPUFallbackActive(outcome), "\(outcome) should trigger the fallback")
+        }
         XCTAssertFalse(zenzaiGPUFallbackActive(nil))
         XCTAssertFalse(zenzaiGPUFallbackActive(.success))
     }

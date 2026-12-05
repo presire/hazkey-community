@@ -3,123 +3,71 @@ import XCTest
 
 @testable import hazkey_server
 
+/// ユーザ辞書TSVの行解釈と、品詞からCIDへの対応を検証する
 final class UserDictionaryParsingTests: XCTestCase {
-  func testParseLineReadsPersonPosWithComment() {
-    let entry = UserDictionary.parseLine("たろう\t太郎\t私の名前\tperson")
+    /// 品詞トークンからCID・MID・読みを決める
+    ///
+    /// 未知のトークンと省略は名詞へ寄せ、大文字小文字は区別しない
+    func testPosTableMapsCidAndRuby() {
+        let rows: [(line: String, pos: String, lcid: Int, ruby: String, comment: String)] = [
+            ("たろう\t太郎\t私の名前\tperson", "person", 1289, "タロウ", "私の名前"),
+            ("はし\t橋", "noun", 1288, "ハシ", ""),
+            ("なまえ\t名前\t\tplace", "place", 1293, "ナマエ", ""),
+            ("なまえ\t名前\t\tPERSON", "person", 1289, "ナマエ", ""),
+            ("x\ty\t\txyz", "noun", 1288, "x", ""),
+            ("ひらがな\t平仮名", "noun", 1288, "ヒラガナ", ""),
+        ]
+        for row in rows {
+            let entry = UserDictionary.parseLine(row.line)
+            XCTAssertEqual(entry?.pos, row.pos, row.line)
+            XCTAssertEqual(entry?.comment, row.comment, row.line)
+            let element = entry?.toDicdataElement()
+            XCTAssertEqual(element?.lcid, row.lcid, row.line)
+            XCTAssertEqual(element?.rcid, row.lcid, row.line)
+            XCTAssertEqual(element?.mid, 501, row.line)
+            XCTAssertEqual(element?.ruby, row.ruby, row.line)
+        }
+    }
 
-    XCTAssertNotNil(entry)
-    XCTAssertEqual(entry?.reading, "たろう")
-    XCTAssertEqual(entry?.word, "太郎")
-    XCTAssertEqual(entry?.comment, "私の名前")
-    XCTAssertEqual(entry?.pos, "person")
-  }
+    /// コメント行・空行・1列だけの行は辞書に加えない
+    func testParseLineReturnsNilForNonEntries() {
+        for line in ["# comment", "", "onlyonecol"] {
+            XCTAssertNil(UserDictionary.parseLine(line), line)
+        }
+    }
 
-  func testParseLineDefaultsToNounForThreeColumnLine() {
-    let entry = UserDictionary.parseLine("はし\t橋")
+    /// 動詞は検出した品詞の活用形を基本形込みで展開する
+    ///
+    /// 基本形には旧来の固定値772ではなく、検出したCIDを使う
+    func testVerbOkiruConjugatesAsIchidan() {
+        let entry = UserDictionary.parseLine("おきる\t起きる\t\tverb")
 
-    XCTAssertNotNil(entry)
-    XCTAssertEqual(entry?.pos, "noun")
-  }
+        XCTAssertNotNil(entry)
+        XCTAssertEqual(entry?.comment, "")
+        let baseElement = entry?.toDicdataElement()
+        XCTAssertEqual(baseElement?.lcid, 619)
+        XCTAssertEqual(baseElement?.rcid, 619)
+        XCTAssertEqual(entry?.expandedDicdataElements().count, 9)
+    }
 
-  func testNounMapsToProperNounCid() {
-    let element = UserDictionary.parseLine("はし\t橋")?.toDicdataElement()
+    /// 名詞は活用せず単一の要素へ展開する
+    func testNounExpandedProducesSingleElement() {
+        let entry = UserDictionary.parseLine("はし\t橋")
+        XCTAssertEqual(entry?.expandedDicdataElements().count, 1)
+    }
 
-    XCTAssertNotNil(element)
-    XCTAssertEqual(element?.lcid, 1288)
-    XCTAssertEqual(element?.rcid, 1288)
-    XCTAssertEqual(element?.mid, 501)
-    XCTAssertEqual(element?.ruby, "ハシ")
-  }
-
-  func testVerbOkiruConjugatesAsIchidan() {
-    let entry = UserDictionary.parseLine("おきる\t起きる\t\tverb")
-
-    XCTAssertNotNil(entry)
-    XCTAssertEqual(entry?.comment, "")
-    // 基本形には旧来のハードコードされた772ではなく、検出した一段 CID (619) を使用する
-    let baseElement = entry?.toDicdataElement()
-    XCTAssertEqual(baseElement?.lcid, 619)
-    XCTAssertEqual(baseElement?.rcid, 619)
-    // 展開により9形態を生成する (活用形8つ + 基本形1つ)
-    let forms = entry?.expandedDicdataElements()
-    XCTAssertEqual(forms?.count, 9)
-  }
-
-  func testPlaceMapsToPlaceCid() {
-    let element = UserDictionary.parseLine("なまえ\t名前\t\tplace")?.toDicdataElement()
-
-    XCTAssertNotNil(element)
-    XCTAssertEqual(element?.lcid, 1293)
-    XCTAssertEqual(element?.rcid, 1293)
-  }
-
-  func testPosTokenIsCaseInsensitive() {
-    let entry = UserDictionary.parseLine("なまえ\t名前\t\tPERSON")
-
-    XCTAssertNotNil(entry)
-    XCTAssertEqual(entry?.pos, "person")
-    let element = entry?.toDicdataElement()
-    XCTAssertEqual(element?.lcid, 1289)
-    XCTAssertEqual(element?.rcid, 1289)
-  }
-
-  func testUnknownPosTokenFallsBackToNoun() {
-    let entry = UserDictionary.parseLine("x\ty\t\txyz")
-
-    XCTAssertNotNil(entry)
-    XCTAssertEqual(entry?.pos, "noun")
-    let element = entry?.toDicdataElement()
-    XCTAssertEqual(element?.lcid, 1288)
-    XCTAssertEqual(element?.rcid, 1288)
-  }
-
-  func testParseLineReturnsNilForCommentLine() {
-    XCTAssertNil(UserDictionary.parseLine("# comment"))
-  }
-
-  func testParseLineReturnsNilForEmptyLine() {
-    XCTAssertNil(UserDictionary.parseLine(""))
-  }
-
-  func testParseLineReturnsNilForSingleColumnLine() {
-    XCTAssertNil(UserDictionary.parseLine("onlyonecol"))
-  }
-
-  func testRubyIsConvertedToKatakana() {
-    let element = UserDictionary.parseLine("ひらがな\t平仮名")?.toDicdataElement()
-
-    XCTAssertEqual(element?.ruby, "ヒラガナ")
-  }
-
-  func testVerbExpandedFormsForHashiru() {
-    let entry = UserDictionary.parseLine("はしる\t走る\t\tverb")
-    let forms = entry?.expandedDicdataElements()
-    // はしるの直前のかな「し」はイ段に含まれるため、一段 (619) と誤検出される
-    // 既知の制限
-    // 一段は活用形8つ + 基本形1つ、計9形態を生成する
-    XCTAssertEqual(forms?.count, 9)
-    // 基本形の走るが含まれること
-    XCTAssertTrue(forms?.contains(where: { $0.word == "走る" }) ?? false)
-  }
-
-  func testNounExpandedProducesSingleElement() {
-    let entry = UserDictionary.parseLine("はし\t橋")
-    let forms = entry?.expandedDicdataElements()
-    XCTAssertEqual(forms?.count, 1)
-  }
-
-  func testUserDictionaryToDicdataElementsFlatMaps() {
-    // エントリを直接構築する
-    // "XDG_CONFIG_HOME"を読む"defaultPath()"には依存しない
-    let lines = [
-      "はし\t橋",
-      "はしる\t走る\t\tverb",
-      "ねこ\t猫",
-    ]
-    let entries = lines.compactMap { UserDictionary.parseLine($0) }
-    XCTAssertEqual(entries.count, 3)
-    let elements = entries.flatMap { $0.expandedDicdataElements() }
-    // noun(1) + verb(9、一段への誤分類) + noun(1) = 11
-    XCTAssertEqual(elements.count, 11)
-  }
+    /// 複数エントリの展開結果を連結する
+    ///
+    /// 名詞2件と一段と誤分類される動詞1件で11要素になる
+    func testUserDictionaryToDicdataElementsFlatMaps() {
+        let lines = [
+            "はし\t橋",
+            "はしる\t走る\t\tverb",
+            "ねこ\t猫",
+        ]
+        let entries = lines.compactMap { UserDictionary.parseLine($0) }
+        XCTAssertEqual(entries.count, 3)
+        let elements = entries.flatMap { $0.expandedDicdataElements() }
+        XCTAssertEqual(elements.count, 11)
+    }
 }

@@ -29,10 +29,13 @@
 #include <unistd.h>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -861,6 +864,66 @@ void commitCompositionReturnsResultOnlyWhenEchoMatches() {
  *
  * 遅延応答破棄と成功歴なしの強制再起動と成功直後の抑止再開を呼び出して、成功を報告する
  */
+/**
+ * @brief 性能証跡の出力先を差し替えて1回だけ要求を送る
+ * @param root 一時ランタイムディレクトリ
+ * @param evidencePath 性能証跡の出力先
+ */
+void sendEvidenceProbe(const std::string& root,
+                       const std::string& evidencePath) {
+    CHECK(setenv("HAZKEY_PERF_EVIDENCE", evidencePath.c_str(), 1) == 0);
+    CHECK(setenv("XDG_RUNTIME_DIR", root.c_str(), 1) == 0);
+    const std::string socketPath = root + "/hazkey-community-server." +
+                                   std::to_string(getuid()) + ".sock";
+    DelayableFakeServer server(socketPath);
+    HazkeyServerConnector connector;
+    connector.inputChar("probe");
+}
+
+/**
+ * @brief 性能証跡の出力先がシンボリックリンクやFIFOでも追記せず停止しないことを検証する
+ *
+ * シンボリックリンクの参照先は書き換えず、FIFOは読み手なしでも期限内に処理を終えて置換しない
+ * @param root 検証用の一時ディレクトリ
+ */
+void testUnsafePerfEvidenceTargets(const std::string& root) {
+    const std::string symlinkPath = root + "/evidence-link.jsonl";
+    const std::string targetPath = root + "/evidence-target.jsonl";
+    const std::string fifoPath = root + "/evidence.fifo";
+    {
+        std::ofstream target(targetPath);
+        target << "sentinel\n";
+    }
+    assert(symlink(targetPath.c_str(), symlinkPath.c_str()) == 0);
+    sendEvidenceProbe(root, symlinkPath);
+    {
+        std::ifstream target(targetPath);
+        const std::string contents((std::istreambuf_iterator<char>(target)),
+                                   {});
+        assert(contents == "sentinel\n");
+    }
+    assert(std::filesystem::is_symlink(symlinkPath));
+
+    // 読み手のいないFIFOは通常のopenで停止するため、期限を置いて完了を確かめる
+    assert(mkfifo(fifoPath.c_str(), 0600) == 0);
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        alarm(5);
+        sendEvidenceProbe(root, fifoPath);
+        _exit(0);
+    }
+    int status = 0;
+    pid_t waited = -1;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    assert(waited == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    assert(std::filesystem::is_fifo(fifoPath));
+    std::cout << "[PASS] unsafe perf evidence targets\n";
+}
+
 int main() {
     // 検証Aではクライアントが閉じたソケットへ書き込むため、SIGPIPEを無視してEPIPEとして扱う
     signal(SIGPIPE, SIG_IGN);
@@ -875,6 +938,12 @@ int main() {
     writeFailureBranchesHonorTryConnect();
     saveWithoutReconnectStillSendsOnLiveConnection();
     commitCompositionReturnsResultOnlyWhenEchoMatches();
+
+    char evidenceTemplate[] = "/tmp/hazkey-perf-evidence-XXXXXX";
+    char* evidenceDir = mkdtemp(evidenceTemplate);
+    assert(evidenceDir != nullptr);
+    testUnsafePerfEvidenceTargets(evidenceDir);
+    std::filesystem::remove_all(evidenceDir);
 
     std::cout
         << "[PASS] hazkey_client_transact_safety_test: all scenarios green"

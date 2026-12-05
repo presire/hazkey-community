@@ -4,7 +4,8 @@ import XCTest
 
 @testable import hazkey_server
 
-final class OutputParityTests: XCTestCase {
+final class OutputParityTests: HazkeyTestCase {
+
     private let environmentVariables = [
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
@@ -13,63 +14,6 @@ final class OutputParityTests: XCTestCase {
         "XDG_STATE_HOME",
         "HAZKEY_DICTIONARY",
     ]
-    private var originalEnvironment: [String: String?] = [:]
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        let root = try TestTempRoot.make()
-        for directory in ["data", "config", "cache", "runtime", "state"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(directory, isDirectory: true),
-                withIntermediateDirectories: true)
-        }
-
-        let paths = [
-            "XDG_DATA_HOME": "data",
-            "XDG_CONFIG_HOME": "config",
-            "XDG_CACHE_HOME": "cache",
-            "XDG_RUNTIME_DIR": "runtime",
-            "XDG_STATE_HOME": "state",
-        ]
-        for variable in environmentVariables {
-            originalEnvironment[variable] = ProcessInfo.processInfo.environment[variable]
-            if variable == "HAZKEY_DICTIONARY" {
-                let dictionaryPath = URL(fileURLWithPath: #filePath)
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("azooKey_dictionary_storage/Dictionary", isDirectory: true)
-                guard setenv(variable, dictionaryPath.path, 1) == 0 else {
-                    throw EnvironmentError.setFailed(variable)
-                }
-                continue
-            }
-            guard let directory = paths[variable] else {
-                throw EnvironmentError.missingPath(variable)
-            }
-            guard setenv(variable, root.appendingPathComponent(directory).path, 1) == 0 else {
-                throw EnvironmentError.setFailed(variable)
-            }
-        }
-        temporaryDirectory = root
-    }
-
-    override func tearDownWithError() throws {
-        for variable in environmentVariables {
-            if let value = originalEnvironment[variable] ?? nil {
-                guard setenv(variable, value, 1) == 0 else {
-                    throw EnvironmentError.setFailed(variable)
-                }
-            } else {
-                guard unsetenv(variable) == 0 else {
-                    throw EnvironmentError.unsetFailed(variable)
-                }
-            }
-        }
-        if let temporaryDirectory {
-            try FileManager.default.removeItem(at: temporaryDirectory)
-        }
-    }
 
     func testFullConversionParity() throws {
         try assertCandidateParity(for: CorpusFixtures.fullConversion)
@@ -175,8 +119,3 @@ final class OutputParityTests: XCTestCase {
     }
 }
 
-private enum EnvironmentError: Error {
-    case missingPath(String)
-    case setFailed(String)
-    case unsetFailed(String)
-}

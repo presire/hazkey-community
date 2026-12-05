@@ -5,19 +5,7 @@ import XCTest
 @testable import hazkey_server
 
 /// 郵便番号の候補プロバイダの正規化・TSV解析・ファイル境界のテスト
-final class PostalCodeProviderTests: XCTestCase {
-    private var temporaryDirectory: URL?
-
-    override func setUpWithError() throws {
-        temporaryDirectory = try TestTempRoot.make()
-    }
-
-    override func tearDownWithError() throws {
-        if let temporaryDirectory {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
-        temporaryDirectory = nil
-    }
+final class PostalCodeProviderTests: HazkeyTestCase {
 
     /// 一時ディレクトリにTSVを書き込む
     ///

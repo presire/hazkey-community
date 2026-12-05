@@ -164,6 +164,32 @@ install(CODE "
 # テスト
 find_package(Qt6 REQUIRED COMPONENTS Test)
 enable_testing()
+
+# protobufを使うテストへ、コード生成・インクルードパス・リンクをまとめて設定する
+function(hazkey_enable_protobuf target)
+    if(Protobuf_VERSION VERSION_GREATER_EQUAL "3.15")
+        protobuf_generate(
+            TARGET ${target}
+            LANGUAGE cpp
+            PROTOS ${PROTO_FILES}
+            IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
+            PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
+        )
+    else()
+        target_sources(${target} PRIVATE ${PROTO_SRCS} ${PROTO_HDRS})
+    endif()
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+        ${Protobuf_INCLUDE_DIRS}
+    )
+    target_link_libraries(${target} PRIVATE
+        Qt6::Test
+        Qt6::Widgets
+        PkgConfig::ProtobufLite
+        ${ARGN}
+    )
+endfunction()
+
 qt_add_executable(zenzai_model_management_test
     zenzai_model_management_test.cpp
     zenzai_models.cpp
@@ -194,9 +220,7 @@ qt_add_executable(zenzai_family_row_test
 )
 target_link_libraries(zenzai_family_row_test PRIVATE Qt6::Test Qt6::Widgets)
 add_test(NAME zenzai_family_row_test COMMAND zenzai_family_row_test)
-set_tests_properties(zenzai_family_row_test PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-)
+
 
 qt_add_executable(keysequence_util_test
     keysequence_util_test.cpp
@@ -227,39 +251,15 @@ qt_add_executable(async_server_call_test
 )
 target_link_libraries(async_server_call_test PRIVATE Qt6::Test Qt6::Widgets)
 add_test(NAME async_server_call_test COMMAND async_server_call_test)
-set_tests_properties(async_server_call_test PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-)
+
 
 # ServerConnectorのソケット書込 (SIGPIPE耐性) とサーバ起動パスのテスト
 qt_add_executable(serverconnector_io_test
     serverconnector_io_test.cpp
     serverconnector.cpp
 )
-if(Protobuf_VERSION VERSION_GREATER_EQUAL "3.15")
-    protobuf_generate(
-        TARGET serverconnector_io_test
-        LANGUAGE cpp
-        PROTOS ${PROTO_FILES}
-        IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
-        PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
-    )
-else()
-    target_sources(serverconnector_io_test PRIVATE ${PROTO_SRCS} ${PROTO_HDRS})
-endif()
-target_include_directories(serverconnector_io_test PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}
-    ${Protobuf_INCLUDE_DIRS}
-)
-target_link_libraries(serverconnector_io_test PRIVATE
-    Qt6::Test
-    Qt6::Widgets
-    PkgConfig::ProtobufLite
-)
+hazkey_enable_protobuf(serverconnector_io_test)
 add_test(NAME serverconnector_io_test COMMAND serverconnector_io_test)
-set_tests_properties(serverconnector_io_test PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-)
 
 # テンキー入力設定のenum値と[ユーザインターフェース]タブの2つのウィジェットの対応のテスト
 # mainwindow.uiをAUTOUICで生成し、実際のウィジェット名と既定状態も検証する
@@ -268,30 +268,8 @@ qt_add_executable(keypad_input_ui_test
     mainwindow.ui
     hazkey-icon.qrc
 )
-if(Protobuf_VERSION VERSION_GREATER_EQUAL "3.15")
-    protobuf_generate(
-        TARGET keypad_input_ui_test
-        LANGUAGE cpp
-        PROTOS ${PROTO_FILES}
-        IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
-        PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
-    )
-else()
-    target_sources(keypad_input_ui_test PRIVATE ${PROTO_SRCS} ${PROTO_HDRS})
-endif()
-target_include_directories(keypad_input_ui_test PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}
-    ${Protobuf_INCLUDE_DIRS}
-)
-target_link_libraries(keypad_input_ui_test PRIVATE
-    Qt6::Test
-    Qt6::Widgets
-    PkgConfig::ProtobufLite
-)
+hazkey_enable_protobuf(keypad_input_ui_test)
 add_test(NAME keypad_input_ui_test COMMAND keypad_input_ui_test)
-set_tests_properties(keypad_input_ui_test PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-)
 
 qt_add_executable(learninghistorydialog_test
     learninghistorydialog_test.cpp
@@ -299,27 +277,7 @@ qt_add_executable(learninghistorydialog_test
     async_server_call.cpp
     serverconnector.cpp
 )
-if(Protobuf_VERSION VERSION_GREATER_EQUAL "3.15")
-    protobuf_generate(
-        TARGET learninghistorydialog_test
-        LANGUAGE cpp
-        PROTOS ${PROTO_FILES}
-        IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
-        PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
-    )
-else()
-    target_sources(learninghistorydialog_test PRIVATE ${PROTO_SRCS} ${PROTO_HDRS})
-endif()
-target_include_directories(learninghistorydialog_test PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}
-    ${Protobuf_INCLUDE_DIRS}
-)
-target_link_libraries(learninghistorydialog_test PRIVATE
-    Qt6::Test
-    Qt6::Widgets
-    Qt6::Network
-    PkgConfig::ProtobufLite
-)
+hazkey_enable_protobuf(learninghistorydialog_test Qt6::Network)
 target_compile_definitions(learninghistorydialog_test PRIVATE
     # 切断後の再接続でテスト環境外の実サーバを起動しないよう、存在しないパスへ差し替える
     HAZKEY_SERVER_EXECUTABLE_PATH="${CMAKE_CURRENT_BINARY_DIR}/nonexistent-hazkey-community-server"
@@ -329,6 +287,13 @@ target_compile_definitions(learninghistorydialog_test PRIVATE
 )
 add_dependencies(learninghistorydialog_test build_hazkey_server)
 add_test(NAME learninghistorydialog_test COMMAND learninghistorydialog_test)
-set_tests_properties(learninghistorydialog_test PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+
+# 画面を持たないGUIテストはoffscreenのQtプラットフォームで実行する
+set_tests_properties(
+    zenzai_family_row_test
+    async_server_call_test
+    serverconnector_io_test
+    keypad_input_ui_test
+    learninghistorydialog_test
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )

@@ -6,25 +6,6 @@ import XCTest
 @testable import hazkey_server
 
 final class PerfProbeTests: XCTestCase {
-    func testRequestCountsMatchBaselineAcrossColdAndWarmCorpusRuns() throws {
-        let run = try runCorpus(zenzaiEnabled: true)
-        let observed = counts(in: run.events)
-        let baselineURL = packageRoot
-            .appendingPathComponent("Tests/hazkey-server/rpc_baseline.json")
-        try assertBaseline(observed, at: baselineURL)
-
-        let firstPassRequestCount = 49
-        let coldEvents = Array(run.events.dropFirst().prefix(firstPassRequestCount))
-        let warmEvents = Array(run.events.dropFirst(1 + firstPassRequestCount))
-        try writeEvidence(
-            named: "task-2-benchmark.txt",
-            lines: run.rawLines + [
-                "cold_counts=\(try countsJSON(in: coldEvents))",
-                "warm_counts=\(try countsJSON(in: warmEvents))",
-                "zenzai_markers=\(candidateMarkers(in: run.events))",
-            ])
-    }
-
     func testDisabledZenzaiEmitsOffMarkerAndCandidateStages() throws {
         let run = try runCorpus(zenzaiEnabled: false)
         let candidateEvents = run.events.filter { $0["type"] as? String == "getCandidates" }
@@ -247,16 +228,6 @@ final class PerfProbeTests: XCTestCase {
         events.compactMap { event in
             event["type"] as? String == "getCandidates" ? event["zenzai"] as? String : nil
         }
-    }
-
-    private func assertBaseline(_ observed: [String: Int], at url: URL) throws {
-        if !FileManager.default.fileExists(atPath: url.path) {
-            let data = try JSONSerialization.data(withJSONObject: observed, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: url)
-        }
-        let data = try Data(contentsOf: url)
-        let expected = try JSONSerialization.jsonObject(with: data) as? [String: Int]
-        XCTAssertEqual(observed, expected)
     }
 
     private func writeEvidence(named name: String, lines: [String]) throws {

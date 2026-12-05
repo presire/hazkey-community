@@ -91,56 +91,23 @@ final class ZenzaiRightContextModeTests: XCTestCase {
 
     func testAlignmentSeparatorOnlyWhenFlagAndSupportedModel() {
         for flag in [false, true] {
-            let profile = Self.profile(alignmentSeparator: flag)
-            for testCase in Self.alignmentModelTable {
-                let url: URL? = testCase.name.map { Self.modelURL(named: $0) }
-                let mode = HazkeyServerConfig.makeZenzaiV3DependentMode(
-                    profile: profile,
-                    leftContext: "ひだり",
-                    rightContext: "",
-                    modelURL: url,
-                    sendsFullReadingForAlignment: true
-                )
-                XCTAssertEqual(
-                    mode.enableAlignmentSeparator,
-                    flag && testCase.supported,
-                    "flag=\(flag) model=\(testCase.name ?? "nil")"
-                )
-            }
-        }
-    }
-
-    func testAlignmentSeparatorIsIndependentOfContextualMode() {
-        let profile = Self.profile(contextualMode: false, alignmentSeparator: true)
-        let mode = HazkeyServerConfig.makeZenzaiV3DependentMode(
-            profile: profile,
-            leftContext: "ひだり",
-            rightContext: "",
-            modelURL: Self.modelURL(named: "zenz-v3.2-small.gguf"),
-            sendsFullReadingForAlignment: true
-        )
-        XCTAssertTrue(mode.enableAlignmentSeparator)
-    }
-
-    func testAlignmentSeparatorAppliesMatchesModeDecision() {
-        for flag in [false, true] {
-            let profile = Self.profile(alignmentSeparator: flag)
-            for testCase in Self.alignmentModelTable {
-                let url: URL? = testCase.name.map { Self.modelURL(named: $0) }
-                let mode = HazkeyServerConfig.makeZenzaiV3DependentMode(
-                    profile: profile,
-                    leftContext: "ひだり",
-                    rightContext: "",
-                    modelURL: url,
-                    sendsFullReadingForAlignment: true
-                )
-                XCTAssertEqual(
-                    mode.enableAlignmentSeparator,
-                    HazkeyServerConfig.alignmentSeparatorApplies(
-                        profile: profile, modelURL: url
-                    ),
-                    "flag=\(flag) model=\(testCase.name ?? "nil")"
-                )
+            for contextualMode in [true, false] {
+                let profile = Self.profile(contextualMode: contextualMode, alignmentSeparator: flag)
+                for testCase in Self.alignmentModelTable {
+                    let url: URL? = testCase.name.map { Self.modelURL(named: $0) }
+                    let mode = HazkeyServerConfig.makeZenzaiV3DependentMode(
+                        profile: profile,
+                        leftContext: "ひだり",
+                        rightContext: "",
+                        modelURL: url,
+                        sendsFullReadingForAlignment: true
+                    )
+                    XCTAssertEqual(
+                        mode.enableAlignmentSeparator,
+                        flag && testCase.supported,
+                        "flag=\(flag) contextual=\(contextualMode) model=\(testCase.name ?? "nil")"
+                    )
+                }
             }
         }
     }
@@ -169,14 +136,17 @@ final class ZenzaiRightContextModeTests: XCTestCase {
 
     func testRightContextNilForUnsupportedModels() {
         let profile = Self.profile(rightContext: true)
-        for fileName in ["zenz-v3.1-small.gguf", "jinen-v2-small-Q5_K_M.gguf"] {
+        let unsupported: [String?] = [
+            "zenz-v3.1-small.gguf", "jinen-v2-small-Q5_K_M.gguf", nil,
+        ]
+        for fileName in unsupported {
             let mode = HazkeyServerConfig.makeZenzaiV3DependentMode(
                 profile: profile,
                 leftContext: "ひだり",
                 rightContext: "みぎ",
-                modelURL: Self.modelURL(named: fileName)
+                modelURL: fileName.map { Self.modelURL(named: $0) }
             )
-            XCTAssertNil(mode.rightSideContext, fileName)
+            XCTAssertNil(mode.rightSideContext, fileName ?? "nil")
         }
     }
 
@@ -202,14 +172,4 @@ final class ZenzaiRightContextModeTests: XCTestCase {
         XCTAssertEqual(mode.rightSideContext, "みぎ")
     }
 
-    func testNilModelURLSendsNothing() {
-        let profile = Self.profile(rightContext: true)
-        let mode = HazkeyServerConfig.makeZenzaiV3DependentMode(
-            profile: profile,
-            leftContext: "ひだり",
-            rightContext: "みぎ",
-            modelURL: nil
-        )
-        XCTAssertNil(mode.rightSideContext)
-    }
 }

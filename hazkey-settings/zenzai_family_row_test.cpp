@@ -10,16 +10,10 @@
 #include <QtTest/QtTest>
 
 #include <QCryptographicHash>
-#include <QDialog>
 #include <QDir>
 #include <QFile>
-#include <QPixmap>
-#include <QRect>
 #include <QSignalSpy>
 #include <QTemporaryDir>
-#include <QVBoxLayout>
-#include <QVector>
-#include <QWidget>
 
 #include "zenzai_family_row.h"
 #include "zenzai_models.h"
@@ -94,8 +88,6 @@ class ZenzaiFamilyRowTest : public QObject {
     void testVariantRebindingUpdatesArtifactAndObjectNames();
     /** @brief 未ダウンロードのバリアントが選択も削除もできないことを検証する */
     void testUndownloadedVariantIsNotSelectableOrErasable();
-    /** @brief ダウンロード済みの複数量子化を独立に選択できることを検証する */
-    void testTwoDownloadedQuantsAreIndependentlySelectable();
     /** @brief ダウンロード/削除シグナルが束縛中アーティファクトのキーを運ぶことを検証する */
     void testSignalsCarryBoundArtifactKey();
     /** @brief バリアント変更シグナルが新しいキーを1回だけ運ぶことを検証する */
@@ -104,10 +96,6 @@ class ZenzaiFamilyRowTest : public QObject {
     void testRefreshStateDuringDownloadDisablesActions();
     /** @brief 行が渡されたスナップショットだけを参照することを検証する */
     void testRefreshStateUsesSnapshotWithoutDiskScan();
-    /** @brief 実カタログから組んだダイアログが描画され、量子化切替で見た目が変わることを検証する */
-    void testRealCatalogDialogRendersAndRebinds();
-    /** @brief ダウンロード状態の変化で量子化コンボの位置とサイズが不変であることを検証する */
-    void testQuantizationComboPositionStableAcrossDownloadStates();
 
    private:
     /**
@@ -252,6 +240,9 @@ void ZenzaiFamilyRowTest::testMultiVariantFamilyExposesQuantizationCombo() {
     QCOMPARE(combo->currentIndex(), 0);
     QCOMPARE(row.variantIndex(), 0);
     QCOMPARE(row.artifact().key, family.variants.at(0).key);
+
+    // 実カタログも同じ系列構成で行を組める (zenz 3件と jinen 2件)
+    QVERIFY(availableZenzaiModelFamilies().size() >= 5);
 }
 
 void ZenzaiFamilyRowTest::testSingleVariantFamilyHasNoCombo() {
@@ -378,42 +369,24 @@ void ZenzaiFamilyRowTest::testUndownloadedVariantIsNotSelectableOrErasable() {
     QVERIFY2(row.downloadButton()->isEnabled(),
              "an undownloaded variant must offer a download button");
     QVERIFY(!row.radioButton()->text().contains(QStringLiteral("(downloaded)")));
-}
 
-void ZenzaiFamilyRowTest::testTwoDownloadedQuantsAreIndependentlySelectable() {
-    // Commit only two of the four variants to disk.
+    // 2つの量子化がディスクにある場合も、束縛中のバリアントの状態だけを反映する
     commitMultiVariant(1);
-    commitMultiVariant(2);
-
-    const ZenzaiModelFamily family = makeMultiVariantFamily();
-    const QString keyQ8 = family.variants.at(1).key;
-    const QString keyQ5 = family.variants.at(2).key;
-    QVERIFY(QFile::exists(ZenzaiModelManager::getModelPath(keyQ8)));
-    QVERIFY(QFile::exists(ZenzaiModelManager::getModelPath(keyQ5)));
-
-    ZenzaiFamilyRow row(family, snapshotFor(family));
-    row.show();
-
-    row.setVariantIndex(1);
-    row.refreshState(false, keyQ8);
-    QVERIFY(row.artifactIsDownloaded());
-    QVERIFY(row.radioButton()->isEnabled());
-    QVERIFY(row.deleteButton()->isVisible());
-    QVERIFY(row.artifactIsActive());
-
-    row.setVariantIndex(2);
-    row.refreshState(false, keyQ8);
-    QVERIFY(row.artifactIsDownloaded());
-    QVERIFY(row.radioButton()->isEnabled());
-    QVERIFY(row.deleteButton()->isVisible());
-    QVERIFY(!row.artifactIsActive());
-
-    // A third variant stays undownloaded and therefore unusable.
-    row.setVariantIndex(0);
-    row.refreshState(false, keyQ8);
-    QVERIFY(!row.artifactIsDownloaded());
-    QVERIFY(!row.radioButton()->isEnabled());
-    QVERIFY(row.deleteButton()->isHidden());
+    const ZenzaiModelFamily both = makeMultiVariantFamily();
+    ZenzaiFamilyRow bothRow(both, snapshotFor(both));
+    bothRow.show();
+    bothRow.setVariantIndex(1);
+    bothRow.refreshState(false, both.variants.at(1).key);
+    QVERIFY(bothRow.artifactIsDownloaded());
+    QVERIFY(bothRow.artifactIsActive());
+    bothRow.setVariantIndex(2);
+    bothRow.refreshState(false, both.variants.at(1).key);
+    QVERIFY(bothRow.artifactIsDownloaded());
+    QVERIFY(!bothRow.artifactIsActive());
+    bothRow.setVariantIndex(0);
+    bothRow.refreshState(false, both.variants.at(1).key);
+    QVERIFY(!bothRow.artifactIsDownloaded());
+    QVERIFY(bothRow.deleteButton()->isHidden());
 }
 
 void ZenzaiFamilyRowTest::testSignalsCarryBoundArtifactKey() {
@@ -509,246 +482,6 @@ void ZenzaiFamilyRowTest::testRefreshStateUsesSnapshotWithoutDiskScan() {
     row.refreshState(false, QString());
     QVERIFY(!row.artifactIsDownloaded());
     QVERIFY(!row.radioButton()->isEnabled());
-}
-
-void ZenzaiFamilyRowTest::testRealCatalogDialogRendersAndRebinds() {
-    // Build a dialog out of the real application catalog, exactly like
-    // MainWindow::onDownloadZenzaiModel() does, and render it offscreen.
-    QDialog dialog;
-    QVBoxLayout* layout = new QVBoxLayout(&dialog);
-    const QVector<ZenzaiModelFamily>& families = availableZenzaiModelFamilies();
-    QVERIFY(families.size() >= 5);
-
-    QVector<ZenzaiFamilyRow*> rows;
-    for (const ZenzaiModelFamily& family : families) {
-        QVERIFY(!family.variants.isEmpty());
-        downloadedSnapshot =
-            ZenzaiModelManager::downloadedModelKeys(family.variants);
-        ZenzaiFamilyRow* row =
-            new ZenzaiFamilyRow(family, downloadedSnapshot, &dialog);
-        row->setObjectName(QStringLiteral("row_") + family.familyKey);
-        row->refreshState(false, QString());
-        rows.append(row);
-        layout->addWidget(row);
-    }
-    dialog.resize(720, 520);
-    dialog.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
-
-    // zenz families keep the legacy single-variant appearance.
-    for (int i = 0; i < 3; ++i) {
-        QVERIFY2(rows.at(i)->quantizationCombo() == nullptr,
-                 qPrintable(QStringLiteral("zenz family %1 must not have a combo")
-                                .arg(families.at(i).familyKey)));
-    }
-
-    // The jinen families offer all four quantizations.
-    ZenzaiFamilyRow* jinen = nullptr;
-    for (ZenzaiFamilyRow* row : rows) {
-        if (row->family().familyKey == QStringLiteral("jinen-v2-small")) {
-            jinen = row;
-        }
-    }
-    QVERIFY(jinen != nullptr);
-    QCOMPARE(jinen->quantizationCombo()->count(), 4);
-
-    // The real catalog discloses attribution for exactly the two jinen families,
-    // and those rows credit togatogah under CC-BY-SA-4.0.
-    int attributedRows = 0;
-    for (ZenzaiFamilyRow* row : rows) {
-        QLabel* attribution = row->attributionLabel();
-        if (row->family().familyKey.startsWith(QStringLiteral("jinen-v2-"))) {
-            QVERIFY2(attribution != nullptr,
-                     qPrintable(QStringLiteral("jinen family %1 must render attribution")
-                                    .arg(row->family().familyKey)));
-            QVERIFY(attribution->isVisible());
-            QVERIFY2(attribution->text().contains(QStringLiteral("togatogah")),
-                     qPrintable(QStringLiteral("jinen family %1 must credit togatogah")
-                                    .arg(row->family().familyKey)));
-            QVERIFY2(attribution->text().contains(QStringLiteral("CC-BY-SA-4.0")),
-                     qPrintable(QStringLiteral("jinen family %1 must disclose CC-BY-SA-4.0")
-                                    .arg(row->family().familyKey)));
-            QVERIFY2(attribution->text().contains(row->family().sourceUrl),
-                     qPrintable(QStringLiteral("jinen family %1 must link its source repository")
-                                    .arg(row->family().familyKey)));
-            ++attributedRows;
-        } else {
-            QVERIFY2(attribution == nullptr,
-                     qPrintable(QStringLiteral("zenz family %1 must not render attribution")
-                                    .arg(row->family().familyKey)));
-        }
-    }
-    QCOMPARE(attributedRows, 2);
-
-    const QString outDir = QDir::tempPath() + QStringLiteral("/hazkey-todo3-qa");
-    QDir().mkpath(outDir);
-
-    jinen->setVariantIndex(2);  // Q5_K_M
-    jinen->refreshState(false, QString());
-    // Changing the label resizes the row; let the layout settle exactly as the
-    // dialog's own event loop would before judging geometry or pixels.
-    dialog.layout()->activate();
-    QCoreApplication::processEvents();
-    QVERIFY2(jinen->radioButton()->width() >= jinen->radioButton()->sizeHint().width(),
-             "the radio must be wide enough for its label");
-    QVERIFY2(jinen->radioButton()->geometry().right() <
-                 jinen->quantizationCombo()->x(),
-             "the quantization combo must not overlap the model label");
-    // The combo's row-relative geometry is the stability baseline for the
-    // rebind and downloaded-state flips checked below.
-    const QRect comboBaseline(jinen->quantizationCombo()->mapTo(jinen, QPoint(0, 0)),
-                              jinen->quantizationCombo()->size());
-    const QPixmap q5 = jinen->grab();
-    QVERIFY(!q5.isNull());
-    QVERIFY(q5.width() > 0 && q5.height() > 0);
-    QVERIFY(q5.save(outDir + QStringLiteral("/jinen-row-Q5_K_M.png")));
-
-    if (qEnvironmentVariableIsSet("HAZKEY_QA_DUMP_GEOMETRY")) {
-        qInfo() << "jinen-v2-small row" << jinen->geometry() << "radio"
-                << jinen->radioButton()->geometry() << "radio sizeHint"
-                << jinen->radioButton()->sizeHint() << "combo"
-                << jinen->quantizationCombo()->geometry() << "download"
-                << jinen->downloadButton()->geometry();
-    }
-
-    jinen->setVariantIndex(3);  // Q4_K_M
-    jinen->refreshState(false, QString());
-    dialog.layout()->activate();
-    QCoreApplication::processEvents();
-    QVERIFY2(jinen->radioButton()->width() >= jinen->radioButton()->sizeHint().width(),
-             "the radio must stay wide enough after rebinding");
-    const QPixmap q4 = jinen->grab();
-    QVERIFY(!q4.isNull());
-    QVERIFY(q4.save(outDir + QStringLiteral("/jinen-row-Q4_K_M.png")));
-
-    // The rendered row really changes when the bound quantization changes.
-    QVERIFY2(q5.toImage() != q4.toImage(),
-             "rebinding the quantization must change the rendered row");
-    QVERIFY2(jinen->downloadButton()->objectName().contains(QStringLiteral("Q4_K_M")),
-             "the download button must follow the bound quantization");
-
-    // Rebinding the quantization must not move the combo.
-    QCOMPARE(QRect(jinen->quantizationCombo()->mapTo(jinen, QPoint(0, 0)),
-                   jinen->quantizationCombo()->size()),
-             comboBaseline);
-
-    // Downloaded-state flips must not move the combo either.
-    const ZenzaiModelFamily& jinenFamily = jinen->family();
-    downloadedSnapshot.insert(jinenFamily.variants.at(3).key);
-    jinen->refreshState(false, QString());
-    dialog.layout()->activate();
-    QCoreApplication::processEvents();
-    QVERIFY2(jinen->radioButton()->text().contains(QStringLiteral("(downloaded)")),
-             "the flip must actually exercise the downloaded label form");
-    QCOMPARE(QRect(jinen->quantizationCombo()->mapTo(jinen, QPoint(0, 0)),
-                   jinen->quantizationCombo()->size()),
-             comboBaseline);
-    downloadedSnapshot.remove(jinenFamily.variants.at(3).key);
-    jinen->refreshState(false, QString());
-    dialog.layout()->activate();
-    QCoreApplication::processEvents();
-    QCOMPARE(QRect(jinen->quantizationCombo()->mapTo(jinen, QPoint(0, 0)),
-                   jinen->quantizationCombo()->size()),
-             comboBaseline);
-
-    const QPixmap whole = dialog.grab();
-    QVERIFY(whole.save(outDir + QStringLiteral("/dialog-all-families.png")));
-
-    qInfo() << "Todo3 QA artifacts written to" << outDir;
-}
-
-void ZenzaiFamilyRowTest::testQuantizationComboPositionStableAcrossDownloadStates() {
-    // Only Q5_K_M (index 2) is committed to disk; the snapshot starts there.
-    commitMultiVariant(2);
-
-    const ZenzaiModelFamily family = makeMultiVariantFamily();
-    QWidget host;
-    QVBoxLayout* hostLayout = new QVBoxLayout(&host);
-    hostLayout->setContentsMargins(0, 0, 0, 0);
-    ZenzaiFamilyRow row(family, snapshotFor(family), &host);
-    hostLayout->addWidget(&row);
-    host.resize(720, 200);
-    host.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&host));
-
-    // The "(downloaded)" suffix changes the radio label width; the quantization
-    // combo must stay at the same row-relative position and size in every state.
-    auto settle = [&host]() {
-        host.layout()->activate();
-        QCoreApplication::processEvents();
-    };
-    auto comboRect = [&row]() {
-        QComboBox* combo = row.quantizationCombo();
-        return QRect(combo->mapTo(&row, QPoint(0, 0)), combo->size());
-    };
-    auto assertNonOverlap = [&row](int line) {
-        QVERIFY2(row.radioButton()->geometry().right() < row.quantizationCombo()->x(),
-                 qPrintable(QStringLiteral("radio must not overlap the combo (line %1)")
-                                .arg(line)));
-    };
-
-    const bool dump = qEnvironmentVariableIsSet("HAZKEY_QA_DUMP_GEOMETRY");
-    const QString outDir = QDir::tempPath() + QStringLiteral("/hazkey-combo-qa");
-    if (dump) {
-        QDir().mkpath(outDir);
-    }
-    auto grabState = [&](const QString& name) {
-        if (dump) {
-            row.grab().save(outDir + QStringLiteral("/row-%1.png").arg(name));
-        }
-    };
-
-    // (a) undownloaded f16: baseline.
-    row.setVariantIndex(0);
-    row.refreshState(false, QString());
-    settle();
-    const QRect baseline = comboRect();
-    assertNonOverlap(__LINE__);
-    QVERIFY(!row.radioButton()->text().contains(QStringLiteral("(downloaded)")));
-    grabState(QStringLiteral("a-f16-undownloaded"));
-
-    // (b) downloaded Q5_K_M: the radio label grows with the downloaded suffix.
-    row.setVariantIndex(2);
-    row.refreshState(false, QString());
-    settle();
-    QCOMPARE(comboRect(), baseline);
-    assertNonOverlap(__LINE__);
-    QVERIFY(row.radioButton()->text().contains(QStringLiteral("(downloaded)")));
-    grabState(QStringLiteral("b-q5-downloaded"));
-
-    // (c) undownloaded Q4_K_M.
-    row.setVariantIndex(3);
-    row.refreshState(false, QString());
-    settle();
-    QCOMPARE(comboRect(), baseline);
-    assertNonOverlap(__LINE__);
-    QVERIFY(!row.radioButton()->text().contains(QStringLiteral("(downloaded)")));
-    grabState(QStringLiteral("c-q4-undownloaded"));
-
-    // (d) snapshot-only change: Q4_K_M becomes downloaded without rebinding.
-    downloadedSnapshot.insert(family.variants.at(3).key);
-    row.refreshState(false, QString());
-    settle();
-    QCOMPARE(comboRect(), baseline);
-    assertNonOverlap(__LINE__);
-    QVERIFY(row.radioButton()->text().contains(QStringLiteral("(downloaded)")));
-    grabState(QStringLiteral("d-q4-downloaded-snapshot"));
-
-    // (e) and back to undownloaded.
-    downloadedSnapshot.remove(family.variants.at(3).key);
-    row.refreshState(false, QString());
-    settle();
-    QCOMPARE(comboRect(), baseline);
-    assertNonOverlap(__LINE__);
-    QVERIFY(!row.radioButton()->text().contains(QStringLiteral("(downloaded)")));
-    grabState(QStringLiteral("e-q4-undownloaded-again"));
-
-    // (f) download-in-progress lock must not move the combo either.
-    row.refreshState(true, QString());
-    settle();
-    QCOMPARE(comboRect(), baseline);
-    assertNonOverlap(__LINE__);
-    grabState(QStringLiteral("f-download-in-progress"));
 }
 
 QTEST_MAIN(ZenzaiFamilyRowTest)

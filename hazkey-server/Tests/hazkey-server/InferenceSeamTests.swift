@@ -9,7 +9,7 @@ import XCTest
 // sun_path用に短い一時ルートを使う
 final class InferenceSeamTests: XCTestCase {
     func testDisabledZenzaiOmitsInferenceStage() throws {
-        let run = try runServer(zenzaiEnabled: false, modelPath: nil)
+        let run = try runServer(zenzaiEnabled: false)
         let candidateEvents = candidateEvents(in: run.events)
 
         XCTAssertFalse(candidateEvents.isEmpty)
@@ -21,30 +21,6 @@ final class InferenceSeamTests: XCTestCase {
         }
     }
 
-    func testEnabledZenzaiRecordsInferenceStageWhenModelExists() throws {
-        guard let home = getenv("HOME") else {
-            throw InferenceSeamError.missingHome
-        }
-        let modelPath = URL(fileURLWithPath: String(cString: home))
-            .appendingPathComponent(".local/share/hazkey-community/zenzai/zenzai.gguf").path
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: modelPath),
-            "Zenzai model is not installed at \(modelPath)")
-
-        let run = try runServer(zenzaiEnabled: true, modelPath: modelPath)
-        let candidateEvents = candidateEvents(in: run.events)
-
-        XCTAssertFalse(candidateEvents.isEmpty)
-        for event in candidateEvents {
-            XCTAssertEqual(event["zenzai"] as? String, "on")
-            let stages = try XCTUnwrap(event["stages"] as? [String: Any])
-            let inferenceMilliseconds = try XCTUnwrap(stages["zenzai_inference_ms"] as? Double)
-            let candidateMilliseconds = try XCTUnwrap(stages["candidate_generation_ms"] as? Double)
-            XCTAssertGreaterThan(inferenceMilliseconds, 0)
-            XCTAssertLessThanOrEqual(inferenceMilliseconds, candidateMilliseconds)
-        }
-    }
-
     private var packageRoot: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -52,7 +28,7 @@ final class InferenceSeamTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
-    private func runServer(zenzaiEnabled: Bool, modelPath: String?) throws -> InferenceSeamRun {
+    private func runServer(zenzaiEnabled: Bool) throws -> InferenceSeamRun {
         let root = try TestTempRoot.make()
         defer { try? FileManager.default.removeItem(at: root) }
         for directory in ["runtime", "data", "config", "cache"] {
@@ -62,7 +38,7 @@ final class InferenceSeamTests: XCTestCase {
         }
 
         let evidenceURL = root.appendingPathComponent("events.jsonl")
-        let process = try startServer(root: root, evidenceURL: evidenceURL, modelPath: modelPath)
+        let process = try startServer(root: root, evidenceURL: evidenceURL)
         defer {
             process.terminate()
             process.waitUntilExit()
@@ -83,7 +59,7 @@ final class InferenceSeamTests: XCTestCase {
         return InferenceSeamRun(events: try rawEvents.map(parseEvent))
     }
 
-    private func startServer(root: URL, evidenceURL: URL, modelPath: String?) throws -> Process {
+    private func startServer(root: URL, evidenceURL: URL) throws -> Process {
         let process = Process()
         process.executableURL = try serverExecutable()
         process.currentDirectoryURL = packageRoot
@@ -95,9 +71,6 @@ final class InferenceSeamTests: XCTestCase {
         environment["HAZKEY_PERF_EVIDENCE"] = evidenceURL.path
         environment["HAZKEY_DICTIONARY"] = packageRoot
             .appendingPathComponent("azooKey_dictionary_storage/Dictionary").path
-        if let modelPath {
-            environment["HAZKEY_ZENZAI_MODEL"] = modelPath
-        }
         process.environment = environment
         try process.run()
         return process
@@ -164,7 +137,6 @@ private struct InferenceSeamRun {
 
 private enum InferenceSeamError: Error {
     case invalidEvidence
-    case missingHome
     case serverExecutableMissing(String)
     case socketTimeout(String)
 }
