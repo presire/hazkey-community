@@ -1,4 +1,27 @@
 -------------------------------------------------------------------
+Thu Dec  3 18:01:03 UTC 2026 - presire <presire@users.noreply.github.com>
+
+- Update to version 0.2.49 (git 1202ba07)
+  * Update swift_version and SwiftPM vendor archive to 6.4.3 to
+    match swift-lang in devel:tools:compiler.
+  * Changes in 0.2.49:
+    - Add configurable numeric keypad input mode (passthrough,
+      half-width, full-width).
+    - Keep predictive candidates when returning from conversion with
+      Esc.
+    - Update AzooKeyKanaKanjiConverter for Jinen v2 subword/prompt
+      fixes and cached NFKC constraint matching.
+  * Changes in 0.2.48:
+    - Update AzooKeyKanaKanjiConverter and dictionaries to
+      v3.1.3-beta.3.
+    - Apply typo correction candidates during clause boundary
+      adjustment.
+  * Changes in 0.2.47:
+    - Add optional symbol conversion with Mozc-derived supplemental
+      symbol dictionary.
+    - Include pending learning entries in annotation and deletion.
+
+-------------------------------------------------------------------
 Tue Nov 17 09:00:16 UTC 2026 - presire <presire@users.noreply.github.com>
 
 - Update to version 0.2.47 (git f9c8a112)

@@ -15,7 +15,7 @@
 
 # Swift toolchain from devel:tools:compiler. The SwiftPM vendor tarball
 # (Source1) must be generated with exactly this version.
-%define swift_version 6.4.1
+%define swift_version 6.4.3
 %define __builder ninja
 # Everything under %%{_libdir}/hazkey-community is private: the bundled Swift
 # runtime and the llama.cpp/ggml libraries must neither be provided to nor
@@ -23,7 +23,7 @@
 %global __provides_exclude_from ^%{_libdir}/hazkey-community/.*$
 %global __requires_exclude ^lib(swift|_swift|Foundation|_Foundation|dispatch|BlocksRuntime|llama|ggml).*\\.so.*$
 Name:           hazkey-community
-Version:        0.2.47
+Version:        0.2.49
 Release:        0
 Summary:        Japanese input method with neural kana-kanji conversion
 # hazkey: MIT; AzooKeyKanaKanjiConverter, Jinja, llama.cpp: MIT;

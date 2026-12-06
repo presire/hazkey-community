@@ -5,8 +5,8 @@
   <service name="tar_scm" mode="manual">
     <param name="url">https://github.com/presire/hazkey-community.git</param>
     <param name="scm">git</param>
-    <param name="revision">f9c8a112841062a3ace689952bf4137bc5775ff0</param>
-    <param name="version">0.2.47</param>
+    <param name="revision">1202ba079309e1f21d2c933626b7a8e26bc106e1</param>
+    <param name="version">0.2.49</param>
     <param name="submodules">enable</param>
     <param name="filename">hazkey-community</param>
   </service>

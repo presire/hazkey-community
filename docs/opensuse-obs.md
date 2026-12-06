@@ -40,7 +40,7 @@ sudo zypper install ibus-hazkey-community
 
 The conversion server is written in Swift, and the standard repositories do not contain a Swift toolchain.  
 The build uses `swift-lang` from `devel:tools:compiler`,  
-pinned to the version recorded in `%define swift_version` in `hazkey-community.spec`. (currently 6.4.1)  
+pinned to the version recorded in `%define swift_version` in `hazkey-community.spec`. (currently 6.4.3)  
 
 Two properties of that package drive the spec:  
 
@@ -67,7 +67,7 @@ otherwise SwiftPM may rewrite the workspace state and try to fetch:
 
 ```sh
 ./packaging/opensuse/make-swiftpm-vendor.sh hazkey-community-<version>.tar.zst \
-                                            ~/.local/share/swiftly/toolchains/6.4.1/usr/bin/swift
+                                            ~/.local/share/swiftly/toolchains/6.4.3/usr/bin/swift
 ```
 
 ## Updating the OBS package

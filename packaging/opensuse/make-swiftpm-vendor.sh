@@ -18,7 +18,7 @@
 #   re-run whenever Source0 or swift-lang changes.
 set -euo pipefail
 
-SWIFT_VERSION_REQUIRED=6.4.1
+SWIFT_VERSION_REQUIRED=6.4.3
 src_tar=$(realpath "${1:?usage: $0 hazkey-community-<ver>.tar.zst [swift]}")
 SWIFT=${2:-swift}
 
