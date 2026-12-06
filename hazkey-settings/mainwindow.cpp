@@ -36,6 +36,8 @@
 #include <QRadioButton>
 #include <QEventLoop>
 #include <QScopedValueRollback>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -2290,6 +2292,16 @@ void MainWindow::onDownloadZenzaiModel() {
         QButtonGroup* group = new QButtonGroup(&dialog);
         group->setExclusive(true);
 
+        // モデルの行はスクロール領域へ並べ、行が増えてもダイアログの縦幅が画面を超えないようにする
+        QScrollArea* rowsScrollArea = new QScrollArea(&dialog);
+        rowsScrollArea->setObjectName("zenzaiModelRowsScrollArea");
+        rowsScrollArea->setWidgetResizable(true);
+        rowsScrollArea->setFrameShape(QFrame::NoFrame);
+        rowsScrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        QWidget* rowsContainer = new QWidget(rowsScrollArea);
+        QVBoxLayout* rowsLayout = new QVBoxLayout(rowsContainer);
+        rowsLayout->setContentsMargins(0, 0, 0, 0);
+
         const QVector<ZenzaiModelFamily>& families = availableZenzaiModelFamilies();
         QVector<ZenzaiFamilyRow*> rows;
         QString activeKey = ZenzaiModelManager::getActiveModelKey();
@@ -2303,7 +2315,7 @@ void MainWindow::onDownloadZenzaiModel() {
                 continue;
             }
 
-            ZenzaiFamilyRow* row = new ZenzaiFamilyRow(family, zenzaiDownloadedSnapshot_, &dialog);
+            ZenzaiFamilyRow* row = new ZenzaiFamilyRow(family, zenzaiDownloadedSnapshot_, rowsContainer);
             row->setObjectName("row_" + family.familyKey);
             rows.append(row);
             group->addButton(row->radioButton(), i);
@@ -2336,8 +2348,12 @@ void MainWindow::onDownloadZenzaiModel() {
                     [this](const QString&) { refreshZenzaiDialogButtonStates(); });
 
             row->refreshState(currentDownload_ != nullptr || zenzaiDownloadPending_, activeKey);
-            dialogLayout->addWidget(row);
+            rowsLayout->addWidget(row);
         }
+
+        rowsLayout->addStretch(1);
+        rowsScrollArea->setWidget(rowsContainer);
+        dialogLayout->addWidget(rowsScrollArea, 1);
 
         // 全行の追加後に既定のラジオ選択を適用する
         if (defaultFamilyIndex >= 0) {
@@ -2419,8 +2435,11 @@ void MainWindow::onDownloadZenzaiModel() {
         dialogLayout->addWidget(buttons);
         refreshZenzaiDialogButtonStates();
 
-        // ダイアログ寸法を明示する
-        dialog.resize(700, 500);
+        // 行が横に切れないよう、スクロール領域の幅は行の最小幅に縦スクロールバーの幅を加える
+        // 収まらない行は縦スクロールバーで表示する
+        rowsScrollArea->setMinimumWidth(rowsContainer->minimumSizeHint().width() +
+                                        rowsScrollArea->verticalScrollBar()->sizeHint().width());
+        dialog.resize(700, 700);
 
         dialog.exec();
         zenzaiModelDialog_ = nullptr;
