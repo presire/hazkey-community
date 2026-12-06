@@ -2854,11 +2854,13 @@ class HazkeyServerState {
                 of: typoInput,
                 triggers: triggers,
                 allowsTrailingRomaji: allowsTrailingRomaji,
-                frozenAsciiInputStyle: frozenAsciiInputStyle)
+                frozenAsciiInputStyle: frozenAsciiInputStyle,
+                allowsTriggerlessVowelTransposition: usesRomajiInputTable,
+                isSuggest: is_suggest)
             if !variants.isEmpty {
                 var correctionOptions = TypoCorrector.correctionOptions(from: options)
                 correctionOptions.N_best = 1
-                var evaluated: [(candidate: Candidate, reading: String, editCount: Int, adjustedValue: Double)] = []
+                var evaluated: [(candidate: Candidate, reading: String, editCount: Int, kind: TypoCorrector.EditKind, adjustedValue: Double)] = []
                 let evaluationStartedAt = typoClock()
                 // 訂正案ごとに専用セッションを遅延確保する
                 // 同じ接続での再変換では確保済みのセッションを再利用し、主変換とは別のラティスを保つ
@@ -2877,8 +2879,10 @@ class HazkeyServerState {
                     }
                     if let candidate = result.flatMap({ TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: variant.reading.count) }) {
                         evaluated.append((
-                            candidate, variant.reading, variant.editCount,
-                            Double(candidate.value) - TypoCorrector.penalty(editCount: variant.editCount)))
+                            candidate, variant.reading, variant.editCount, variant.edit.kind,
+                            Double(candidate.value)
+                                - TypoCorrector.penalty(
+                                    editCount: variant.editCount, kind: variant.edit.kind, isSuggest: is_suggest)))
                     }
                 }
                 // 訂正案は常にニューラル変換なしで評価するため、基準値も同じ条件で測る必要がある
@@ -2890,6 +2894,9 @@ class HazkeyServerState {
                     baselineValue = TypoCorrector.bestExactMatch(
                         in: converted.mainResults, readingLength: hiraganaPreeditLen
                     ).map { Double($0.value) }
+                } else if appliesTypoTimeBudget && typoClock() - evaluationStartedAt >= typoEvaluationBudget {
+                    // 打鍵時に評価の予算を使い切った場合は、基準値のための変換を追加せず、訂正を出さない
+                    baselineValue = nil
                 } else {
                     if typoBaselineSessionID == nil {
                         let id = converter.createSession()
@@ -2911,7 +2918,7 @@ class HazkeyServerState {
                         .filter {
                             TypoCorrector.shouldOffer(
                                 variantValue: Double($0.candidate.value), baselineValue: baselineValue,
-                                editCount: $0.editCount)
+                                editCount: $0.editCount, kind: $0.kind, isSuggest: is_suggest)
                         }
                         .sorted { $0.adjustedValue > $1.adjustedValue }
                         .prefix(TypoCorrector.maxVariants)

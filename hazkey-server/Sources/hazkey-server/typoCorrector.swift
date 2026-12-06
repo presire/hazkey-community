@@ -31,6 +31,14 @@ enum TypoCorrector {
         ///
         /// 例: 金曜日 を意図した [kinyoubi] (きにょうび) では、[に] の直前へ [ん] を挿入する
         case missingN
+        /// ローマ字入力で、子音の直後に続く2つの母音キーの順序を入れ替えて打った場合に、順序を戻す
+        ///
+        /// 例: [onegiasimasu] (おねぎあします) では [gia] を [gai] へ戻して おねがいします とする
+        ///
+        /// 打ち間違えても正しいかなになるためトリガーが無く、トリガーが無いローマ字入力でだけ試す
+        ///
+        /// サジェストでは、読みの末尾に最も近い1箇所だけを試す
+        case vowelTransposition
     }
 
     /// 1回の訂正の内容を表す
@@ -39,7 +47,7 @@ enum TypoCorrector {
         ///
         /// repeatedKey では削除した先頭の入力位置、missingVowel では母音を挿入した入力位置
         ///
-        /// strayRomaji では削除した文字の入力位置、adjacentSwap では入れ替える左側の入力位置
+        /// strayRomaji では削除した文字の入力位置、adjacentSwap と vowelTransposition では入れ替える左側の入力位置
         ///
         /// collapsedRepeats では影響範囲を特定せず 0 を使う (縮約は入力の複数箇所へまたがるため)
         let position: Int
@@ -60,6 +68,7 @@ enum TypoCorrector {
             case .collapsedRepeats: 0..<0
             case .adjacentKey: max(0, position - 1)..<(position + 1)
             case .missingN: max(0, position - 1)..<position
+            case .vowelTransposition: max(0, position - 1)..<(position + 2)
             }
         }
     }
@@ -123,6 +132,30 @@ enum TypoCorrector {
     ///
     /// 複数箇所の連打縮約 ([すーーぱーーー→すーぱー]、実測 raw margin +23.48) を12×2=24では落としてしまうため、2編集目を軽くする (合計 20)
     static let additionalEditPenalty: PValue = 8
+    /// サジェスト以外 (通常変換と文節境界の調整) の母音の入れ替わり ([EditKind.vowelTransposition]) に課すペナルティ
+    ///
+    /// サジェストでは打鍵途中の正しい語と区別するため、より重い [typoEditPenalty] を使う
+    ///
+    /// トリガーが無い入力 (ギア・しあい のような正しい語を含む) でも試すため、正しい語の入力で生じる訂正案のスコア差を上回る値にする
+    ///
+    /// 実測 (ニューラル変換なし、学習なし) のスコア差は、正しい語の入力では最大 +2.53 (ぎあ→外)、提示したい誤字では最小 +10.31 (ごさしゅうくだしあ→…ください) だったため、その間に置く
+    ///
+    /// 正しい語の入力で生じる訂正案は、ほとんどが意味を成さない並び (起亜者 等) になりスコア差が負になるため、[typoEditPenalty] より軽くても区別できる
+    static let triggerlessTranspositionPenalty: PValue = 6
+    /// 母音の入れ替わりを試す箇所の上限
+    ///
+    /// 通常変換には打鍵時の時間予算が効かないため、評価する訂正案の数をこの上限で抑える
+    ///
+    /// 読みの末尾 (カーソル) に近い箇所から採るため、長い読みの前半にある入れ替わりは試さない場合がある
+    static let maxTriggerlessTranspositionSites = 4
+    /// サジェストで母音の入れ替わりを試す読みの最小文字数
+    ///
+    /// 2文字の入力途中の読み (くあ→買う 等) は意図を判断する材料が少なく、正しい語の打鍵途中でも訂正案が高いスコアになるため試さない
+    static let minSuggestTranspositionReadingLength = 3
+    /// 入れ替えの対象にしない母音の並び
+    ///
+    /// [ou] と [ei] は長音の綴りとして頻出し (こう、せい)、[uo] や [ie] の打ち間違いである見込みが小さいため、評価の枠を使わない
+    static let transpositionExcludedVowelPairs: Set<String> = ["ou", "ei"]
 
     /// 読みから訂正の手がかり (トリガー) を検出する
     ///
@@ -200,20 +233,33 @@ enum TypoCorrector {
     ///
     /// 小書きかなと促音の縮約は [xya] や [xtu] のように別々のローマ字キーへまたがることがあるため、対応する入力範囲を特定して縮約する
     ///
+    /// トリガーが無い場合は、allowsTriggerlessVowelTransposition が真の時に限り、母音の入れ替わり ([EditKind.vowelTransposition]) の案だけを返す
+    ///
+    /// サジェスト (isSuggest が真) では、打鍵ごとの追加の変換を1回に抑えるため、読みの末尾に最も近い1箇所だけを試す
+    ///
     /// - Parameters:
     ///   - text: 訂正の対象となる組成テキスト
     ///   - triggers: [triggers(in:allowsTrailingRomaji:)] で検出したトリガー
     ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか (既定はfalse)
     ///   - frozenAsciiInputStyle: 文節境界の分割で凍結 ([InputTableID.empty]) された残留 ASCII 英字をローマ字変換へ昇格させる入力スタイル (かな入力モード等ではnil)
+    ///   - allowsTriggerlessVowelTransposition: トリガーが無い時に母音の入れ替わりを試すか (既定はfalse。ローマ字入力だけで真にする)
+    ///   - isSuggest: サジェストのための訂正案か (既定はfalse。真なら母音の入れ替わりは末尾に最も近い1箇所だけを試す)
     /// - Returns: 生成した訂正案の一覧 (編集の種類と位置の順)
-    /// - Note: 読みの長さが [maxReadingLength] を超える場合やトリガーが無い場合は空を返す
+    /// - Note: 読みの長さが [maxReadingLength] を超える場合は空を返す。トリガーが無い場合も、母音の入れ替わりを試さなければ空を返す
     static func variants(
         of text: ComposingText,
         triggers: [Trigger],
         allowsTrailingRomaji: Bool = false,
-        frozenAsciiInputStyle: InputStyle? = nil
+        frozenAsciiInputStyle: InputStyle? = nil,
+        allowsTriggerlessVowelTransposition: Bool = false,
+        isSuggest: Bool = false
     ) -> [Variant] {
-        guard !triggers.isEmpty, text.convertTarget.count <= maxReadingLength else { return [] }
+        guard text.convertTarget.count <= maxReadingLength else { return [] }
+        guard !triggers.isEmpty else {
+            guard allowsTriggerlessVowelTransposition else { return [] }
+            return vowelTranspositionVariants(
+                of: text, allowsTrailingRomaji: allowsTrailingRomaji, isSuggest: isSuggest)
+        }
         let original = text.input
         let originalTriggers = triggers
         let resolvedFrozenAsciiStyle: InputStyle? = {
@@ -494,6 +540,67 @@ enum TypoCorrector {
         return results
     }
 
+    /// 子音に続く2つの母音キーの順序を入れ替えた訂正案を作る (母音の入れ替わり)
+    ///
+    /// 子音キー、母音キー X、母音キー Y (X と Y は異なる) の順に並ぶ3つの入力要素を対象にし、X と Y を入れ替える
+    ///
+    /// 3要素とも編集可能で凍結されていない打鍵に限り、小書きかなを作る子音 [x] [l] と、[transpositionExcludedVowelPairs] の並びは除く
+    ///
+    /// 入れ替えで読みの長さが変わる案、読みに ASCII 英字かトリガーが現れる案は採用しない
+    ///
+    /// 読みの末尾に近い箇所から最大 [maxTriggerlessTranspositionSites] 件を、読みの重複を除いて返す
+    ///
+    /// サジェストでは、読みが [minSuggestTranspositionReadingLength] 文字以上の時だけ、子音と2つの母音の並びが条件を満たす最初の箇所 (末尾に最も近い箇所) だけを試す
+    ///
+    /// その箇所の案を採用しなくても前の箇所へは戻らない (打鍵ごとに別の箇所の訂正へ表示が移るのを避けるため)
+    ///
+    /// - Parameters:
+    ///   - text: 訂正の対象となる組成テキスト
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか
+    ///   - isSuggest: サジェストのための訂正案か
+    /// - Returns: 生成した訂正案の一覧 (読みの末尾に近い順)
+    private static func vowelTranspositionVariants(
+        of text: ComposingText, allowsTrailingRomaji: Bool, isSuggest: Bool
+    ) -> [Variant] {
+        let original = text.input
+        guard original.count >= 3 else { return [] }
+        let originalReading = text.convertTarget
+        if isSuggest && originalReading.count < minSuggestTranspositionReadingLength { return [] }
+        func romajiKey(_ index: Int) -> Character? {
+            let element = original[index]
+            guard editable(element), element.inputStyle != .mapped(id: .empty),
+                let character = effectiveInputCharacter(element), character.isASCII, character.isLetter
+            else { return nil }
+            return Character(character.lowercased())
+        }
+        let vowels: Set<Character> = ["a", "i", "u", "e", "o"]
+        var results: [Variant] = []
+        var scannedSuggestSite = false
+        for i in stride(from: original.count - 2, through: 1, by: -1) {
+            guard results.count < maxTriggerlessTranspositionSites, !scannedSuggestSite else { break }
+            guard let consonant = romajiKey(i - 1), !vowels.contains(consonant), consonant != "x", consonant != "l",
+                let left = romajiKey(i), let right = romajiKey(i + 1),
+                vowels.contains(left), vowels.contains(right), left != right,
+                !transpositionExcludedVowelPairs.contains(String([left, right]))
+            else { continue }
+            // サジェストでは、この箇所の案を採用してもしなくても、次の箇所へは進まない
+            scannedSuggestSite = isSuggest
+            var elements = original
+            elements.swapAt(i, i + 1)
+            var candidate = ComposingText()
+            candidate.insertAtCursorPosition(elements)
+            let reading = candidate.convertTarget
+            guard reading.count == originalReading.count, reading != originalReading,
+                !reading.contains(where: { $0.isASCII && $0.isLetter }),
+                triggers(in: reading, allowsTrailingRomaji: allowsTrailingRomaji).isEmpty,
+                !results.contains(where: { $0.reading == reading })
+            else { continue }
+            results.append(Variant(
+                composingText: candidate, reading: reading, edit: Edit(position: i, kind: .vowelTransposition)))
+        }
+        return results
+    }
+
     /// 読みに連続した同一かなの並びがあれば、それらをまとめて1文字ずつへ縮約した訂正案を作る
     ///
     /// 縮約する並びの数を sites、並びを1文字ずつに畳んだ読みを collapsed とする
@@ -602,13 +709,19 @@ enum TypoCorrector {
         return items.filter { adjustedValue($0) > best - competitiveMargin }
     }
 
-    /// 編集数に応じたペナルティ値を返す
+    /// 編集数と訂正の種別に応じたペナルティ値を返す
     ///
-    /// - Parameter editCount: 訂正案に含まれる編集の数
-    /// - Returns: 最初の1編集は [typoEditPenalty]、2編集目以降は1編集あたり [additionalEditPenalty] を加算した値 (0以下は0)
-    static func penalty(editCount: Int) -> Double {
+    /// - Parameters:
+    ///   - editCount: 訂正案に含まれる編集の数
+    ///   - kind: 訂正案を生成した編集の種別
+    ///   - isSuggest: サジェストのための訂正案か (既定はfalse)
+    /// - Returns: 最初の1編集は [typoEditPenalty] (サジェスト以外の母音の入れ替わりは [triggerlessTranspositionPenalty])、2編集目以降は1編集あたり [additionalEditPenalty] を加算した値 (0以下は0)
+    /// - Note: サジェストの母音の入れ替わりに軽いペナルティを使わないのは、入力途中の正しい語 (会議を試合 の打鍵途中の かいぎをしあ 等) でも訂正案のスコア差が +11 程度まで上がるため
+    static func penalty(editCount: Int, kind: EditKind, isSuggest: Bool = false) -> Double {
         guard editCount > 0 else { return 0 }
-        return Double(typoEditPenalty) + Double(editCount - 1) * Double(additionalEditPenalty)
+        let firstEditPenalty =
+            kind == .vowelTransposition && !isSuggest ? triggerlessTranspositionPenalty : typoEditPenalty
+        return Double(firstEditPenalty) + Double(editCount - 1) * Double(additionalEditPenalty)
     }
 
     /// 訂正案を提示すべきかを判定する
@@ -617,9 +730,13 @@ enum TypoCorrector {
     ///   - variantValue: 訂正案の変換スコア
     ///   - baselineValue: 元の読みの基準スコア
     ///   - editCount: 訂正案に含まれる編集の数
+    ///   - kind: 訂正案を生成した編集の種別
+    ///   - isSuggest: サジェストのための訂正案か (既定はfalse)
     /// - Returns: ペナルティを引いた訂正案の値が基準以上ならtrue
-    static func shouldOffer(variantValue: Double, baselineValue: Double, editCount: Int) -> Bool {
-        variantValue - penalty(editCount: editCount) >= baselineValue
+    static func shouldOffer(
+        variantValue: Double, baselineValue: Double, editCount: Int, kind: EditKind, isSuggest: Bool = false
+    ) -> Bool {
+        variantValue - penalty(editCount: editCount, kind: kind, isSuggest: isSuggest) >= baselineValue
     }
 
     /// 読み全体を覆う最初の候補を返す
@@ -749,7 +866,8 @@ enum TypoCorrector {
             }
             let suffixStart = editedCount - commonSuffix
             localSpan = max(0, min(commonPrefix, suffixStart) - 1)..<min(editedCount, max(commonPrefix, suffixStart) + 1)
-        case .strayRomaji, .adjacentSwap, .missingVowel, .collapsedRepeats, .adjacentKey, .missingN:
+        case .strayRomaji, .adjacentSwap, .missingVowel, .collapsedRepeats, .adjacentKey, .missingN,
+            .vowelTransposition:
             let editedRange: Range<Int> =
                 switch edit.kind {
                 case .strayRomaji: edit.position..<edit.position
@@ -758,6 +876,7 @@ enum TypoCorrector {
                 case .collapsedRepeats: edit.position..<edit.position
                 case .adjacentKey: edit.position..<(edit.position + 1)
                 case .missingN: (edit.position - 1)..<(edit.position + 1)
+                case .vowelTransposition: edit.position..<(edit.position + 2)
                 case .repeatedKey: edit.position..<edit.position  // 上の分岐で処理済み
                 }
             let localStart = max(0, editedRange.lowerBound - 1)

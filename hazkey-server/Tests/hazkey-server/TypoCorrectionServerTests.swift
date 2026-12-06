@@ -385,6 +385,48 @@ final class TypoCorrectionServerTests: HazkeyTestCase {
         XCTAssertFalse(try candidates(ordinary, suggest: true).candidates.contains(where: \.isTypoCorrection))
     }
 
+    /// トリガーの無い母音の入れ替わりが、通常変換・文節境界の調整・サジェストで訂正されることを検証する
+    ///
+    /// サジェストでは末尾の1箇所だけを試し、打鍵途中の正しい語 (会議を試合 の途中) には訂正を出さない
+    ///
+    /// ごさしゅう は学習の無い辞書順で「ごサ終」が先頭になるため、入れ替わりを戻した「ください」の部分だけを照合する
+    func testVowelTranspositionIsOfferedInConversionAndSuggestions() throws {
+        let cases = [
+            ("yorosikuonegiasimasu", "よろしくお願いします"),
+            ("gosasyuukudasia", "ください"),
+        ]
+        for (romaji, expectedSuffix) in cases {
+            let state = try makeState(reading: romaji)
+            defer { state.close() }
+
+            let result = try candidates(state, suggest: false)
+            let index = try XCTUnwrap(correctionIndex(result), romaji)
+            XCTAssertEqual(index, 1, romaji)
+            XCTAssertTrue(result.candidates[index].text.hasSuffix(expectedSuffix), romaji)
+        }
+
+        // 打鍵時の時間予算による省略で結果が揺れないよう、サジェストの予算は十分に長くする
+        for (romaji, expected) in [("sitekudasia", "してください"), ("kaigiwosia", nil)] {
+            let typing = try makeState(reading: romaji)
+            defer { typing.close() }
+            typing.typoTimeBudget = .seconds(10)
+            typing.typoEvaluationBudget = .seconds(10)
+            let corrections = try candidates(typing, suggest: true).candidates.filter(\.isTypoCorrection).map(\.text)
+            XCTAssertEqual(corrections, expected.map { [$0] } ?? [], romaji)
+        }
+
+        // 文節境界を右端から左へ動かしても、区切った前側の読みで入れ替わりを訂正する
+        let state = try makeState(reading: "onegiasimasuneko")
+        defer { state.close() }
+        let moved = state.adjustClauseBoundary(offset: -2)
+        XCTAssertEqual(moved.status, .success)
+        let result = moved.clauseBoundaryResult.candidates
+        let correction = try XCTUnwrap(
+            result.candidates.first { $0.isTypoCorrection && $0.text == "お願いします" },
+            "\(result.candidates.map(\.text))")
+        XCTAssertEqual(correction.subHiragana, "ねこ")
+    }
+
     /// サジェストの押し出しがライブ候補の同一性を保つことを検証する
     ///
     /// サジェスト枠が1件のときはライブ候補だけでは訂正を挿入せず 通常変換では提示する
@@ -481,8 +523,10 @@ final class TypoCorrectionServerTests: HazkeyTestCase {
         XCTAssertGreaterThan(deletion.deleteCandidateLearningDataResult.deletedCount, 0)
     }
 
-    /// 訂正用セッションがトリガーのある入力に対してだけ確保されることを検証する
-    func testCorrectionSessionsAreAllocatedOnlyForTriggeredInput() throws {
+    /// サジェストでは 訂正用セッションが訂正案のある入力に対してだけ確保されることを検証する
+    ///
+    /// henkansuru にはトリガーも母音の入れ替わりの箇所も無いため 訂正用セッションを確保しない
+    func testSuggestionsAllocateCorrectionSessionsOnlyWhenVariantsExist() throws {
         let disabled = try makeState(reading: "shipppaishita", enabled: false)
         defer { disabled.close() }
         let triggerless = try makeState(reading: "henkansuru")

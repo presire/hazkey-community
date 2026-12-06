@@ -265,11 +265,70 @@ final class TypoCorrectorTests: XCTestCase {
                 .contains { $0.reading == "にほん" && $0.edit.kind == .strayRomaji })
     }
 
-    /// トリガーが無い入力では訂正候補が生成されないことを検証する
+    /// トリガーが無い入力では、母音の入れ替わりを許可しない限り訂正候補が生成されないことを検証する
     func testNoTriggerYieldsNoVariant() {
         let text = compose("shippaishita")
         XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget).isEmpty)
         XCTAssertTrue(TypoCorrector.variants(of: text, triggers: []).isEmpty)
+    }
+
+    // MARK: - 母音の入れ替わり
+
+    /// 母音の入れ替わりを許可した場合の訂正案を返す
+    private func transpositionReadings(of romaji: String) -> [String] {
+        TypoCorrector.variants(
+            of: compose(romaji), triggers: [], allowsTriggerlessVowelTransposition: true
+        ).map(\.reading)
+    }
+
+    /// 子音に続く2母音の入れ替わりが戻され、読みの末尾に近い箇所から並ぶことを検証する
+    func testVowelTranspositionRestoresSwappedVowelsNearestEndFirst() {
+        let found = TypoCorrector.variants(
+            of: compose("yorosikuonegiasimasu"), triggers: [], allowsTriggerlessVowelTransposition: true)
+        XCTAssertEqual(found.first?.reading, "よろしくおねがいします")
+        XCTAssertTrue(found.allSatisfy { $0.edit.kind == .vowelTransposition && $0.editCount == 1 })
+        XCTAssertEqual(transpositionReadings(of: "gosasyuukudasia").first, "ごさしゅうください")
+    }
+
+    /// 入れ替えの対象外となる並びと、上限・重複の扱いを検証する
+    ///
+    /// 子音の無い母音の並び、[x] [l] の後の母音、除外する母音の並び (ou / ei)、凍結された読みは対象外とする
+    func testVowelTranspositionSkipsExcludedSitesAndCapsSites() {
+        XCTAssertTrue(transpositionReadings(of: "aiueo").isEmpty)
+        XCTAssertTrue(transpositionReadings(of: "xai").isEmpty)
+        XCTAssertTrue(transpositionReadings(of: "kou").isEmpty)
+        XCTAssertTrue(transpositionReadings(of: "sei").isEmpty)
+        XCTAssertTrue(
+            TypoCorrector.variants(
+                of: readingInput("ぎあ"), triggers: [], allowsTriggerlessVowelTransposition: true
+            ).isEmpty)
+        XCTAssertEqual(
+            transpositionReadings(of: "kaikaikaikaikaikai").count, TypoCorrector.maxTriggerlessTranspositionSites)
+        // トリガーのある読みでは、許可されていても母音の入れ替わりを試さない
+        let triggered = compose("shipppaikudasia")
+        let triggers = TypoCorrector.triggers(in: triggered.convertTarget)
+        XCTAssertFalse(triggers.isEmpty)
+        XCTAssertFalse(
+            TypoCorrector.variants(of: triggered, triggers: triggers, allowsTriggerlessVowelTransposition: true)
+                .contains { $0.edit.kind == .vowelTransposition })
+    }
+
+    /// サジェストでは、母音の入れ替わりを読みの末尾に最も近い1箇所だけで試すことを検証する
+    ///
+    /// その箇所の案を採用しなくても前の箇所へは戻らず、3文字未満の読みでは試さない
+    func testSuggestionTranspositionTriesOnlyTheNearestSite() {
+        func suggestReadings(_ romaji: String) -> [String] {
+            TypoCorrector.variants(
+                of: compose(romaji), triggers: [], allowsTriggerlessVowelTransposition: true, isSuggest: true
+            ).map(\.reading)
+        }
+        XCTAssertEqual(suggestReadings("sitekudasia"), ["してください"])
+        XCTAssertEqual(suggestReadings("yorosikuonegiasimasu"), ["よろしくおねがいします"])
+        // 末尾の [shia] を入れ替えると読みの文字数が変わる (しあ → しゃい) ため、前の [kai] の箇所へは戻らない
+        XCTAssertTrue(transpositionReadings(of: "kaishia").contains("きあしあ"))
+        XCTAssertTrue(suggestReadings("kaishia").isEmpty)
+        XCTAssertEqual(transpositionReadings(of: "gia"), ["がい"])
+        XCTAssertTrue(suggestReadings("gia").isEmpty)
     }
 
     /// 訂正候補が編集種別と位置で優先順位付けされ上限3件に制限されることを検証する
@@ -356,10 +415,22 @@ final class TypoCorrectorTests: XCTestCase {
     /// 表示条件が編集数に応じたペナルティを減算して判定されることを検証する
     func testOfferConditionSubtractsThePenaltyPerEdit() {
         let penalty = Double(TypoCorrector.typoEditPenalty)
-        XCTAssertTrue(TypoCorrector.shouldOffer(variantValue: -10, baselineValue: -10 - penalty, editCount: 1))
+        XCTAssertTrue(
+            TypoCorrector.shouldOffer(variantValue: -10, baselineValue: -10 - penalty, editCount: 1, kind: .repeatedKey))
         XCTAssertFalse(
-            TypoCorrector.shouldOffer(variantValue: -10, baselineValue: -10 - penalty + 0.5, editCount: 1))
-        XCTAssertFalse(TypoCorrector.shouldOffer(variantValue: -10, baselineValue: -10 - penalty, editCount: 2))
+            TypoCorrector.shouldOffer(
+                variantValue: -10, baselineValue: -10 - penalty + 0.5, editCount: 1, kind: .repeatedKey))
+        XCTAssertFalse(
+            TypoCorrector.shouldOffer(variantValue: -10, baselineValue: -10 - penalty, editCount: 2, kind: .repeatedKey))
+
+        let transposition = Double(TypoCorrector.triggerlessTranspositionPenalty)
+        XCTAssertEqual(TypoCorrector.penalty(editCount: 1, kind: .vowelTransposition), transposition)
+        XCTAssertTrue(
+            TypoCorrector.shouldOffer(
+                variantValue: -10, baselineValue: -10 - transposition, editCount: 1, kind: .vowelTransposition))
+        XCTAssertFalse(
+            TypoCorrector.shouldOffer(
+                variantValue: -10, baselineValue: -10 - transposition + 0.5, editCount: 1, kind: .vowelTransposition))
     }
 
     /// 完全な訂正が提示される場合はトリガーが残る部分的な訂正が除かれることを検証する

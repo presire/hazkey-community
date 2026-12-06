@@ -138,26 +138,49 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
     ///   - text: 候補を要求する組成テキスト
     ///   - converter: 候補生成に使う変換器
     ///   - options: 変換要求オプション
+    ///   - allowsTriggerlessVowelTransposition: トリガーが無い時に母音の入れ替わりを試すか
+    ///   - isSuggest: サジェストの条件 (母音の入れ替わりは末尾の1箇所、ペナルティは [TypoCorrector.typoEditPenalty]) で評価するか
     /// - Returns: 最良の訂正候補とその編集数 候補がなければ nil
     private func bestCorrection(
         _ text: ComposingText,
         converter: KanaKanjiConverter,
-        options: ConvertRequestOptions
-    ) -> (candidate: Candidate, editCount: Int)? {
+        options: ConvertRequestOptions,
+        allowsTriggerlessVowelTransposition: Bool = false,
+        isSuggest: Bool = false
+    ) -> (candidate: Candidate, editCount: Int, kind: TypoCorrector.EditKind)? {
         let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget))
-        var best: (candidate: Candidate, editCount: Int)?
+            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget),
+            allowsTriggerlessVowelTransposition: allowsTriggerlessVowelTransposition, isSuggest: isSuggest)
+        var best: (candidate: Candidate, editCount: Int, kind: TypoCorrector.EditKind)?
         var bestScore: Double?
         for variant in variants {
             guard let candidate = self.bestExact(
                 variant.composingText, converter: converter, options: options)
             else { continue }
-            let score = Double(candidate.value) - TypoCorrector.penalty(editCount: variant.editCount)
+            let score = Double(candidate.value)
+                - TypoCorrector.penalty(editCount: variant.editCount, kind: variant.edit.kind, isSuggest: isSuggest)
             if let current = bestScore, score <= current { continue }
             bestScore = score
-            best = (candidate, variant.editCount)
+            best = (candidate, variant.editCount, variant.edit.kind)
         }
         return best
+    }
+
+    /// 較正に使う変換器と変換要求オプションを用意する
+    ///
+    /// 学習を無効にし、一時ディレクトリを記憶領域として使う
+    ///
+    /// - Parameter memory: 学習データの保存先として渡す一時ディレクトリ
+    /// - Returns: 変換器と、誤字の訂正の評価と同じ条件の変換要求オプション
+    private func makeConverter(memory: URL) -> (KanaKanjiConverter, ConvertRequestOptions) {
+        let converter = KanaKanjiConverter(dictionaryURL: Self.dictionaryURL)
+        let base = ConvertRequestOptions(
+            N_best: 9, requireJapanesePrediction: .manualMix, requireEnglishPrediction: .disabled,
+            keyboardLanguage: .none, fullWidthRomanCandidate: true, learningType: .nothing,
+            memoryDirectoryURL: memory, sharedContainerURL: memory, textReplacer: .empty,
+            specialCandidateProviders: [CalendarSpecialCandidateProvider()],
+            typoCorrectionMode: .disabled, metadata: nil)
+        return (converter, TypoCorrector.correctionOptions(from: base))
     }
 
     /// 編集ペナルティが陽性例とトリガ付き陰性例を分離することを検証する
@@ -187,14 +210,7 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
         try FileManager.default.createDirectory(at: memory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: memory) }
 
-        let converter = KanaKanjiConverter(dictionaryURL: Self.dictionaryURL)
-        let base = ConvertRequestOptions(
-            N_best: 9, requireJapanesePrediction: .manualMix, requireEnglishPrediction: .disabled,
-            keyboardLanguage: .none, fullWidthRomanCandidate: true, learningType: .nothing,
-            memoryDirectoryURL: memory, sharedContainerURL: memory, textReplacer: .empty,
-            specialCandidateProviders: [CalendarSpecialCandidateProvider()],
-            typoCorrectionMode: .disabled, metadata: nil)
-        let options = TypoCorrector.correctionOptions(from: base)
+        let (converter, options) = makeConverter(memory: memory)
         XCTAssertGreaterThan(TypoCorrector.typoEditPenalty, 0)
 
         for fixture in Self.positiveFixtures {
@@ -207,7 +223,8 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
             }
             XCTAssertTrue(
                 TypoCorrector.shouldOffer(
-                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value), editCount: corrected.editCount),
+                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                    editCount: corrected.editCount, kind: corrected.kind),
                 fixture.input)
         }
 
@@ -228,11 +245,107 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
             let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), reading)
             let corrected = try XCTUnwrap(bestCorrection(text, converter: converter, options: options), reading)
             let margin = Double(corrected.candidate.value) - Double(baseline.value)
-            XCTAssertLessThan(margin, TypoCorrector.penalty(editCount: corrected.editCount), reading)
+            XCTAssertLessThan(
+                margin, TypoCorrector.penalty(editCount: corrected.editCount, kind: corrected.kind), reading)
             XCTAssertFalse(
                 TypoCorrector.shouldOffer(
-                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value), editCount: corrected.editCount),
+                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                    editCount: corrected.editCount, kind: corrected.kind),
                 reading)
+        }
+    }
+
+    /// 母音の入れ替わりのペナルティが、誤字の入力と正しい語の入力を分離することを検証する
+    ///
+    /// 誤字の入力は訂正が提示され、正しい語の入力は訂正案が無いか、ペナルティにより抑制されることを確かめる
+    ///
+    /// - Throws: 辞書が未チェックアウトの場合は XCTSkip を送出する
+    func testVowelTranspositionPenaltySeparatesTyposFromValidWords() throws {
+        guard FileManager.default.isReadableFile(
+            atPath: Self.dictionaryURL.appendingPathComponent("louds/charID.chid").path)
+        else { throw XCTSkip("azooKey_dictionary_storage is not checked out") }
+
+        let memory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "typo-transposition-calibration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: memory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: memory) }
+        let (converter, options) = makeConverter(memory: memory)
+
+        // 実測のスコア差 (訂正案 − 元の読み): yorosikuonegiasimasu +57.28、gosasyuukudasia +10.31
+        // 正しい語の入力: gia +2.53 (外)、taoru +0.07、aria -0.12、kiai -1.21、kao -2.97、mieru -3.11、hairu -4.57、piano -5.03
+        // shiai と shiawase は、shia を shai へ入れ替えると読みの文字数が変わる (しあ → しゃい) ため訂正案が出ない
+        // ごさしゅう は学習なしの辞書順で「ごサ終」が先頭になるため、入れ替わりを戻した「ください」の部分だけを照合する
+        let positives: [(input: String, expectedSuffix: String)] = [
+            ("yorosikuonegiasimasu", "よろしくお願いします"),
+            ("gosasyuukudasia", "ください"),
+        ]
+        for fixture in positives {
+            let text = compose(fixture.input)
+            XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget).isEmpty, fixture.input)
+            let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), fixture.input)
+            let corrected = try XCTUnwrap(
+                bestCorrection(text, converter: converter, options: options, allowsTriggerlessVowelTransposition: true),
+                fixture.input)
+            XCTAssertTrue(corrected.candidate.text.hasSuffix(fixture.expectedSuffix), fixture.input)
+            XCTAssertEqual(corrected.kind, .vowelTransposition, fixture.input)
+            XCTAssertTrue(
+                TypoCorrector.shouldOffer(
+                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                    editCount: corrected.editCount, kind: corrected.kind),
+                fixture.input)
+        }
+
+        let negatives = ["gia", "taoru", "aria", "kiai", "kao", "mieru", "hairu", "piano", "shiai", "shiawase"]
+        for input in negatives {
+            let text = compose(input)
+            XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget).isEmpty, input)
+            guard let corrected = bestCorrection(
+                text, converter: converter, options: options, allowsTriggerlessVowelTransposition: true)
+            else { continue }
+            let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), input)
+            XCTAssertFalse(
+                TypoCorrector.shouldOffer(
+                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                    editCount: corrected.editCount, kind: corrected.kind),
+                input)
+        }
+    }
+
+    /// サジェストの母音の入れ替わりのペナルティが、入力途中の誤字と、打鍵途中の正しい語を分離することを検証する
+    ///
+    /// サジェストは末尾の1箇所だけを試し、ペナルティは通常の [TypoCorrector.typoEditPenalty] を使う
+    ///
+    /// - Throws: 辞書が未チェックアウトの場合は XCTSkip を送出する
+    func testSuggestionTranspositionPenaltySeparatesTyposFromWordsBeingTyped() throws {
+        guard FileManager.default.isReadableFile(
+            atPath: Self.dictionaryURL.appendingPathComponent("louds/charID.chid").path)
+        else { throw XCTSkip("azooKey_dictionary_storage is not checked out") }
+
+        let memory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "typo-suggest-transposition-calibration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: memory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: memory) }
+        let (converter, options) = makeConverter(memory: memory)
+
+        // 実測のスコア差 (訂正案 − 元の読み): onegia +23.52、sitekudasia +16.08、kitekudasia +14.66、tiahen +14.30
+        // 打鍵途中の正しい語: kaigiwosia (会議を試合 の途中 → 会議を再) +11.18、pian (ピアノ の途中 → パイン) +8.36
+        let positives = ["onegia", "sitekudasia", "kitekudasia", "tiahen"]
+        let negatives = ["kaigiwosia", "pian"]
+        for input in positives + negatives {
+            let text = compose(input)
+            XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget).isEmpty, input)
+            let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), input)
+            let corrected = try XCTUnwrap(
+                bestCorrection(
+                    text, converter: converter, options: options,
+                    allowsTriggerlessVowelTransposition: true, isSuggest: true),
+                input)
+            XCTAssertEqual(corrected.kind, .vowelTransposition, input)
+            XCTAssertEqual(
+                TypoCorrector.shouldOffer(
+                    variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                    editCount: corrected.editCount, kind: corrected.kind, isSuggest: true),
+                positives.contains(input), input)
         }
     }
 }
