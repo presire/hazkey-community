@@ -15,7 +15,6 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include "zenzai_models.h"
-
 #include <sys/stat.h>
 
 namespace {
@@ -57,27 +56,49 @@ ZenzaiModelOption catalogEntry(const QString& key, const QByteArray& legacyBody)
     return model;
 }
 
+/** @brief リトルエンディアンの整数をバイト列へ追加する */
+void appendLittleEndian(QByteArray& out, quint64 value, int byteCount) {
+    for (int i = 0; i < byteCount; ++i) {
+        out.append(static_cast<char>((value >> (8 * i)) & 0xFF));
+    }
+}
+
+/** @brief general.architecture だけを持つ最小構成のGGUFヘッダを組み立てる */
+QByteArray makeGgufHeader(const QByteArray& architecture, quint32 version = 3) {
+    QByteArray out("GGUF", 4);
+    appendLittleEndian(out, version, 4);
+    appendLittleEndian(out, 0, 8);
+    appendLittleEndian(out, 1, 8);
+    const QByteArray key("general.architecture");
+    appendLittleEndian(out, static_cast<quint64>(key.size()), 8);
+    out.append(key);
+    appendLittleEndian(out, 8, 4);
+    appendLittleEndian(out, static_cast<quint64>(architecture.size()), 8);
+    out.append(architecture);
+    return out;
+}
+
 }  // namespace
 
 /**
  * @class ZenzaiModelManagementTest
  * @brief Zenzaiモデル管理のファイルシステム動作を検証するテストクラス
  *
- * @details 環境変数 [XDG_DATA_HOME] を一時ディレクトリへ差し替え、各テストの開始時にその内容を削除して再作成する
+ * @details 環境変数[XDG_DATA_HOME]を一時ディレクトリへ差し替え、各テストの開始時にその内容を削除して再作成する
  *          既定カタログに依存しない移行のケースは小さな注入カタログを渡す
  */
 class ZenzaiModelManagementTest : public QObject {
     Q_OBJECT
 
    private slots:
-    /** @brief 環境変数を保存し、一時ディレクトリを [XDG_DATA_HOME] にする */
+    /** @brief 環境変数を保存し、一時ディレクトリを[XDG_DATA_HOME]にする */
     void initTestCase();
-    /** @brief 環境変数 [XDG_DATA_HOME] を元の状態へ戻す */
+    /** @brief 環境変数[XDG_DATA_HOME]を元の状態へ戻す */
     void cleanupTestCase();
     /** @brief 一時ディレクトリの内容を空にしてから各テストを始める */
     void init();
 
-    /** @brief [XDG_DATA_HOME] から導出される4種類のパスを検証する */
+    /** @brief [XDG_DATA_HOME]から導出される4種類のパスを検証する */
     void testPaths();
     /** @brief 固定データのSHA256が期待する16進文字列になることを検証する */
     void testSHA256();
@@ -113,13 +134,17 @@ class ZenzaiModelManagementTest : public QObject {
     void testAlignmentSeparatorSupport_data();
     /** @brief アラインメント区切り対応の判定表を検証する */
     void testAlignmentSeparatorSupport();
+    /** @brief Nagamochi 2系列のフラグ・URL・SHA256・サイズを固定値で検証する */
+    void testNagamochiCatalog();
+    /** @brief GGUFヘッダのgeneral.architectureを合成ファイルで検証する */
+    void testGgufArchitecture();
     /** @brief 作業スレッド用の整合性検証が、一致するファイルだけを受理しキャッシュに触れないことを検証する */
     void testVerifyModelFileIntegrity();
 
    private:
     /** @brief 全テストでファイルを作成する一時ディレクトリ */
     QTemporaryDir tempDir;
-    /** @brief [initTestCase] 前の [XDG_DATA_HOME] の値 (空は未設定) */
+    /** @brief [initTestCase]前の[XDG_DATA_HOME]の値 (空は未設定) */
     QString originalXdgDataHome;
 };
 
@@ -313,7 +338,7 @@ void ZenzaiModelManagementTest::deleteNonActiveModelKeepsLink() {
     QVERIFY(QFileInfo(ZenzaiModelManager::getSymlinkPath()).isSymLink());
     QCOMPARE(ZenzaiModelManager::getActiveModelKey(), QString("active"));
 
-    // 実体を手動で消した後の deleteModel は失敗し、リンクも残さない
+    // 実体を手動で消した後のdeleteModelは失敗し、リンクも残さない
     QVERIFY(QFile::remove(ZenzaiModelManager::getModelPath("active")));
     QVERIFY(!ZenzaiModelManager::deleteModel("active"));
     QVERIFY(!QFileInfo(ZenzaiModelManager::getSymlinkPath()).isSymLink());
@@ -550,6 +575,100 @@ void ZenzaiModelManagementTest::testAlignmentSeparatorSupport() {
     QFETCH(QString, key);
     QFETCH(bool, expected);
     QCOMPARE(zenzaiModelSupportsAlignmentSeparator(key), expected);
+
+    // 系列フラグは右文脈とは独立に持つ (zenz-v3.1とjinen-v2は非対応)
+    for (const auto& [familyKey, supports] :
+         {std::pair<QString, bool>("zenz-v3.2-small", true),
+          std::pair<QString, bool>("zenz-v3.2-xsmall", true),
+          std::pair<QString, bool>("zenz-v3.1-small", false),
+          std::pair<QString, bool>("jinen-v2-small", false),
+          std::pair<QString, bool>("jinen-v2-xsmall", false),
+          std::pair<QString, bool>("nagamochi-v1-stage1", true),
+          std::pair<QString, bool>("nagamochi-v1-stage2", true)}) {
+        const ZenzaiModelFamily* family = findZenzaiFamilyByKey(familyKey);
+        QVERIFY2(family != nullptr, qPrintable(familyKey));
+        QCOMPARE(family->supportsAlignmentSeparator, supports);
+    }
+}
+
+void ZenzaiModelManagementTest::testNagamochiCatalog() {
+    const QVector<std::pair<QString, QString>> expected = {
+        {QStringLiteral("nagamochi-v1-stage1"),
+         QStringLiteral("e0fe34a7d8d3c3411d81834436d26745b4c61cbafab541bda9a8cc5728f0f952")},
+        {QStringLiteral("nagamochi-v1-stage2"),
+         QStringLiteral("bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c")},
+    };
+    for (const auto& [familyKey, sha256] : expected) {
+        const ZenzaiModelFamily* family = findZenzaiFamilyByKey(familyKey);
+        QVERIFY2(family != nullptr, qPrintable(familyKey));
+        QCOMPARE(family->author, QStringLiteral("Miwa-Keita"));
+        QCOMPARE(family->variants.size(), 1);
+        QVERIFY(family->supportsConditioning);
+        QVERIFY(family->supportsRightContext);
+        QVERIFY(family->supportsAlignmentSeparator);
+
+        const ZenzaiModelOption& variant = family->variants.first();
+        QCOMPARE(variant.key, familyKey + QStringLiteral("-Q5_K_M"));
+        QCOMPARE(variant.quantLabel, QStringLiteral("Q5_K_M"));
+        QCOMPARE(variant.sha256, sha256);
+        QCOMPARE(variant.expectedBytes, static_cast<qint64>(79340960));
+        QVERIFY(!variant.recommended);
+        QVERIFY(!variant.isLegacyGen);
+        QVERIFY(variant.url.startsWith(QStringLiteral("https://huggingface.co/Miwa-Keita/")));
+        QVERIFY(variant.url.endsWith(QStringLiteral("/model-Q5_K_M.gguf")));
+
+        // 系列キーでもバリアントキーでも同じ系列へ解決する
+        const ZenzaiModelFamily* byVariant = findZenzaiFamilyByKey(variant.key);
+        QVERIFY(byVariant != nullptr);
+        QCOMPARE(byVariant->familyKey, familyKey);
+    }
+
+    // 推奨は既存の zenz-v3.2-small のまま
+    const ZenzaiModelOption* recommended = findZenzaiModelByKey(QStringLiteral("zenz-v3.2-small"));
+    QVERIFY(recommended != nullptr);
+    QVERIFY(recommended->recommended);
+}
+
+void ZenzaiModelManagementTest::testGgufArchitecture() {
+    const QString path = tempDir.path() + QStringLiteral("/custom-weird-name.gguf");
+    auto writeBytes = [](const QString& p, const QByteArray& bytes) {
+        QFile file(p);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        return file.write(bytes) == bytes.size();
+    };
+
+    QVERIFY(writeBytes(path, makeGgufHeader("rwkv7")));
+    QCOMPARE(ggufArchitecture(path), QStringLiteral("rwkv7"));
+    // ファイル名の規則に当てはまらないカスタム重みでも rwkv7 なら3機能とも対応扱いになる
+    QVERIFY(zenzaiModelSupportsConditioning(path));
+    QVERIFY(zenzaiModelSupportsRightContext(path));
+    QVERIFY(zenzaiModelSupportsAlignmentSeparator(path));
+
+    // サイズが変わればキャッシュを捨てて読み直す
+    QVERIFY(writeBytes(path, makeGgufHeader("llama") + QByteArray(1, '\0')));
+    QCOMPARE(ggufArchitecture(path), QStringLiteral("llama"));
+    QVERIFY(!zenzaiModelSupportsAlignmentSeparator(path));
+
+    // magic 不正は空文字列
+    QVERIFY(writeBytes(path, QByteArray("NOTGGUF", 7)));
+    QVERIFY(ggufArchitecture(path).isEmpty());
+
+    // ヘッダが途中で切れている場合も空文字列
+    QVERIFY(writeBytes(path, makeGgufHeader("rwkv7").left(20)));
+    QVERIFY(ggufArchitecture(path).isEmpty());
+
+    // version 2/3 以外は対象外
+    QVERIFY(writeBytes(path, makeGgufHeader("rwkv7", 1)));
+    QVERIFY(ggufArchitecture(path).isEmpty());
+
+    // メタデータ件数が上限を超えていても、上限までにある general.architecture は読む (サーバと同じ規則)
+    QByteArray manyKeyValues = makeGgufHeader("rwkv7") + QByteArray(2, '\0');
+    manyKeyValues[16] = static_cast<char>(100);
+    QVERIFY(writeBytes(path, manyKeyValues));
+    QCOMPARE(ggufArchitecture(path), QStringLiteral("rwkv7"));
+
+    QVERIFY(ggufArchitecture(tempDir.path() + QStringLiteral("/missing.gguf")).isEmpty());
+    QVERIFY(ggufArchitecture(QString()).isEmpty());
 }
 
 void ZenzaiModelManagementTest::testVerifyModelFileIntegrity() {

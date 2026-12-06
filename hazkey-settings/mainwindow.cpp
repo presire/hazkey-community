@@ -736,8 +736,9 @@ void MainWindow::updateConditioningUi() {
     bool supported = true;
 
     if (useCustomWeight) {
-        // カタログ外のカスタム重みはファイル名で推定する
-        supported = !isJinenModelPath(customPath);
+        // カタログ外のカスタム重みは、ファイル名とGGUFのアーキテクチャから判定する
+        // (Nagamochiは、接尾辞の規則に当てはまらなくても条件付けに対応する)
+        supported = zenzaiModelSupportsConditioning(customPath);
     }
     else {
         supported = zenzaiModelSupportsConditioning(ZenzaiModelManager::getActiveModelKey());
@@ -794,7 +795,7 @@ void MainWindow::updateRightContextUi() {
     } else {
         rightContextTip =
             tr("Converts considering the text to the right of the cursor as well.\n"
-               "Requires a zenz-v3.2 or newer model, and only works while "
+               "Requires a zenz-v3.2 or newer model, or Nagamochi, and only works while "
                "\"Use contextual conversion\" is enabled.");
     }
     ui_->zenzaiRightContext->setEnabled(rightContextEnabled);
@@ -810,7 +811,7 @@ void MainWindow::updateRightContextUi() {
     const QString separatorTip = separatorSupported
         ? tr("When only the part before the cursor is converted (for example after moving the clause boundary with Shift+Left/Right),\n"
              "tells the converter where the cursor is and what follows it.\n"
-             "Requires a zenz-v3.2 or newer model.")
+             "Requires a zenz-v3.2 or newer model, or Nagamochi.")
         : notSupportedReason;
     ui_->zenzaiAlignmentSeparator->setEnabled(separatorSupported);
     ui_->zenzaiAlignmentSeparatorLabel->setEnabled(separatorSupported);

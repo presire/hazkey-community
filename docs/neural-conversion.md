@@ -1,4 +1,4 @@
-# ニューラル変換 (Zenzai / Jinen v2) のセットアップ
+# ニューラル変換 (Zenzai / Jinen v2 / Nagamochi) のセットアップ
 
 Zenzaiは、llama.cppをバックエンドとするオプションのニューラル変換機能です。  
 **GPU (Vulkan) がなくてもCPUだけで使用できます**。  
@@ -25,15 +25,43 @@ Zenzaiモデルは、設定UIの[AI]タブにある[ニューラル変換モデ�
 | **zenz-v3.1-small** | 約74[MB] | 旧世代<br>既存環境との互換維持用 | CC-BY-SA-4.0 |
 | **jinen-v2-small** | 約69〜210[MB]<br>(量子化により変動) | 実験的<br>Qwen3ベース<br>量子化を選択可能 | CC-BY-SA-4.0 |
 | **jinen-v2-xsmall** | 約25〜69[MB]<br>(量子化により変動) | 実験的<br>Qwen3ベース<br>量子化を選択可能 | CC-BY-SA-4.0 |
+| **nagamochi-v1-stage1** | 約79[MB] | RWKV-7ベース<br>Nagamochiの中での推奨<br>zenzと同じデータで学習 | Apache-2.0<br>(トークナイザはCC-BY-SA-4.0) |
+| **nagamochi-v1-stage2** | 約79[MB] | RWKV-7ベース<br>入力履歴・訂正を使う追加学習<br>訂正履歴は未対応 | Apache-2.0<br>(トークナイザはCC-BY-SA-4.0) |
 
 新規利用は **zenz-v3.2-small** を推奨します。  
 CPU中心で使う・軽量重視の場合は **zenz-v3.2-xsmall** が適しています。  
 
 v3.1はv3.2の後継に置き換えられているため、既存環境の再現用途以外での新規利用は推奨しません。  
 
+### Nagamochi (RWKV-7ベース)
+
+Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita) 氏が公開する**RWKV-7**ベースの日本語変換モデルです。  
+重みは[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)、トークナイザは[CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) で配布されています。  
+
+| モデル | 配布元 | 量子化 | サイズ |
+|:---|:---|:---:|:---:|
+| **nagamochi-v1-stage1** | [Miwa-Keita/nagamochi-v1-stage1-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage1-gguf) | `Q5_K_M` | 約79[MB] |
+| **nagamochi-v1-stage2** | [Miwa-Keita/nagamochi-v1-stage2-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf) | `Q5_K_M` | 約79[MB] |
+
+- **zenz-v3と同じ入力形式**:  
+  プロンプトの形式はzenz-v3と同じで、話題・文体・好みの条件付け、右文脈、アラインメント区切りに対応します。  
+- **モデルの判別**:  
+  サーバと設定画面は、モデルファイル (GGUF) のアーキテクチャ名 (`rwkv7`) でNagamochiを判別します。  
+  ファイル名を変えたカスタム重みでも、右文脈・アラインメント区切りは対応モデルとして扱われます。  
+- **訂正履歴は未対応**:  
+  Stage2の学習が想定する訂正履歴 (確定後に選び直した記録) は、Linuxでは使用しません。  
+- **速度**:  
+  CPUでの1回の推論はzenz-v3.2-smallより時間がかかります (4スレッドで約1.6倍)。  
+  Vulkanでも動作しますが、小さなGPUではCPUより遅いことがあります。  
+- **Stage1とStage2の選び方**:  
+  現在では、Nagamochiを使う場合は、**nagamochi-v1-stage1**を推奨します。  
+  135件の変換評価では、文脈なしの変換でStage1がStage2より正確でした。(先頭候補の正解率はStage1が92.3[%]、Stage2が87.7[%])  
+  前の文 (左文脈) がある変換ではStage2がStage1を上回りましたが (91.1[%]と82.2[%])、右文脈の変換ではStage2が最も低い結果でした。(48.0[%])  
+  全体の推奨は引き続き、**zenz-v3.2-small**です。(同じ評価で文脈なし92.3[%]、左文脈91.1[%]、右文脈72.0[%]。推論時間もNagamochiより短い)  
+
 ### karukan jinen-v2 (実験的: Qwen3ベース)
 
-jinen-v2は、[togatogah](https://huggingface.co/togatogah) 氏が公開する **Qwen3** ベースの日本語変換モデルで、[CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) のもとで配布されています。  
+jinen-v2は、[togatogah](https://huggingface.co/togatogah) 氏が公開する**Qwen3**ベースの日本語変換モデルで、[CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) のもとで配布されています。  
 [ニューラル変換モデルの管理] では系列ごとに量子化 (`f16` / `Q8_0` / `Q5_K_M` / `Q4_K_M`) を選択でき、選択したアーティファクトだけがダウンロードされます。  
 
 | 系列 | 配布リポジトリ | 量子化 | サイズ |
@@ -237,7 +265,7 @@ GPU/iGPUが条件を満たさない場合や、GPU/iGPUよりCPUの方が適し�
 カーソルより後ろにある周辺テキストをZenzaiへ渡し、文の途中で入力したときの変換精度を高める設定です。  
 [AI]タブの[右文脈を使用]にチェックを入れると有効になります。既定はOFFです。  
 
-- 対応モデルはzenz-v3.2以降です。zenz-v3.1以前とjinen-v2は非対応で、設定画面ではグレーアウトされ、サーバも右文脈を送りません。  
+- 対応モデルはzenz-v3.2以降とNagamochiです。zenz-v3.1以前とjinen-v2は非対応で、設定画面ではグレーアウトされ、サーバも右文脈を送りません。  
 - [文脈変換を使用]がONのときだけ働きます。OFFのままでは右文脈は使われません。  
 - 渡すのはカーソル直後から最大40文字までです。  
 - 選択範囲のテキストは除かれます。確定直後の文字は、カーソル位置へ挿入した形で扱います。  
@@ -262,7 +290,7 @@ GPU/iGPUが条件を満たさない場合や、GPU/iGPUよりCPUの方が適し�
 
 - 効くのは、カーソルが読みの途中にある通常変換 (文節境界の調整後等) だけです。  
   ライブ変換 (サジェスト) には使用しません。  
-- 対応モデルはzenz-v3.2以降です。  
+- 対応モデルはzenz-v3.2以降とNagamochiです。  
   zenz-v3.1以前とjinen-v2は非対応であり、設定画面ではグレーアウトされて、サーバも区切りを送りません。  
 - [文脈変換を使用]とは独立に働きます。  
   ONでもOFFでも、区切りは区切りだけで有効です。  

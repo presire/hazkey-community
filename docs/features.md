@@ -305,17 +305,22 @@ Fcitx 5の最低要件は、従来どおり5.0.4のままです。
 - 任意のGGUFファイルを使うカスタムモデルの指定  
 - リッチ候補の、候補一覧 / サジェストの個別切り替え  
 - GUIからのニューラル変換モデル管理 (ダウンロード・有効化・削除)  
-- 右文脈: カーソル後ろのテキストを使用する (デフォルトはOFF、zenz-v3.2以降)  
-- アラインメント区切り: 文節の区切りを移動した後の変換で、残りの読みを考慮する (デフォルトはOFF、zenz-v3.2以降)  
+- 右文脈: カーソル後ろのテキストを使用する (デフォルトはOFF、zenz-v3.2以降とNagamochi)  
+- アラインメント区切り: 文節の区切りを移動した後の変換で、残りの読みを考慮する (デフォルトはOFF、zenz-v3.2以降とNagamochi)  
 
-### 複数のニューラル変換モデルに対応 (zenz / jinen-v2)
+### 複数のニューラル変換モデルに対応 (zenz / jinen-v2 / Nagamochi)
 
 標準の**zenz**系列 (Apache-2.0 / CC-BY-SA-4.0) に加えて、  
-[togatogah](https://huggingface.co/togatogah)氏が公開するQwen3ベースの**jinen-v2**に対応します。  
+[togatogah](https://huggingface.co/togatogah)氏が公開するQwen3ベースの**jinen-v2**と、  
+[Miwa-Keita](https://huggingface.co/Miwa-Keita)氏が公開するRWKV-7ベースの**Nagamochi**に対応します。  
 
 - jinen-v2: small / xsmall (CC-BY-SA-4.0)  
 - 量子化は、`f16` / `Q8_0` / `Q5_K_M` / `Q4_K_M`から選択できます。  
 - 設定画面の表記は、モデルに依存しない[ニューラル変換]に統一しています。  
+- Nagamochi: Stage1 / Stage2 (`Q5_K_M`、重みはApache-2.0、トークナイザはCC-BY-SA-4.0)  
+  zenz-v3と同じ入力形式で、条件付け・右文脈・アラインメント区切りに対応します。  
+  モデルファイルのアーキテクチャ名 (`rwkv7`) で判別するため、ファイル名を変えたカスタム重みでも同じ扱いです。  
+  Stage2が想定する訂正履歴は未対応です。  
 
 **jinen系モデルの扱い**  
 

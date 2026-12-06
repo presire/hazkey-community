@@ -47,8 +47,8 @@ struct ZenzaiModelOption {
 /**
  * @brief 同一モデル系列に属するアーティファクト群
  *
- * @details 単一バリアント系列 (zenz) と複数量子化バリアント系列 (jinen-v2) を
- *          同一の型で表す variantsは表示・選択順序を保った順序付きリストである
+ * @details 単一バリアント系列 (zenz) と複数量子化バリアント系列 (jinen-v2) を同一の型で表す
+ *          variantsは、表示・選択順序を保った順序付きリストである
  */
 struct ZenzaiModelFamily {
     /** @brief 系列を識別するキー */
@@ -60,7 +60,8 @@ struct ZenzaiModelFamily {
     /** @brief 系列に属するアーティファクトの順序付きリスト */
     QVector<ZenzaiModelOption> variants;
     /**
-     * @brief 帰属表示に使う著作者名 空の場合は帰属表示を行わない
+     * @brief 帰属表示に使う著作者名
+     *        空の場合は帰属表示を行わない
      *
      * @details 全て空の系列はUIに行を追加せず、従来どおりの外観を保つ
      */
@@ -88,6 +89,15 @@ struct ZenzaiModelFamily {
      *          既定値はfalseで、不明な系列は無効側に倒す
      */
     bool supportsRightContext = false;
+    /**
+     * @brief Zenzaiのアラインメント区切り (U+EE08) に対応するかどうか
+     *
+     * @details 右文脈とは別に判定する
+     *          zenz-v3.2以降のzenz系列とNagamochi (RWKV-7) 系列が対応し、
+     *          zenz-v3.1以前とjinen-v2系は非対応で、対応する設定項目は設定UI上で無効化する
+     *          既定値はfalseで、不明な系列は無効側に倒す
+     */
+    bool supportsAlignmentSeparator = false;
 };
 
 /**
@@ -104,8 +114,8 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies();
 /**
  * @brief モデルキーからアーティファクトを検索する
  *
- * @details availableZenzaiModels()の平坦化カタログを線形探索し、
- *          一致した要素へのポインタを返す 見つからない場合はnullptrを返す
+ * @details availableZenzaiModels()の平坦化カタログを線形探索し、一致した要素へのポインタを返す
+ *          見つからない場合はnullptrを返す
  *          返されるポインタはプロセス内で保持される固定値を指す
  *
  * @param key 検索するモデルキー
@@ -116,8 +126,8 @@ const ZenzaiModelOption* findZenzaiModelByKey(const QString& key);
 /**
  * @brief 系列キーまたはバリアントキーからモデル系列を検索する
  *
- * @details availableZenzaiModelFamilies()を線形探索し、familyKeyの一致または
- *          いずれかのvariants要素のkey一致で系列へのポインタを返す
+ * @details availableZenzaiModelFamilies()を線形探索し、
+ *          familyKeyの一致、または、いずれかのvariants要素のkey一致で系列へのポインタを返す
  *          返されるポインタはプロセス内で保持される固定値を指す
  *
  * @param key 系列キーまたはバリアントキー
@@ -129,7 +139,8 @@ const ZenzaiModelFamily* findZenzaiFamilyByKey(const QString& key);
  * @brief 指定モデルの話題/文体/好みの条件付け対応可否を返す
  *
  * @details カタログに登録された系列はそのsupportsConditioningを返して、
- *          未登録のキー (カスタム重み等) はファイル名に "jinen" を含む場合のみfalse、それ以外はtrueを返す (不明な場合は有効側に倒す)
+ *          未登録のキー (カスタム重み等) は、GGUFの[general.architecture]が"rwkv7"の場合はtrue、
+ *          それ以外はファイル名に"jinen"を含む場合のみfalse、不明な場合はtrueを返す (不明な場合は有効側に倒す)
  *          falseでもユーザープロファイルは使用でき、サーバ側で左文脈の先頭 (末尾25文字) に折り込まれる
  *
  * @param modelKey モデルキーまたはモデルファイル名
@@ -141,7 +152,8 @@ bool zenzaiModelSupportsConditioning(const QString& modelKey);
  * @brief 指定モデルがZenzaiの右文脈に対応するかどうかを返す
  *
  * @details カタログに登録された系列はそのsupportsRightContextを返す
- *          未登録のキー (カスタム重み等) はファイル名から世代を推定し、
+ *          未登録のキー (カスタム重み等) は、GGUFの[general.architecture]が"rwkv7" (Nagamochi) なら対応とする
+ *          それ以外はファイル名から世代を推定し、
  *          "jinen" を含む場合は非対応、"zenz-v<major>.<minor>" が3.2以上なら対応 (マイナー部は省略可、省略時は0扱い)、
  *          それ未満なら非対応、世代を判別できない場合は対応側に倒す
  *          空文字列はアクティブモデル未確定として対応側に倒す
@@ -154,15 +166,27 @@ bool zenzaiModelSupportsRightContext(const QString& modelKeyOrPath);
 /**
  * @brief 指定モデルがZenzaiのアラインメント区切りに対応するかどうかを返す
  *
- * @details カタログに登録された系列はそのsupportsRightContextを返す
- *          未登録のキー (カスタム重み等) は右文脈と同じファイル名からの世代推定だが、
- *          世代を判別できない場合は非対応側に倒す (右文脈とは逆)
+ * @details カタログに登録された系列はそのsupportsAlignmentSeparatorを返す
+ *          未登録のキー (カスタム重み等) は、GGUFの[general.architecture]が"rwkv7" (Nagamochi) なら対応とする
+ *          それ以外は右文脈と同じファイル名からの世代推定だが、世代を判別できない場合は非対応側に倒す (右文脈とは逆)
  *          空文字列はアクティブモデル未確定として非対応とする
  *
  * @param modelKeyOrPath モデルキー、モデルファイル名、またはモデルファイルのパス
  * @return アラインメント区切りに対応する場合はtrue
  */
 bool zenzaiModelSupportsAlignmentSeparator(const QString& modelKeyOrPath);
+
+/**
+ * @brief GGUFファイルのメタデータからアーキテクチャ名を読む
+ *
+ * @details 先頭1[MiB]だけを読み、GGUF v2/v3のヘッダを辿って、"general.architecture"の値 (例: "llama"、"rwkv7") を返す
+ *          ファイル名からモデルの世代を判別できないカスタム重みの判定に使う
+ *          読み取り結果は (実体パス、サイズ、更新時刻) をキーにキャッシュする
+ *
+ * @param filePath 読み取るGGUFファイルのパス
+ * @return アーキテクチャ名 読めない場合や形式が不正な場合は空文字列
+ */
+QString ggufArchitecture(const QString& filePath);
 
 /**
  * @brief パスまたはファイル名がJinen系モデルを指すかどうかを返す

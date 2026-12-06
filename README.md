@@ -13,7 +13,8 @@
 
 Hazkey Communityは、Linux向けデスクトップ環境のインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/) および [IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
 [AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)を変換エンジンに採用し、  
-オプションでニューラル変換 (Zenzai、llama.cppバックエンド、Vulkan GPU / CPU対応) を利用でき、標準のzenz系列に加えてQwen3ベースの**jinen-v2**モデルにも対応しています。  
+オプションでニューラル変換 (Zenzai、llama.cppバックエンド、Vulkan GPU / CPU対応) を利用でき、  
+標準のzenz系列に加えて、Qwen3ベースの**jinen-v2**モデルとRWKV-7ベースの**Nagamochi**モデルに対応しています。  
 
 Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロントエンド (ibus-hazkey-community) を同梱します。  
 
@@ -91,7 +92,7 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 | 機能 | 概要 |
 |:---|:---|
 | **ニューラル変換設定の拡充** | プロファイル指定、カスタムGGUFモデル、モデル管理GUI、右文脈、アラインメント区切り等 |
-| **複数モデルに対応 (zenz / jinen-v2)** | 標準のzenz系列に加え、Qwen3ベースのjinen-v2 (small / xsmall) に対応 |
+| **複数モデルに対応 (zenz / Nagamochi / jinen-v2)** | 標準のzenz系列に加え、Qwen3ベースのjinen-v2 (small / xsmall) とRWKV-7ベースのNagamochi (Stage1 / Stage2) に対応 |
 | **事前ウォームアップ** | サーバ起動時・設定適用後にモデルを事前ロードし、初回入力の待ち時間を解消 |
 
 ### 安定性
@@ -379,9 +380,9 @@ Fcitx 5とIBusは同時に有効化して使用できます。
 
 <br>
 
-## ニューラル変換 (Zenzai / Jinen v2) のセットアップ
+## ニューラル変換 (Zenzai / Jinen v2 / Nagamochi) のセットアップ
 
-Zenzai / jinen-v2のモデル選択・有効化手順・Vulkanドライバの導入・GPU/iGPU要件・モデルの保存場所は、  
+Zenzai / jinen-v2 / Nagamochiのモデル選択・有効化手順・Vulkanドライバの導入・GPU/iGPU要件・モデルの保存場所は、  
 [docs/neural-conversion.md](./docs/neural-conversion.md)を参照してください。  
 
 <br>
@@ -426,6 +427,7 @@ RPMパッケージまたはDEBパッケージで`/usr`にインストールし�
 | [ensan-hcl/azooKey](https://github.com/ensan-hcl/azooKey) | 動詞活用エンジンの移植元 |
 | [Miwa-Keita/zenz-v3.2-small-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf) / [zenz-v3.2-xsmall-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf) / [zenz-v3.1-small-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf) | ニューラル変換モデル (GGUF、zenz系) |
 | [togatogah/jinen-v2-small.gguf](https://huggingface.co/togatogah/jinen-v2-small.gguf) / [jinen-v2-xsmall.gguf](https://huggingface.co/togatogah/jinen-v2-xsmall.gguf) | ニューラル変換モデル (GGUF、Qwen3ベース、CC-BY-SA-4.0) |
+| [Miwa-Keita/nagamochi-v1-stage1-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage1-gguf) / [nagamochi-v1-stage2-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf) | ニューラル変換モデル (GGUF、RWKV-7ベース、Apache-2.0。トークナイザはCC-BY-SA-4.0) |
 | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | Zenzaiの推論バックエンド |
 | [fcitx/fcitx5](https://github.com/fcitx/fcitx5) | インプットメソッドフレームワーク (Fcitx 5フロントエンド) |
 | [ibus/ibus](https://github.com/ibus/ibus) | インプットメソッドフレームワーク (IBusフロントエンド) |

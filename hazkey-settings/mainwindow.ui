@@ -2186,7 +2186,7 @@ The text being typed is not changed automatically.</string>
                 </property>
                 <property name="toolTip">
                  <string>Converts considering the text to the right of the cursor as well.
-Requires a zenz-v3.2 or newer model, and only works while &quot;Use contextual conversion&quot; is enabled.</string>
+Requires a zenz-v3.2 or newer model, or Nagamochi, and only works while &quot;Use contextual conversion&quot; is enabled.</string>
                 </property>
                </widget>
               </item>
@@ -2194,7 +2194,7 @@ Requires a zenz-v3.2 or newer model, and only works while &quot;Use contextual c
                <widget class="QCheckBox" name="zenzaiRightContext">
                 <property name="toolTip">
                  <string>Converts considering the text to the right of the cursor as well.
-Requires a zenz-v3.2 or newer model, and only works while &quot;Use contextual conversion&quot; is enabled.</string>
+Requires a zenz-v3.2 or newer model, or Nagamochi, and only works while &quot;Use contextual conversion&quot; is enabled.</string>
                 </property>
                </widget>
               </item>
@@ -2206,7 +2206,7 @@ Requires a zenz-v3.2 or newer model, and only works while &quot;Use contextual c
                 <property name="toolTip">
                  <string>When only the part before the cursor is converted (for example after moving the clause boundary with Shift+Left/Right),
 tells the converter where the cursor is and what follows it.
-Requires a zenz-v3.2 or newer model.</string>
+Requires a zenz-v3.2 or newer model, or Nagamochi.</string>
                 </property>
                </widget>
               </item>
@@ -2215,7 +2215,7 @@ Requires a zenz-v3.2 or newer model.</string>
                 <property name="toolTip">
                  <string>When only the part before the cursor is converted (for example after moving the clause boundary with Shift+Left/Right),
 tells the converter where the cursor is and what follows it.
-Requires a zenz-v3.2 or newer model.</string>
+Requires a zenz-v3.2 or newer model, or Nagamochi.</string>
                 </property>
                </widget>
               </item>

@@ -9,10 +9,13 @@
 #include "zenzai_download_validation.h"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QRegularExpression>
+#include <QtEndian>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -103,6 +106,240 @@ QString cachedSHA256(const QString& filePath) {
     cache.insert(key, entry);
     return sha;
 }
+
+// GGUF v2/v3のヘッダだけを読んで general.architecture を取り出すための定数
+// 仕様 (gguf.md) の可変長値・配列は、残量で上限を確認しながら読み飛ばす
+constexpr qint64 kGgufHeaderReadLimitBytes = 1024 * 1024;
+constexpr quint64 kGgufMaxKeyValueCount = 64;
+constexpr quint64 kGgufMaxKeyLengthBytes = 256;
+constexpr quint64 kGgufMaxStringValueBytes = 256;
+constexpr int kGgufMaxArrayDepth = 4;
+
+/** @brief GGUFの値型 (gguf_type) */
+enum GgufValueType : quint32 {
+    kGgufUint8 = 0,
+    kGgufInt8 = 1,
+    kGgufUint16 = 2,
+    kGgufInt16 = 3,
+    kGgufUint32 = 4,
+    kGgufInt32 = 5,
+    kGgufFloat32 = 6,
+    kGgufBool = 7,
+    kGgufString = 8,
+    kGgufArray = 9,
+    kGgufUint64 = 10,
+    kGgufInt64 = 11,
+    kGgufFloat64 = 12,
+};
+
+/** @brief 範囲外アクセスを検出するリトルエンディアン読み取りカーソル */
+class GgufHeaderReader {
+public:
+    explicit GgufHeaderReader(const QByteArray& data) : data_(data) {}
+
+    bool ok() const { return ok_; }
+    qint64 remaining() const { return static_cast<qint64>(data_.size()) - position_; }
+
+    bool readU32(quint32& value) {
+        if (!ensure(4)) {
+            return false;
+        }
+        value = qFromLittleEndian<quint32>(data_.constData() + position_);
+        position_ += 4;
+        return true;
+    }
+
+    bool readU64(quint64& value) {
+        if (!ensure(8)) {
+            return false;
+        }
+        value = qFromLittleEndian<quint64>(data_.constData() + position_);
+        position_ += 8;
+        return true;
+    }
+
+    bool readBytes(qint64 length, const char*& out) {
+        if (!ensure(length)) {
+            return false;
+        }
+        out = data_.constData() + position_;
+        position_ += length;
+        return true;
+    }
+
+private:
+    bool ensure(qint64 length) {
+        if (!ok_ || length < 0 || remaining() < length) {
+            ok_ = false;
+            return false;
+        }
+        return true;
+    }
+
+    const QByteArray& data_;
+    qint64 position_ = 0;
+    bool ok_ = true;
+};
+
+/** @brief 固定長の値型のバイト数 可変長 (STRING/ARRAY) と未知の型は0 */
+qint64 ggufFixedValueSize(quint32 type) {
+    switch (type) {
+    case kGgufUint8:
+    case kGgufInt8:
+    case kGgufBool:
+        return 1;
+    case kGgufUint16:
+    case kGgufInt16:
+        return 2;
+    case kGgufUint32:
+    case kGgufInt32:
+    case kGgufFloat32:
+        return 4;
+    case kGgufUint64:
+    case kGgufInt64:
+    case kGgufFloat64:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+/** @brief 値を読み飛ばす (配列は深さ上限つきで再帰する) */
+bool skipGgufValue(GgufHeaderReader& reader, quint32 type, int depth) {
+    const char* ignored = nullptr;
+    const qint64 fixedSize = ggufFixedValueSize(type);
+    if (fixedSize > 0) {
+        return reader.readBytes(fixedSize, ignored);
+    }
+    if (type == kGgufString) {
+        quint64 length = 0;
+        if (!reader.readU64(length)
+            || length > static_cast<quint64>(reader.remaining())) {
+            return false;
+        }
+        return reader.readBytes(static_cast<qint64>(length), ignored);
+    }
+    if (type != kGgufArray || depth >= kGgufMaxArrayDepth) {
+        return false;
+    }
+    quint32 elementType = 0;
+    quint64 count = 0;
+    if (!reader.readU32(elementType) || !reader.readU64(count)) {
+        return false;
+    }
+    const qint64 elementSize = ggufFixedValueSize(elementType);
+    if (elementSize > 0) {
+        if (count > static_cast<quint64>(reader.remaining() / elementSize)) {
+            return false;
+        }
+    } else if (count > static_cast<quint64>(reader.remaining())) {
+        return false;
+    }
+    for (quint64 i = 0; i < count; ++i) {
+        if (!skipGgufValue(reader, elementType, depth + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** @brief 読み込んだヘッダから general.architecture を探す 不正な形式は空文字列 */
+QString parseGgufArchitecture(const QByteArray& header) {
+    GgufHeaderReader reader(header);
+    const char* magic = nullptr;
+    if (!reader.readBytes(4, magic) || std::memcmp(magic, "GGUF", 4) != 0) {
+        return QString();
+    }
+    quint32 version = 0;
+    if (!reader.readU32(version) || (version != 2 && version != 3)) {
+        return QString();
+    }
+    quint64 tensorCount = 0;
+    quint64 keyValueCount = 0;
+    if (!reader.readU64(tensorCount) || !reader.readU64(keyValueCount)) {
+        return QString();
+    }
+    // サーバ (ZenzaiModelCapabilities.ggufArchitecture(modelURL:)) と同じく、先頭から上限件数までだけを走査する
+    const quint64 scanCount = std::min(keyValueCount, kGgufMaxKeyValueCount);
+    for (quint64 i = 0; i < scanCount; ++i) {
+        quint64 keyLength = 0;
+        const char* key = nullptr;
+        if (!reader.readU64(keyLength) || keyLength == 0 || keyLength > kGgufMaxKeyLengthBytes
+            || !reader.readBytes(static_cast<qint64>(keyLength), key)) {
+            return QString();
+        }
+        quint32 valueType = 0;
+        if (!reader.readU32(valueType)) {
+            return QString();
+        }
+        const bool isArchitectureKey =
+            keyLength == 20 && std::memcmp(key, "general.architecture", 20) == 0;
+        if (isArchitectureKey && valueType == kGgufString) {
+            quint64 valueLength = 0;
+            const char* value = nullptr;
+            if (!reader.readU64(valueLength) || valueLength > kGgufMaxStringValueBytes
+                || !reader.readBytes(static_cast<qint64>(valueLength), value)) {
+                return QString();
+            }
+            return QString::fromUtf8(value, static_cast<int>(valueLength));
+        }
+        if (!skipGgufValue(reader, valueType, 0)) {
+            return QString();
+        }
+    }
+    return QString();
+}
+
+/** @brief 通常ファイルだけを非ブロッキングで開いて先頭1[MiB]を読む 読めない場合はfalse */
+bool readGgufArchitectureHeader(const QString& canonicalPath, QString& architecture) {
+    const QByteArray pathBytes = QFile::encodeName(canonicalPath);
+    const int fd = ::open(pathBytes.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat status {};
+    if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    QByteArray header;
+    header.reserve(static_cast<int>(kGgufHeaderReadLimitBytes));
+    char chunk[16384];
+    bool readFailed = false;
+    while (header.size() < kGgufHeaderReadLimitBytes) {
+        const qint64 want = qMin<qint64>(static_cast<qint64>(sizeof(chunk)),
+                                         kGgufHeaderReadLimitBytes - header.size());
+        const ssize_t got = ::read(fd, chunk, static_cast<size_t>(want));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            readFailed = true;
+            break;
+        }
+        if (got == 0) {
+            break;
+        }
+        header.append(chunk, static_cast<int>(got));
+    }
+    ::close(fd);
+    if (readFailed) {
+        return false;
+    }
+    architecture = parseGgufArchitecture(header);
+    return true;
+}
+
+struct GgufArchitectureCacheEntry {
+    qint64 size = -1;
+    QDateTime lastModified;
+    QString architecture;
+};
+
+QHash<QString, GgufArchitectureCacheEntry>& ggufArchitectureCache() {
+    static QHash<QString, GgufArchitectureCacheEntry> cache;
+    return cache;
+}
 } // namespace
 
 const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
@@ -110,10 +347,11 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
      * @brief アプリケーションが提供する固定モデル系列カタログ
      *
      * @details 各エントリのURL、SHA256、表示サイズ、推奨フラグ、旧世代フラグ、期待バイト数はアプリケーションデータ契約の一部であり、実行時には変更されない
-     *          先頭3件は単一バリアントのzenz系列 (推奨の現行small、小容量のxsmall、旧世代small) であり、末尾2件はjinen-v2 small/xsmall系列 (各4量子化バリアント) である
+     *          先頭3件は単一バリアントのzenz系列 (推奨の現行small、小容量のxsmall、旧世代small) であり、
+     *          続く2件はjinen-v2 small/xsmall系列 (各4量子化バリアント)、末尾2件はNagamochi v1 Stage 1/2系列 (各1バリアント) である
      *          全バリアントのexpectedBytesは実測値である (zenz系列はHugging Faceが返すx-linked-sizeで、同時に返るx-linked-etagがここに固定したSHA256と一致することを確認済み)
      *          このためダウンロードは全て正確なサイズ検証と上限判定の対象となり、未知サイズ用の上限 (kUnknownSizeModelDownloadLimitBytes) はカタログ外のオプションに対する安全網にとどまる
-     *          zenz系列の帰属フィールド (author/sourceUrl/licenseName/licenseUrl) は空のままで、帰属を要求するjinen系列のみtogatogahとCC-BY-SA-4.0の情報を保持する
+     *          zenz系列の帰属フィールド (author/sourceUrl/licenseName/licenseUrl) は空のままで、帰属を要求するjinen系列とNagamochi系列のみ作成者・配布元・ライセンスの情報を保持する
      */
     static const QVector<ZenzaiModelFamily> families = {
         /** @brief 推奨される現行small系列 (単一バリアント、約74[MB]) */
@@ -146,6 +384,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             QString(), // ライセンスURL (帰属表示なしのため空)
             true,      // 条件付け対応
             true,      // 右文脈対応
+            true,      // アラインメント区切り対応
         },
         /** @brief 小容量でCPU上の高速動作を意図したxsmall系列 (単一バリアント、約21[MB]) */
         {
@@ -177,6 +416,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             QString(), // ライセンスURL (帰属表示なしのため空)
             true,      // 条件付け対応
             true,      // 右文脈対応
+            true,      // アラインメント区切り対応
         },
         /** @brief 旧世代との互換性を担うsmall系列 (単一バリアント、約74[MB]) */
         {
@@ -361,6 +601,84 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             // jinen-v2系は条件トークンによる条件付けを持たない
             false,
         },
+        /** @brief Nagamochi v1 Stage 1系列 (RWKV-7、単一バリアント、約79[MB]) */
+        {
+            QStringLiteral("nagamochi-v1-stage1"),
+            QStringLiteral("nagamochi-v1-stage1"),
+            QCoreApplication::translate(
+                "MainWindow",
+                "Nagamochi v1 (RWKV-7) Stage 1.\n"
+                "Recommended among the Nagamochi models.\n"
+                "Trained on the same data as zenz."),
+            {
+                {
+                    QStringLiteral("nagamochi-v1-stage1-Q5_K_M"),
+                    QStringLiteral("nagamochi-v1-stage1 (Q5_K_M)"),
+                    QCoreApplication::translate(
+                        "MainWindow",
+                        "Nagamochi v1 (RWKV-7) Stage 1.\n"
+                        "Recommended among the Nagamochi models.\n"
+                        "Trained on the same data as zenz."),
+                    QStringLiteral(
+                        "https://huggingface.co/Miwa-Keita/nagamochi-v1-stage1-gguf/resolve/"
+                        "22c428a19cd1b8f7380a4ea7f7b876ae1c263047/model-Q5_K_M.gguf"),
+                    QStringLiteral(
+                        "e0fe34a7d8d3c3411d81834436d26745b4c61cbafab541bda9a8cc5728f0f952"),
+                    QStringLiteral("~79 MB"),
+                    false,
+                    false,
+                    79340960,
+                    QStringLiteral("Q5_K_M"),
+                },
+            },
+            QStringLiteral("Miwa-Keita"),
+            QStringLiteral("https://huggingface.co/Miwa-Keita/nagamochi-v1-stage1-gguf"),
+            QStringLiteral("Apache-2.0 (weights) / CC-BY-SA-4.0 (tokenizer)"),
+            QStringLiteral("https://www.apache.org/licenses/LICENSE-2.0"),
+            true,      // 条件付け対応 (zenzと同じプロンプト形式)
+            true,      // 右文脈対応
+            true,      // アラインメント区切り対応
+        },
+        /** @brief Nagamochi v1 Stage 2系列 (RWKV-7、単一バリアント、約79[MB]) */
+        {
+            QStringLiteral("nagamochi-v1-stage2"),
+            QStringLiteral("nagamochi-v1-stage2"),
+            QCoreApplication::translate(
+                "MainWindow",
+                "Nagamochi v1 (RWKV-7) Stage 2.\n"
+                "Extra training with input history and corrections.\n"
+                "Less accurate than Stage 1 without context.\n"
+                "Correction history is not supported yet."),
+            {
+                {
+                    QStringLiteral("nagamochi-v1-stage2-Q5_K_M"),
+                    QStringLiteral("nagamochi-v1-stage2 (Q5_K_M)"),
+                    QCoreApplication::translate(
+                        "MainWindow",
+                        "Nagamochi v1 (RWKV-7) Stage 2.\n"
+                        "Extra training with input history and corrections.\n"
+                        "Less accurate than Stage 1 without context.\n"
+                        "Correction history is not supported yet."),
+                    QStringLiteral(
+                        "https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf/resolve/"
+                        "f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4/model-Q5_K_M.gguf"),
+                    QStringLiteral(
+                        "bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c"),
+                    QStringLiteral("~79 MB"),
+                    false,
+                    false,
+                    79340960,
+                    QStringLiteral("Q5_K_M"),
+                },
+            },
+            QStringLiteral("Miwa-Keita"),
+            QStringLiteral("https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf"),
+            QStringLiteral("Apache-2.0 (weights) / CC-BY-SA-4.0 (tokenizer)"),
+            QStringLiteral("https://www.apache.org/licenses/LICENSE-2.0"),
+            true,      // 条件付け対応 (zenzと同じプロンプト形式)
+            true,      // 右文脈対応
+            true,      // アラインメント区切り対応
+        },
     };
     return families;
 }
@@ -411,11 +729,49 @@ bool isJinenModelPath(const QString& path) {
     return target.contains(QStringLiteral("jinen"), Qt::CaseInsensitive);
 }
 
+QString ggufArchitecture(const QString& filePath) {
+    // シンボリックリンク越しでも実体ファイルの同一性でキャッシュするため、実体パスへ解決する
+    const QString canonicalPath = QFileInfo(filePath).canonicalFilePath();
+    if (canonicalPath.isEmpty()) {
+        return QString();
+    }
+    const QFileInfo before(canonicalPath);
+    if (!before.isFile()) {
+        return QString();
+    }
+    auto& cache = ggufArchitectureCache();
+    const auto it = cache.constFind(canonicalPath);
+    if (it != cache.constEnd() && it->size == before.size()
+        && it->lastModified == before.lastModified()) {
+        return it->architecture;
+    }
+    QString architecture;
+    if (!readGgufArchitectureHeader(canonicalPath, architecture)) {
+        return QString();
+    }
+    // 読み取り中に外部から書き換えられた場合はキャッシュしない
+    const QFileInfo after(canonicalPath);
+    if (after.isFile() && after.size() == before.size()
+        && after.lastModified() == before.lastModified()) {
+        GgufArchitectureCacheEntry entry;
+        entry.size = after.size();
+        entry.lastModified = after.lastModified();
+        entry.architecture = architecture;
+        cache.insert(canonicalPath, entry);
+    }
+    return architecture;
+}
+
 bool zenzaiModelSupportsConditioning(const QString& modelKey) {
     if (const ZenzaiModelFamily* family = findZenzaiFamilyByKey(modelKey)) {
         return family->supportsConditioning;
     }
-    // カタログ外 (カスタム重み等) はファイル名で推定して、不明な場合は有効側に倒す
+    // カタログ外 (カスタム重み等) はGGUFのアーキテクチャを優先し、
+    // Nagamochi (rwkv7) はzenzと同じプロンプト形式で条件付けトークンを持つ
+    if (ggufArchitecture(modelKey).compare(QStringLiteral("rwkv7"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    // それ以外はファイル名で推定して、不明な場合は有効側に倒す
     return !isJinenModelPath(modelKey);
 }
 
@@ -453,7 +809,11 @@ bool zenzaiModelSupportsRightContext(const QString& modelKeyOrPath) {
     if (const ZenzaiModelFamily* family = findZenzaiFamilyByKey(modelKeyOrPath)) {
         return family->supportsRightContext;
     }
-    // カタログ外 (カスタム重み等) はファイル名で世代を推定する
+    // カタログ外 (カスタム重み等) はGGUFのアーキテクチャを優先し、Nagamochi (rwkv7) は対応とする
+    if (ggufArchitecture(modelKeyOrPath).compare(QStringLiteral("rwkv7"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    // それ以外はファイル名で世代を推定する
     if (isJinenModelPath(modelKeyOrPath)) {
         return false;
     }
@@ -469,9 +829,13 @@ bool zenzaiModelSupportsRightContext(const QString& modelKeyOrPath) {
 
 bool zenzaiModelSupportsAlignmentSeparator(const QString& modelKeyOrPath) {
     if (const ZenzaiModelFamily* family = findZenzaiFamilyByKey(modelKeyOrPath)) {
-        return family->supportsRightContext;
+        return family->supportsAlignmentSeparator;
     }
-    // カタログ外は右文脈と同じファイル名推定だが、判別不能は非対応側に倒す (右文脈とは逆)
+    // カタログ外 (カスタム重み等) はGGUFのアーキテクチャを優先し、Nagamochi (rwkv7) は対応とする
+    if (ggufArchitecture(modelKeyOrPath).compare(QStringLiteral("rwkv7"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    // それ以外は右文脈と同じファイル名推定だが、判別不能は非対応側に倒す (右文脈とは逆)
     if (isJinenModelPath(modelKeyOrPath)) {
         return false;
     }
