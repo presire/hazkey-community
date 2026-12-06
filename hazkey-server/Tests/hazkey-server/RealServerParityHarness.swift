@@ -9,7 +9,7 @@ import CHazkeyLinux
 
 /// 実サーババイナリを別プロセスで起動するテスト用ハーネス
 ///
-/// [CandidateParityTests]の起動・接続処理を、複数のテストから再利用できる形に切り出したもの
+/// 実サーバの起動・接続処理を、複数のテストから再利用できる形にまとめたもの
 ///
 /// RPCのフレーミング (4バイトのビッグエンディアン長の後にprotobufの本体) も同じものを使う
 ///
@@ -623,8 +623,6 @@ enum RealServerHarnessError: Error, CustomStringConvertible {
 /// テスト用の最小限のUNIXソケットクライアント
 ///
 /// 本番クライアントと同じく、4バイトのビッグエンディアン長の後にprotobufの本体を続けて送受信する
-///
-/// [CandidateParityTests]の[ParityRPCClient]はprivateのため、同じ実装をこのファイルへ複製している
 ///
 /// 受信のタイムアウトは、実モデルのロードと推論を含む要求に合わせて120秒にする
 final class HarnessRPCClient {

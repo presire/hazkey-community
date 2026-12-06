@@ -11,8 +11,7 @@ import XCTest
 ///
 /// どちらもAzooKeyKanaKanjiConverterのフォーク (presire/AzooKeyKanaKanjiConverter) 側で解釈される
 ///
-/// サーバの起動処理とソケットクライアントは、CandidateParityTests / InferenceSeamBenchmarkTestsと同じものを複製している
-/// 複製元はprivate宣言のため他のファイルから使用できないため、このファイルにも同じ実装を持たせている
+/// サーバの起動処理とソケットクライアントは、このファイル内に専用の実装を持つ
 ///
 /// 環境変数[HAZKEY_CPU_BUDGET_QA]が未設定の場合はスキップする
 /// 動作中のシステムのhazkey-serverには影響せず、毎回一時ディレクトリ配下で隔離したサーバを起動する
@@ -202,9 +201,8 @@ private enum QAError: Error {
     case invalidResponse
 }
 
-/// テスト用の最小限のUNIXソケットクライアント (CandidateParityTestsのParityRPCClientの複製)
+/// テスト用の最小限のUNIXソケットクライアント
 /// 本番クライアントと同じく、4バイト (ビッグエンディアン) の長さの後にprotobufの本体を続けて送受信する
-/// 複製元はprivate宣言のため他のファイルから使用できず、ここに同じ実装を持たせている
 private final class QARPCClient {
     private var fileDescriptor: Int32
 

@@ -224,7 +224,7 @@ Zenzaiの経路は現在、以下のllama.cpp APIファミリに依存してい�
    それらの対象ファイルに触れる上流マージでは、パッチの再検証ではなく、焼き込み済みの挙動が引き続きコンパイル・動作することを確認する必要があります。  
 4. 「レシートマトリクス (receipt matrix)」を再実行します:  
    フォーク側のtraited (`swift build --traits Zenzai`) とuntraited (`swift build`) のコンパイルチェック、  
-   続いてhazkey-serverの全スイート (`swift test --traits ZenzaiSupport`)、`HAZKEY_PARITY` 候補パリティゲート、`HAZKEY_BENCH` 推論シーム差分。  
+   続いてhazkey-serverの全スイート (`swift test --traits ZenzaiSupport`) と、実モデルのオプトイン試験 (`ZenzaiAlignmentCharacterizationTests`、`ZenzaiRichLogitsReuseParityTests`、`ZenzaiRichLogitsReuseVulkanParityTests`)。  
    実環境 (使い捨てでない) のチェックアウトに直接変更を適用しないでください。  
 5. 今後の `hazkey` ブランチ更新はすべて `https://github.com/presire/AzooKeyKanaKanjiConverter` にプッシュし、  
    `hazkey-server/Package.swift` の依存変更があれば、その結果のtip SHAも併せて記録してください。  
@@ -232,17 +232,14 @@ Zenzaiの経路は現在、以下のllama.cpp APIファミリに依存してい�
 この依存に触れる今後の更新には、llama.cpp更新手順の従来の受け入れゲート (acceptance gates) がすべて引き続き適用されます:  
 
 1. **OutputParityスイート** がパスすること。  
-2. **実モデルベンチマークゲート:**  
-   実モデルで `HAZKEY_BENCH=1` の `InferenceSeamBenchmarkTests` がパスすること。  
+2. **実モデルゲート:**  
+   実モデルで上記のオプトイン試験がパスすること。  
 3. **マルチICD SIGILLリグレッションゲート:**  
-   ICDが2つ以上インストールされた状態で、`pinVulkanICDIfNeeded()` (フォークコミット `723e43d`) がissue #29の起動時リグレッションを防ぐこと。  
+   ICDが2つ以上インストールされた状態で、issue #29の起動時リグレッションが起きないこと。現在の主対策は `hazkey-server/Sources/hazkey-server/backendProbe.swift` の隔離バックエンドプローブで、`RealServerBackendFallbackTests` が検証する (`pinVulkanICDIfNeeded()` (フォークコミット `723e43d`) は主対策ではない)。  
 4. **CPUフォールバックゲート:**  
    `GGML_VULKAN=OFF` のビルドがパスすること。  
 5. **サブモジュールポインタ / 依存ピンゲート:**  
    記録されたサブモジュールポインタとコンバータフォークtip SHAが、レビュー済みの意図したリビジョンであり、作業ツリーがクリーンであること。  
-
-この切り替えのレシート (receipts) は `../../../.omo/evidence/hazkey-converter-fork-update/` にあります。  
-(このREADMEのディレクトリからの相対パス。`.omo/` ディレクトリはこのリポジトリチェックアウトの隣にあり、バージョン管理外です)  
 
 ## 0007 - 廃止 (retired)
 
