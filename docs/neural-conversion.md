@@ -56,7 +56,9 @@ Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita) 氏が公開す�
   
   zenz系列とjinen-v2では記録しません。  
 - **速度**:  
-  CPUでの1回の推論はzenz-v3.2-smallより時間が掛かります。(4スレッドで約1.6倍)  
+  ライブ変換で1文字入力するごとの変換時間は、zenz-v3.2-smallの約2倍です。(CPUの中央値でzenz-v3.2-smallが約5[ms]、Nagamochiが約11[ms])  
+  話題・文体・好みの条件付けを使用する時は、同じ文脈で入力を続ける間、プロンプトの先頭部分の計算結果を再利用します。  
+  
   Vulkanでも動作しますが、小さなGPUではCPUより遅いことがあります。  
 - **Stage1とStage2の選び方**:  
   現在では、Nagamochiを使用する場合は、**nagamochi-v1-stage1**を推奨します。  
