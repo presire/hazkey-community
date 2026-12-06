@@ -255,8 +255,11 @@ HazkeyState::IngressSnapshot HazkeyState::ingressSnapshot() const {
     // 設定変更を観測済みで未再読込の場合は、未読込として扱う
     // 古い右文脈の設定で、フロントエンドが周辺テキスト待ちの要否を決めないようにする
     snapshot.profileLoaded = serverProfileLoaded_ && !server_.configChangePending();
+    // 確定取消ホットキーが有効なら、フォーカス取得後は最初の入力で周辺テキストを待つ
+    const bool requestForUndo =
+        undoCommitHotkey_.keyval != 0 && !surroundingRequestedSinceFocus_;
     snapshot.surroundingGate =
-        cachedRightContext_ &&
+        (cachedRightContext_ || requestForUndo) &&
         capabilityIsAvailable(caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT);
     snapshot.liveConvert = liveConvertHotkey_;
     snapshot.zenzaiToggle = zenzaiToggleHotkey_;
@@ -696,13 +699,16 @@ gboolean HazkeyState::processKeyEvent(
         }
         // 組成開始時の周辺テキストが未着なら、固定する前にフロントエンドへ待機を依頼する
         // 待機はメインループ側が持ち、このワーカーでは待たない (setSurroundingTextも同じワーカーに積まれるため)
+        const bool requestForUndo =
+            undoCommitHotkey_.keyval != 0 && !surroundingRequestedSinceFocus_;
         if (allowSurroundingGate &&
             shouldGateFirstInput(
-                keyval, cachedRightContext_,
+                keyval, cachedRightContext_, requestForUndo,
                 capabilityIsAvailable(caps_, capsKnown_,
                                       IBUS_CAP_SURROUNDING_TEXT),
                 surroundingFreeze_.frozen(), hasSurroundingText_, state,
                 keypadInputMode_)) {
+            surroundingRequestedSinceFocus_ = true;
             if (outcome != nullptr) {
                 outcome->gateKind = SurroundingGateKind::FirstInput;
             }
@@ -718,8 +724,8 @@ gboolean HazkeyState::processKeyEvent(
 }
 
 bool HazkeyState::shouldGateFirstInput(
-    guint keyval, bool rightContext, bool surroundingCapable, bool frozen,
-    bool hasSurroundingText, guint state,
+    guint keyval, bool rightContext, bool requestForUndo,
+    bool surroundingCapable, bool frozen, bool hasSurroundingText, guint state,
     hazkey::config::Profile::KeypadInputMode keypadInputMode) {
     // 修飾キー付きのテンキーおよび素通しのテンキーの文字キーは組成を開始せずアプリケーションへ渡すため、周辺テキストを待たない
     if (isModifiedKeypadCharKey(keyval, state)) {
@@ -730,8 +736,9 @@ bool HazkeyState::shouldGateFirstInput(
              .has_value()) {
         return false;
     }
-    return keyval != IBUS_KEY_space && isInputableKey(keyval) && rightContext &&
-           surroundingCapable && !frozen && !hasSurroundingText;
+    return keyval != IBUS_KEY_space && isInputableKey(keyval) &&
+           (rightContext || requestForUndo) && surroundingCapable && !frozen &&
+           !hasSurroundingText;
 }
 
 void HazkeyState::resumeGatedInput(guint keyval, guint state,
@@ -2869,6 +2876,7 @@ void HazkeyState::focusIn() {
     resetState();
     // フォーカスが移った先では、確定時から持ち越した周辺テキストを使わない
     surroundingFreeze_.release();
+    surroundingRequestedSinceFocus_ = false;
     invalidateServerProfile();
     registerProperties();
 }
@@ -2899,6 +2907,7 @@ void HazkeyState::setSecureInput(bool secure) {
     if (secure) {
         reset();
         forgetSurroundingText();
+        surroundingRequestedSinceFocus_ = false;
     }
 }
 
@@ -3025,6 +3034,7 @@ void HazkeyState::setSurroundingText(const std::string& text, guint cursorIndex,
         forgetSurroundingText();
         return;
     }
+    surroundingRequestedSinceFocus_ = true;
     const bool rawUtf8Valid = g_utf8_validate(
         text.c_str(), static_cast<gssize>(text.size()), nullptr) != FALSE;
     surroundingText_ = makeValidUtf8(text);

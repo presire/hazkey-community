@@ -92,16 +92,19 @@ class CompositionSurroundingFreeze {
      * @param liveAnchor ライブのアンカー位置 (符号点単位)
      * @param append カーソル位置へ挿入する確定文字列
      * @param undoBase 新しく固定するときの確定取消の基準 (無ければ取消基準を持たない)
+     * @param liveArrived 新しく固定するときのライブの周辺テキストが届いていたか
      *
      * @note 取消基準はZenzaiへ送る固定内容とは別に持ち、固定済みのときもappendを積む
      * @note 取消基準のUTF-8が壊れているか、カーソルが範囲外なら取消基準を持たない
+     * @note liveArrivedが偽のときは未着で固定したことを記録し、baseUnarrived()で確定時の補助基準の対象にできる
      *
      * @return 送信用スナップショット
      */
     SurroundingSnapshot resolve(
         const std::string& liveText, int liveCursor, int liveAnchor,
         const std::string& append,
-        std::optional<SurroundingSnapshot> undoBase = std::nullopt);
+        std::optional<SurroundingSnapshot> undoBase = std::nullopt,
+        bool liveArrived = true);
 
     /**
      * @brief 確定した文字列を、固定済みまたは持ち越し中の内容のカーソル位置へ積む
@@ -148,6 +151,18 @@ class CompositionSurroundingFreeze {
     }
 
     /**
+     * @brief 組成開始時にライブの周辺テキストが未着のまま固定したか
+     *
+     * 未着で固定した組成は取消基準を持たず、確定時の周辺テキストから補助基準を作る対象になる
+     * 部分確定 (空でないappend)・appendCommitted()・finish()・release()・restoreContext()で記録を消す
+     *
+     * @return 固定済みで未着の記録がある場合はtrue
+     */
+    bool baseUnarrived() const {
+        return state_ == State::Frozen && baseUnarrived_;
+    }
+
+    /**
      * @brief 確定取消の後に、確定前の文脈を固定状態へ復元する
      *
      * 取消後の入力が確定前と同じ左文脈で変換されるように、固定内容とカーソルを置き換えて取消基準を有効にする
@@ -172,7 +187,42 @@ class CompositionSurroundingFreeze {
     int carriedLiveCursor_ = 0;    // 持ち越し開始時点のライブのカーソル位置
     int carriedLiveAnchor_ = 0;    // 持ち越し開始時点のライブのアンカー位置
     std::optional<SurroundingSnapshot> undoBase_;  // 確定取消の基準 (Zenzaiへ送る固定内容とは別に持つ)
+    bool baseUnarrived_ = false;  // ライブの周辺テキストが未着のまま固定したか
 };
+
+/**
+ * @brief 組成開始時に周辺テキストが未着だった組成の、確定時の補助的な取消基準を求める
+ *
+ * fcitx5-qt等は入力欄へ接続した時点で周辺テキストを送らないため、組成開始時には基準を作れない
+ * 確定時点の周辺テキストとクライアントpreeditから、確定前の文脈を推定する
+ *
+ * 次の順に決める
+ * (1) ライブ値が無効でアプリが周辺テキストに対応するなら、空の文脈 ("", 0)
+ * (2) ライブ値が有効で選択が無く、カーソル周りの区間がpreeditの表示文字列と一致するなら、その区間を取り除いた文脈
+ * (3) ライブ値が有効で選択が無ければ、ライブ値のまま
+ * (4) それ以外は基準なし
+ *
+ * preeditの区間は [liveCursor - preeditCursorCp, liveCursor + (preeditLen - preeditCursorCp)) である
+ * preeditTextが空なら(2)を飛ばして(3)へ進む
+ *
+ * @param liveAvailable 確定時のライブの周辺テキストが有効か
+ * @param surroundingCapable アプリが周辺テキストに対応するか
+ * @param liveText 確定時のライブの周辺テキスト
+ * @param liveCursor 確定時のカーソル位置 (符号点単位)
+ * @param liveAnchor 確定時のアンカー位置 (符号点単位)
+ * @param preeditText クライアントpreeditの表示文字列
+ * @param preeditCursorCp preeditのカーソル位置 (符号点単位、負なら末尾)
+ * @return 補助的な取消基準、推定できない場合はstd::nullopt
+ *
+ * @note ライブ値またはpreeditが不正なUTF-8なら基準なし
+ * @note ライブ値のカーソルが範囲外なら基準なし
+ * @note アプリが周辺テキストに対応しなければ基準なし
+ * @note preeditのカーソルが範囲外なら(2)を飛ばして(3)へ進む
+ */
+std::optional<SurroundingSnapshot> fallbackUndoBase(
+    bool liveAvailable, bool surroundingCapable, const std::string& liveText,
+    int liveCursor, int liveAnchor, const std::string& preeditText,
+    int preeditCursorCp);
 
 /**
  * @brief 直前の全確定に対応する期待周辺テキストと取消用メタデータ

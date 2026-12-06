@@ -639,7 +639,7 @@ void testLookupDisplayText() {
  *
  * フロントエンドはスペース・解放・Shift・修飾子付き・組成中・候補焦点中のキーで判定を依頼せず、
  * プロファイル読込後は右文脈と周辺テキスト対応の報告がある場合だけ依頼する
- * ワーカーは右文脈ON・周辺テキスト対応・未固定・未受信の全てを満たす入力可能キーだけを保留する
+ * ワーカーは右文脈または確定取消の要求中・周辺テキスト対応・未固定・未受信の全てを満たす入力可能キーだけを保留する
  *
  * @internal 匿名名前空間内の実装専用テスト
  */
@@ -662,15 +662,18 @@ void testSurroundingGateConditions() {
     assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, 0, false, true, true, true, kPassthrough));
 
     // ワーカーは全条件を満たすときだけ保留する
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_space, true, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_Return, true, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, false, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, false, false, 0, kPassthrough));
+    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, true, false, false, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_space, true, false, true, false, false, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_Return, true, false, true, false, false, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, false, false, true, false, false, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, false, false, false, 0, kPassthrough));
     // 確定直後に退避・復元した固定内容を持つ組成は待たない
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, true, true, false, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, true, true, false, 0, kPassthrough));
     // 周辺テキストを受信済みなら待たない
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, true, false, true, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, true, false, true, 0, kPassthrough));
+    // 右文脈OFFでも確定取消の照合のため要求中なら待つ
+    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_a, false, true, true, false, false, 0, kPassthrough));
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_space, false, true, true, false, false, 0, kPassthrough));
 
     std::cout << "[PASS] surrounding gate conditions\n";
 }
@@ -2989,20 +2992,25 @@ void testKeypadSurroundingGateConditions() {
     assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false,
                                                        true, true, Profile::KEYPAD_INPUT_HALFWIDTH));
 
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, true, false, false, 0,
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
                                               Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_Divide, true, true, false, false,
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_Divide, true, false, true, false, false,
                                               IBUS_MOD2_MASK, Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, true, false, false, 0,
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
                                               Profile::KEYPAD_INPUT_MODE_UNSPECIFIED));
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, true, false, false, 0,
+    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
                                              Profile::KEYPAD_INPUT_HALFWIDTH));
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, true, false, false, 0,
+    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
                                              Profile::KEYPAD_INPUT_FULLWIDTH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, true, false, false, IBUS_SHIFT_MASK,
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK,
                                               Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, true, false, false, IBUS_SHIFT_MASK,
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK,
                                               Profile::KEYPAD_INPUT_HALFWIDTH));
+    // 確定取消の照合のため要求中でも、素通しのテンキーは待たず半角は待つ
+    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, false, true, true, false, false, 0,
+                                              Profile::KEYPAD_INPUT_PASSTHROUGH));
+    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, false, true, true, false, false, 0,
+                                             Profile::KEYPAD_INPUT_HALFWIDTH));
     std::cout << "[PASS] keypad surrounding gate conditions\n";
 }
 
@@ -4088,6 +4096,9 @@ void testUndoCommitRestoresAndSuppressesRepeat() {
  */
 void testUndoCommitFallsBackToSingleCommitOnFailure() {
     UndoWiringFixture fx;
+    // フォーカス取得後の周辺テキスト要求へ空の文書で応答し、初回入力の待機を解く
+    fx.surrounding("", 0, 0);
+    fx.sync();
     fx.server->setCandidates({{"候補A", "のこり"}, {"候補B", "のこり"}});
     fx.server->setSelectableCandidates(true);
     const auto expectSingleFallbackCommit =

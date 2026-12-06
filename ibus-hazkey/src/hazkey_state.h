@@ -484,6 +484,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      *
      * @param keyval 判定対象のキー値
      * @param rightContext [右文脈を使用]が有効ならtrue
+     * @param requestForUndo 確定取消の照合のため周辺テキストを要求中ならtrue
      * @param surroundingCapable クライアントが周辺テキストに対応するならtrue
      * @param frozen 組成中の周辺テキストを既に固定済みならtrue
      * @param hasSurroundingText 周辺テキストを受信済みならtrue
@@ -494,8 +495,9 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @note テスト用に公開する
      */
     static bool shouldGateFirstInput(
-        guint keyval, bool rightContext, bool surroundingCapable, bool frozen,
-        bool hasSurroundingText, guint state,
+        guint keyval, bool rightContext, bool requestForUndo,
+        bool surroundingCapable, bool frozen, bool hasSurroundingText,
+        guint state,
         hazkey::config::Profile::KeypadInputMode keypadInputMode);
 
     /**
@@ -582,7 +584,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         bool composing = false;         ///< 組成中か
         bool listFocused = false;       ///< 候補にフォーカス中か
         bool profileLoaded = false;     ///< サーバプロファイルを読込済みか
-        bool surroundingGate = false;   ///< 右文脈が有効で周辺テキストを使えるか (周辺テキスト待ちの候補)
+        bool surroundingGate = false;   ///< 右文脈または確定取消の照合で周辺テキストを待つか
         HotkeySpec liveConvert{};       ///< ライブ変換トグルホットキー
         HotkeySpec zenzaiToggle{};      ///< Zenzaiトグルホットキー
         HotkeySpec acceptPrediction{};  ///< 予測受入ホットキー
@@ -1164,6 +1166,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     guint surroundingCursor_ = 0;               ///< 周囲テキスト先頭からの文字単位カーソル位置
     guint surroundingAnchor_ = 0;               ///< 周囲テキスト先頭からの文字単位アンカー位置
     bool hasSurroundingText_ = false;           ///< 境界 (reset・フォーカス移動等) 以降に周囲テキストが新しく届いたか
+    bool surroundingRequestedSinceFocus_ = false;  ///< フォーカス取得後に周辺テキストを要求済みか
     bool surroundingValidForUndo_ = true;       ///< 写しが既知で未破損UTF-8かつ範囲内位置のため取消照合に使えるか
     std::optional<hazkey::frontend::LastCommitWindow> lastCommit_;  ///< 直前全確定の取消窓 (1件のみ保持)
     bool lastCommitPostObserved_ = false;       ///< 現在の取消窓に対して確定後の周辺テキスト一致を1回以上観測したか

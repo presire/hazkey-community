@@ -34,6 +34,21 @@ HazkeyEngine::HazkeyEngine(Instance *instance)
     // 以前のserver_代入では、接続器をもう1つ生成して、fdを浅く代入して接続をリークしていた
     // 現在は接続器がfdを所有するためコピーできず、該当代入は削除済み
     instance->inputContextManager().registerProperty("hazkeyCommunityState", &factory_);
+    // 確定取消の補助基準は、確定後にアプリケーションから周辺テキストの報告が届いたかを確認して成立させる
+    surroundingTextWatcher_ = instance->watchEvent(
+        EventType::InputContextSurroundingTextUpdated,
+        EventWatcherPhase::Default, [this](Event &event) {
+            auto *inputContext =
+                static_cast<InputContextEvent &>(event).inputContext();
+            // 他の入力メソッドを使う入力コンテキストの更新は数えない
+            if (inputContext == nullptr ||
+                instance_->inputMethodEngine(inputContext) != this) {
+                return;
+            }
+            if (auto *state = inputContext->propertyFor(&factory_)) {
+                state->noteSurroundingTextUpdated();
+            }
+        });
     reloadConfig();
 }
 

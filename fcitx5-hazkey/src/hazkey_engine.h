@@ -2,6 +2,7 @@
 #define _FCITX5_HAZKEY_HAZKEY_ENGINE_H_
 
 #include <fcitx-config/iniparser.h>
+#include <fcitx-utils/handlertable.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputmethodengine.h>
@@ -59,6 +60,9 @@ class HazkeyEngine : public InputMethodEngineV2 {
     HazkeyEngineConfig config_;                     ///< Fcitx設定値
     Instance *instance_;                            ///< 登録先のFcitxインスタンス
     FactoryFor<HazkeyState> factory_;               ///< 入力コンテキストごとの状態生成器
+
+    /// 周辺テキストの更新を各入力コンテキスト状態へ通知する監視
+    std::unique_ptr<HandlerTableEntry<EventHandler>> surroundingTextWatcher_;
 
     // メンバー初期化順は宣言順のためserver_より前に宣言する
     // HazkeyServerConnectorの生成前にFcitxフック（ログ出力とサーバ起動）を登録する

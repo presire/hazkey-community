@@ -206,7 +206,8 @@ bool CompositionSurroundingFreeze::liveLagsBehindCarry(
 
 SurroundingSnapshot CompositionSurroundingFreeze::resolve(
     const std::string& liveText, int liveCursor, int liveAnchor,
-    const std::string& append, std::optional<SurroundingSnapshot> undoBase) {
+    const std::string& append, std::optional<SurroundingSnapshot> undoBase,
+    bool liveArrived) {
     // 持ち越し中でも、アプリケーションが終了後に周辺テキストを報告し直していれば、新しいライブ値を優先する
     const bool useStored =
         state_ == State::Frozen ||
@@ -234,6 +235,12 @@ SurroundingSnapshot CompositionSurroundingFreeze::resolve(
             undoBase->anchor <= static_cast<int>(basePoints.size())) {
             undoBase_ = appendToUndoBase(*undoBase, append);
         }
+        // 未着で固定した組成は、確定時に周辺テキストから補助基準を作る対象にする
+        baseUnarrived_ = !liveArrived;
+    }
+    if (!append.empty()) {
+        // 部分確定を経た組成は、基準を追跡できないため補助基準の対象から外す
+        baseUnarrived_ = false;
     }
     state_ = State::Frozen;
     text_ = snapshot.text;
@@ -249,6 +256,8 @@ void CompositionSurroundingFreeze::appendCommitted(
     if (state_ == State::Idle || committed.empty()) {
         return;
     }
+    // 部分確定を経た組成は、確定時の基準を追跡できないため補助基準の対象から外す
+    baseUnarrived_ = false;
     const SurroundingSnapshot snapshot =
         buildSurroundingSnapshot(text_, cursor_, cursor_, committed);
     text_ = snapshot.text;
@@ -272,6 +281,7 @@ void CompositionSurroundingFreeze::finish(bool liveAvailable,
     carriedLiveText_ = liveText;
     carriedLiveCursor_ = liveCursor;
     carriedLiveAnchor_ = liveAnchor;
+    baseUnarrived_ = false;
 }
 
 void CompositionSurroundingFreeze::release() {
@@ -283,6 +293,7 @@ void CompositionSurroundingFreeze::release() {
     carriedLiveCursor_ = 0;
     carriedLiveAnchor_ = 0;
     undoBase_.reset();
+    baseUnarrived_ = false;
 }
 
 void CompositionSurroundingFreeze::restoreContext(const std::string& text,
@@ -297,6 +308,62 @@ void CompositionSurroundingFreeze::restoreContext(const std::string& text,
     carriedLiveCursor_ = 0;
     carriedLiveAnchor_ = 0;
     undoBase_ = snapshot;
+    // 復元した文脈は確定時の値なので、未着の記録は持たない
+    baseUnarrived_ = false;
+}
+
+// 判定順と各引数の意味はヘッダの宣言を参照する
+std::optional<SurroundingSnapshot> fallbackUndoBase(
+    bool liveAvailable, bool surroundingCapable, const std::string& liveText,
+    int liveCursor, int liveAnchor, const std::string& preeditText,
+    int preeditCursorCp) {
+    if (!surroundingCapable) {
+        return std::nullopt;
+    }
+    if (!liveAvailable) {
+        return SurroundingSnapshot{std::string(), 0};
+    }
+    std::vector<std::string> livePoints;
+    if (!splitCodePoints(liveText, &livePoints)) {
+        return std::nullopt;
+    }
+    const int liveLen = static_cast<int>(livePoints.size());
+    if (liveCursor < 0 || liveCursor > liveLen || liveCursor != liveAnchor) {
+        return std::nullopt;
+    }
+    if (!preeditText.empty()) {
+        std::vector<std::string> preeditPoints;
+        if (!splitCodePoints(preeditText, &preeditPoints)) {
+            return std::nullopt;
+        }
+        const int preeditLen = static_cast<int>(preeditPoints.size());
+        const int preeditCursor =
+            preeditCursorCp < 0 ? preeditLen : preeditCursorCp;
+        if (preeditCursor >= 0 && preeditCursor <= preeditLen) {
+            const int start = liveCursor - preeditCursor;
+            const int end = liveCursor + (preeditLen - preeditCursor);
+            if (start >= 0 && end <= liveLen) {
+                bool matches = true;
+                for (int i = 0; i < preeditLen; ++i) {
+                    if (livePoints[start + i] != preeditPoints[i]) {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches) {
+                    std::string text;
+                    for (int i = 0; i < start; ++i) {
+                        text += livePoints[i];
+                    }
+                    for (int i = end; i < liveLen; ++i) {
+                        text += livePoints[i];
+                    }
+                    return SurroundingSnapshot{text, start};
+                }
+            }
+        }
+    }
+    return SurroundingSnapshot{liveText, liveCursor};
 }
 
 std::optional<LastCommitWindow> makeLastCommitWindow(

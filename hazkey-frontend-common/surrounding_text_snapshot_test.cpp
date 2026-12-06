@@ -9,6 +9,7 @@
 #include "surrounding_text_snapshot.h"
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace {
 
 using hazkey::frontend::buildSurroundingSnapshot;
 using hazkey::frontend::CompositionSurroundingFreeze;
+using hazkey::frontend::fallbackUndoBase;
 using hazkey::frontend::isStalePreCommitSurrounding;
 using hazkey::frontend::makeLastCommitWindow;
 using hazkey::frontend::matchesPostCommitSurrounding;
@@ -69,6 +71,33 @@ void runCase(const char* name, void (*body)()) {
         std::cout << "[PASS] " << name << "\n";
     } else {
         std::cerr << "[FAIL] " << name << "\n";
+    }
+}
+
+/**
+ * @brief 補助基準の算出結果が期待どおりかを検証する
+ * @param label 検証名
+ * @param got 実際の算出結果
+ * @param wantAvailable 基準が得られるべきか
+ * @param wantText 期待する文字列
+ * @param wantAnchor 期待するアンカー
+ */
+void expectOptionalSnapshot(const std::string& label,
+                            const std::optional<SurroundingSnapshot>& got,
+                            bool wantAvailable, const std::string& wantText,
+                            int wantAnchor) {
+    ++checks;
+    if (got.has_value() != wantAvailable) {
+        ++failures;
+        std::cerr << "FAIL [" << label << "] availability mismatch: got "
+                  << got.has_value() << " want " << wantAvailable << "\n";
+        return;
+    }
+    if (got && (got->text != wantText || got->anchor != wantAnchor)) {
+        ++failures;
+        std::cerr << "FAIL [" << label << "] got {text=\"" << got->text
+                  << "\", anchor=" << got->anchor << "} want {text=\""
+                  << wantText << "\", anchor=" << wantAnchor << "}\n";
     }
 }
 
@@ -461,12 +490,139 @@ void testLastCommitWindowMatchingAndRejections() {
     std::cout << "[PASS] last commit window matching, rejections, and restoreContext\n";
 }
 
+/**
+ * @brief 組成開始時に周辺テキストが未着だった記録の付与と消去を検証する
+ *
+ * 選び直しの判断に使うため、選択範囲で基準が無い場合と未着の記録が区別されることを確認する
+ */
+void testBaseUnarrived() {
+    CompositionSurroundingFreeze unarrived;
+    unarrived.resolve("", 0, 0, "", std::nullopt, false);
+    expectBool("unarrived record is set when live text did not arrive",
+               unarrived.baseUnarrived(), true);
+    expectBool("unarrived record keeps frozen state", unarrived.frozen(), true);
+
+    unarrived.resolve("あ", 1, 1, "", std::nullopt, true);
+    expectBool("unarrived record survives later arrival without append",
+               unarrived.baseUnarrived(), true);
+
+    unarrived.appendCommitted("あ");
+    expectBool("unarrived record is cleared by partial commit",
+               unarrived.baseUnarrived(), false);
+
+    CompositionSurroundingFreeze finished;
+    finished.resolve("", 0, 0, "", std::nullopt, false);
+    finished.finish(true, "あ", 1, 1);
+    expectBool("unarrived record is cleared by finish",
+               finished.baseUnarrived(), false);
+
+    CompositionSurroundingFreeze released;
+    released.resolve("", 0, 0, "", std::nullopt, false);
+    released.release();
+    expectBool("unarrived record is cleared by release",
+               released.baseUnarrived(), false);
+
+    CompositionSurroundingFreeze restored;
+    restored.resolve("", 0, 0, "", std::nullopt, false);
+    restored.restoreContext("前", 1);
+    expectBool("unarrived record is cleared by restoreContext",
+               restored.baseUnarrived(), false);
+
+    CompositionSurroundingFreeze arrived;
+    arrived.resolve("前", 1, 1, "", std::nullopt, true);
+    expectBool("unarrived record is not set when live text arrived",
+               arrived.baseUnarrived(), false);
+
+    CompositionSurroundingFreeze selected;
+    selected.resolve("abcdef", 1, 4, "", std::nullopt, true);
+    expectBool("selection without undo base is not treated as unarrived",
+               selected.baseUnarrived(), false);
+    expectBool("selection without undo base keeps no undo base",
+               selected.undoBaseContext().has_value(), false);
+
+    CompositionSurroundingFreeze appendedOnFirstResolve;
+    appendedOnFirstResolve.resolve("", 0, 0, "今日", std::nullopt, false);
+    expectBool("unarrived record is cleared by append on first resolve",
+               appendedOnFirstResolve.baseUnarrived(), false);
+
+    std::cout << "[PASS] base unarrived record\n";
+}
+
+/**
+ * @brief 未着だった組成の補助基準の判定順を検証する
+ *
+ * ライブ値の有無・preeditの区間一致・選択範囲・範囲外・不正なUTF-8を個別に確認する
+ */
+void testFallbackUndoBase() {
+    // (1) ライブ値が無い場合は、周辺テキスト対応アプリだけ空の文脈を基準にする
+    expectOptionalSnapshot("fallback without live text uses empty context",
+                           fallbackUndoBase(false, true, "", 0, 0, "", -1),
+                           true, "", 0);
+    expectBool("fallback without surrounding support is unavailable",
+               fallbackUndoBase(false, false, "", 0, 0, "", -1).has_value(),
+               false);
+    expectBool("fallback with live text but without support is unavailable",
+               fallbackUndoBase(true, false, "あい", 2, 2, "", -1).has_value(),
+               false);
+
+    // (2) カーソル周りの区間がpreeditと一致すれば、その区間を取り除く
+    expectOptionalSnapshot(
+        "fallback removes inline preedit at end",
+        fallbackUndoBase(true, true, "前の文きょう", 6, 6, "きょう", -1), true,
+        "前の文", 3);
+    expectOptionalSnapshot(
+        "fallback removes inline preedit when preedit caret is at start",
+        fallbackUndoBase(true, true, "きょうです", 0, 0, "きょう", 0), true,
+        "です", 0);
+    expectOptionalSnapshot(
+        "fallback removes inline preedit around middle caret",
+        fallbackUndoBase(true, true, "あきょうい", 3, 3, "きょう", 2), true,
+        "あい", 1);
+
+    // (3) preeditが一致しない・空・カーソルがpreeditの範囲外ならライブ値のまま
+    expectOptionalSnapshot("fallback keeps live text when preedit mismatches",
+                           fallbackUndoBase(true, true, "あい", 2, 2, "きょう",
+                                            -1),
+                           true, "あい", 2);
+    expectOptionalSnapshot("fallback keeps live text without preedit",
+                           fallbackUndoBase(true, true, "あい", 1, 1, "", -1),
+                           true, "あい", 1);
+    expectOptionalSnapshot(
+        "fallback keeps live text when preedit caret is past preedit end",
+        fallbackUndoBase(true, true, "あい", 2, 2, "き", 5), true, "あい", 2);
+    expectOptionalSnapshot(
+        "fallback keeps live text when preedit does not fit before caret",
+        fallbackUndoBase(true, true, "きょうです", 3, 3, "きょう", 0), true,
+        "きょうです", 3);
+
+    // (4) 選択あり・範囲外・不正なUTF-8は基準なし
+    expectBool("fallback rejects selection",
+               fallbackUndoBase(true, true, "あい", 1, 2, "", -1).has_value(),
+               false);
+    expectBool("fallback rejects cursor past end",
+               fallbackUndoBase(true, true, "あい", 3, 3, "", -1).has_value(),
+               false);
+    expectBool("fallback rejects negative cursor",
+               fallbackUndoBase(true, true, "あい", -1, -1, "", -1).has_value(),
+               false);
+    expectBool("fallback rejects invalid live utf8",
+               fallbackUndoBase(true, true, "\xE3\x81", 1, 1, "", -1)
+                   .has_value(),
+               false);
+    expectBool("fallback rejects invalid preedit utf8",
+               fallbackUndoBase(true, true, "あい", 2, 2, "\xE3\x81", -1)
+                   .has_value(),
+               false);
+
+    std::cout << "[PASS] fallback undo base\n";
+}
+
 }  // namespace
 
 /**
  * @brief 全ての周辺テキストスナップショット検証を順に実行する
  *
- * 基本表と固定表と連続確定と確定取消の窓を実行し、失敗が無ければ成功を報告して終了する
+ * 基本表と固定表と連続確定と確定取消の窓と未着記録と補助基準を実行し、失敗が無ければ成功を報告して終了する
  */
 int main() {
     runCase("snapshot basics", testSnapshotBasics);
@@ -476,6 +632,8 @@ int main() {
     runCase("freeze sequential commits", testFreezeSequentialCommits);
     runCase("last commit window matching, rejections, and restoreContext",
             testLastCommitWindowMatchingAndRejections);
+    runCase("base unarrived record", testBaseUnarrived);
+    runCase("fallback undo base", testFallbackUndoBase);
 
     std::cout << "surrounding_text_snapshot_test: " << checks << " checks, "
               << failures << " failures\n";

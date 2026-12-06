@@ -6,6 +6,7 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/surroundingtext.h>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -69,6 +70,11 @@ class HazkeyState : public InputContextProperty {
      */
     void invalidateServerProfile() { serverProfileLoaded_ = false; }
 
+    /** @brief アプリケーションから周辺テキストの更新報告が届いたことを記録する
+     *  @note 補助基準の取消窓は確定後にこの報告が届くまで成立させない
+     */
+    void noteSurroundingTextUpdated() { ++surroundingReportSerial_; }
+
    private:
     /** @brief 直接変換で指定する出力文字種 */
     enum class ConversionMode {
@@ -113,18 +119,24 @@ class HazkeyState : public InputContextProperty {
      */
     bool shouldRejectNonBmpForUndo() const;
     /** @brief 全確定後の送出・UIリセット・取消窓記録を共通処理する
-     *  @param outText アプリへ送出する確定文字列
+     *  @param outText アプリケーションへ送出する確定文字列
      *  @param preLiveText 確定直前のライブ周辺テキスト
      *  @param preLiveCursor 確定直前のカーソル位置 (符号点単位)
      *  @param preLiveAnchor 確定直前のアンカー位置 (符号点単位)
      *  @param preLiveAvailable 確定直前のライブ値が利用できたか
      *  @param preUndoBase 確定直前の確定取消の基準 (組成開始時の文脈と部分確定)
+     *  @param fallbackBase 組成開始時に周辺テキストが未着だった組成の補助基準
      *  @note 秘匿入力欄・選択あり・取消基準が無い場合は取消窓を作らない
+     *  @note 補助基準の取消窓は、確定後にアプリケーションから周辺テキストの報告が届くまで成立させない
      */
     void finishFullCommit(
         const std::string& outText, const std::string& preLiveText,
         int preLiveCursor, int preLiveAnchor, bool preLiveAvailable,
-        const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase);
+        const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase,
+        const std::optional<hazkey::frontend::SurroundingSnapshot>&
+            fallbackBase);
+    /** @brief 直前全確定の取消窓と、その成立条件の記録を消す */
+    void clearLastCommitWindow();
     /** @brief 直前の全確定を取り消し、確定前の組成状態へ復元する
      *  @param event 取消を起こしたキーイベント
      *  @return 取消を実行した場合はtrue (窓なし・サーバ拒否・不一致時はfalse)
@@ -328,6 +340,9 @@ class HazkeyState : public InputContextProperty {
     fcitx::Key kanaCycleHotkey_{"Muhenkan"};           ///< [無変換]カナ種切替ホットキー (無効なキーは無効化を表す)
     fcitx::Key undoCommitHotkey_{"Control+Alt+U"};     ///< [Ctrl] + [Alt] + [U]確定取消ホットキー (無効なキーは無効化を表す)
     std::optional<hazkey::frontend::LastCommitWindow> lastCommit_;  ///< 直前全確定の取消窓 (1件のみ保持)
+    bool lastCommitNeedsReport_ = false;  ///< 取消窓が確定後の周辺テキスト報告を待つか
+    std::uint64_t surroundingReportSerial_ = 0;  ///< 周辺テキストの更新報告の通番
+    std::uint64_t lastCommitReportSerial_ = 0;   ///< 取消窓を作った時点の更新報告の通番
     bool undoKeyConsumed_ = false;                     ///< 消費済み確定取消キーの解放・リピート抑止フラグ
     uint32_t undoKeyCode_ = 0;                         ///< 消費済み確定取消キーの物理キーコード
     KeySym undoKeySym_ = FcitxKey_None;                ///< 消費済み確定取消キーのKeySym
