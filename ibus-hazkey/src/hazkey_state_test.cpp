@@ -509,6 +509,13 @@ void testConsumeDecision() {
         {"Ctrl+letter while candidate focused", IBUS_KEY_x, IBUS_CONTROL_MASK, &candidate, false},
         {"Alt+letter while candidate focused", IBUS_KEY_x, IBUS_MOD1_MASK, &candidate, false},
         {"Muhenkan while candidate focused", IBUS_KEY_Muhenkan, 0, &candidate, true},
+        {"Ctrl+h is forwarded while idle", IBUS_KEY_h, IBUS_CONTROL_MASK, &idle, false},
+        {"Ctrl+BackSpace is forwarded while idle", IBUS_KEY_BackSpace, IBUS_CONTROL_MASK, &idle, false},
+        {"Ctrl+h while composing", IBUS_KEY_h, IBUS_CONTROL_MASK, &composing, true},
+        {"Ctrl+BackSpace while composing", IBUS_KEY_BackSpace, IBUS_CONTROL_MASK, &composing, true},
+        {"Ctrl+Shift+BackSpace is forwarded while composing", IBUS_KEY_BackSpace,
+         IBUS_CONTROL_MASK | IBUS_SHIFT_MASK, &composing, false},
+        {"Ctrl+h while candidate focused", IBUS_KEY_h, IBUS_CONTROL_MASK, &candidate, true},
     };
     for (const auto& c : cases) {
         assert(HazkeyFrontend::decideConsumeKey(c.keyval, c.state, *c.input) == c.expected);
@@ -1763,6 +1770,74 @@ void testKanaCycleWiring() {
 
     rmdir(root);
     std::cout << "kana cycle wiring: OK\n";
+}
+
+/**
+ * @brief [Ctrl] + [H]と[Ctrl] + [BackSpace]を[BackSpace]として扱う判定と経路を検証する
+ *
+ * 判定は[Ctrl]のみを対象とし、大文字小文字とロックキーを無視する
+ * 組成中は左の1文字を削除し、候補の選択中は削除せずに選択だけを取り消す
+ *
+ * @internal 匿名名前空間内の実装専用テスト
+ */
+void testCtrlBackSpaceAlias() {
+    for (guint k : {IBUS_KEY_h, IBUS_KEY_H, IBUS_KEY_BackSpace}) {
+        assert(HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK));
+        assert(HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_LOCK_MASK));
+        assert(!HazkeyState::isCtrlBackSpaceAlias(k, 0));
+        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_SHIFT_MASK));
+        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_MOD1_MASK));
+        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_MOD5_MASK));
+        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_MOD3_MASK));
+    }
+    assert(!HazkeyState::isCtrlBackSpaceAlias(IBUS_KEY_g, IBUS_CONTROL_MASK));
+
+    char rootTemplate[] = "/tmp/hazkey-ibus-ctrl-h-XXXXXX";
+    const char* root = mkdtemp(rootTemplate);
+    assert(root != nullptr);
+    setenv("XDG_RUNTIME_DIR", root, 1);
+    signal(SIGPIPE, SIG_IGN);
+    hazkey::frontend::setServerSpawner([](bool) {});
+    const std::string socketPath =
+        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
+
+    for (const bool candidateFocused : {false, true}) {
+        SurroundingFakeServer server(socketPath);
+        server.setRightContext(false);
+        server.setSelectableCandidates(candidateFocused);
+        hazkey::frontend::SerialTaskExecutor executor;
+        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
+        runOnWorker(executor, [&] {
+            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
+                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
+                                   IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
+            state->focusIn();
+        });
+        const auto pressCtrlH = [&] {
+            gboolean handled = FALSE;
+            runOnWorker(executor, [&] {
+                handled = state->processKeyEvent(IBUS_KEY_h, 0, IBUS_CONTROL_MASK);
+                state->processKeyEvent(IBUS_KEY_h, 0, IBUS_CONTROL_MASK | IBUS_RELEASE_MASK);
+            });
+            return handled;
+        };
+
+        typeKey(executor, state, IBUS_KEY_a);
+        typeKey(executor, state, IBUS_KEY_i);
+        if (candidateFocused) {
+            // 候補の選択中は削除せず、組成へ戻るだけにする
+            typeKey(executor, state, IBUS_KEY_Tab);
+            assert(pressCtrlH() == TRUE);
+            assert(server.romaji() == "ai");
+        }
+        // 組成中は左の1文字を削除する
+        assert(pressCtrlH() == TRUE);
+        assert(server.romaji() == "a");
+        executor.shutdown();
+    }
+
+    rmdir(root);
+    std::cout << "[PASS] Ctrl+H as BackSpace\n";
 }
 
 /**
@@ -4282,6 +4357,7 @@ int main() {
     testSurroundingGateConditions();
     testSurroundingGateMachine();
     testKanaCycleWiring();
+    testCtrlBackSpaceAlias();
     testSurroundingTextWiring();
     testGatedFirstInputDiscardedAfterSecureRequest();
     testCompleteCandidateDoesNotCompleteAfterSecureRequest();

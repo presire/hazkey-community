@@ -400,6 +400,18 @@ bool HazkeyState::isDirectConversionShortcut(guint keyval, guint state) {
     }
 }
 
+bool HazkeyState::isCtrlBackSpaceAlias(guint keyval, guint state) {
+    // 直接変換ショートカットと同じく、厳密な[Ctrl]だけを対象にする
+    if (hasAltGrLikeModifier(state)) {
+        return false;
+    }
+    if (normalizeHotkeyModifiers(state) != IBUS_CONTROL_MASK) {
+        return false;
+    }
+    const guint normalized = normalizeHotkeyKeyval(keyval);
+    return normalized == IBUS_KEY_h || normalized == IBUS_KEY_BackSpace;
+}
+
 bool HazkeyState::isAltShiftSpaceOrTab(guint keyval, guint state) {
     // IBusクライアントは[Shift] + [Tab]をIBUS_KEY_ISO_Left_Tabとして報告する
     // [Tab]として扱うことで、候補モード時の[Alt] + [Shift] NOPがこの符号化も覆う
@@ -662,6 +674,10 @@ gboolean HazkeyState::processKeyEvent(
         // 下のモディファイア透過より先に扱わないと、アプリケーションへ転送される
         ctrlShortcutHandler(keyval);
         handled = TRUE;
+    } else if (!composingText.empty() && isCtrlBackSpaceAlias(keyval, state)) {
+        // [Ctrl] + [H] / [Ctrl] + [BackSpace]は[BackSpace]と同じく、カーソルの左の1文字を削除する
+        // 下のモディファイア透過より先に扱わないと、アプリケーションへ転送される
+        handled = preeditKeyEvent(IBUS_KEY_BackSpace, 0);
     } else if ((state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK |
                          IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK |
                          IBUS_MOD4_MASK)) != 0) {
@@ -1137,7 +1153,11 @@ gboolean HazkeyState::candidateKeyEvent(guint keyval, guint state) {
         return FALSE;
     }
 
-    switch (keyval) {
+    // [Ctrl] + [H] / [Ctrl] + [BackSpace]は[BackSpace]として扱い、下の[BackSpace]の処理をそのまま使う
+    // 上のホットキーの判定には元のキーを使うため、ここで置き換える
+    const guint switchKeyval =
+        isCtrlBackSpaceAlias(keyval, state) ? IBUS_KEY_BackSpace : keyval;
+    switch (switchKeyval) {
         case IBUS_KEY_Right:
             if (shift) {
                 moveSegmentBoundary(true);

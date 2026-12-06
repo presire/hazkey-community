@@ -1039,10 +1039,12 @@ gboolean HazkeyFrontend::decideConsumeKey(guint keyval, guint state,
         if (isCandidateHandledKey(keyval)) {
             return TRUE;
         }
-        // 厳密な[Ctrl]組合せは直接変換ショートカットだけを消費し、他の[Ctrl]キーは全て転送する
+        // 厳密な[Ctrl]組合せは直接変換ショートカットと[Ctrl] + [H]だけを消費し、他の[Ctrl]キーは全て転送する
         if ((state & IBUS_CONTROL_MASK) != 0) {
-            return HazkeyState::isDirectConversionShortcut(keyval, state) ? TRUE
-                                                                          : FALSE;
+            return HazkeyState::isDirectConversionShortcut(keyval, state) ||
+                           HazkeyState::isCtrlBackSpaceAlias(keyval, state)
+                       ? TRUE
+                       : FALSE;
         }
         if (HazkeyState::candidateDigitIndex(keyval, state).has_value()) {
             return TRUE;
@@ -1063,6 +1065,7 @@ gboolean HazkeyFrontend::decideConsumeKey(guint keyval, guint state,
     if (in.composing) {
         if (HazkeyState::isAltDigitKey(keyval, state) ||
             HazkeyState::isDirectConversionShortcut(keyval, state) ||
+            HazkeyState::isCtrlBackSpaceAlias(keyval, state) ||
             HazkeyState::hotkeyMatches(keyval, state, in.kanaCycle)) {
             return TRUE;
         }

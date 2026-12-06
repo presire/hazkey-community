@@ -434,6 +434,18 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     static bool isDirectConversionShortcut(guint keyval, guint state);
 
     /**
+     * @brief [Ctrl] + [H]または[Ctrl] + [BackSpace]の厳密な組み合わせかを判定する
+     *
+     * 組成中と候補の選択中は[BackSpace]と同じに処理する
+     * [Ctrl]と[Shift]・[Alt]・[AltGr]等の組み合わせは対象外とする
+     *
+     * @param keyval IBusキーシンボル
+     * @param state IBusモディファイア状態
+     * @return [BackSpace]として扱うキーならtrue
+     */
+    static bool isCtrlBackSpaceAlias(guint keyval, guint state);
+
+    /**
      * @brief 候補モードにおける[Alt]と[Shift]と[Space]や[Tab]の無操作組み合わせかを判定する
      *
      * [Shift]と[Tab]がIBUS_KEY_ISO_Left_Tabとして報告される場合も含める

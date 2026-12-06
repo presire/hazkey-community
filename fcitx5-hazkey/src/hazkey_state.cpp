@@ -25,6 +25,11 @@ namespace fcitx {
 
 namespace {
 
+/** @brief [Ctrl] + [H]を[BackSpace]相当のキーとして判定する */
+bool isCtrlHBackspace(const Key& key) {
+    return key.check(FcitxKey_H, KeyState::Ctrl);
+}
+
 /** @brief 入力コンテキストから読み取ったライブの周辺テキスト */
 struct LiveSurroundingText {
     bool available = false;  ///< 周辺テキストに対応し、値が有効か
@@ -311,7 +316,8 @@ void HazkeyState::preeditKeyEvent(
     FCITX_DEBUG() << "HazkeyState preeditKeyEvent";
 
     auto key = event.key();
-    auto keysym = key.sym();
+    // [Ctrl] + [H]は[BackSpace]として扱い、下のswitchの[BackSpace]の処理をそのまま使う
+    auto keysym = isCtrlHBackspace(key) ? FcitxKey_BackSpace : key.sym();
 
     // カナ種切替キーは、[F6]～[F10]等の固定キーへ割り当てた場合も優先する
     if (kanaCycleHotkey_.isValid() && key.check(kanaCycleHotkey_)) {
@@ -506,7 +512,8 @@ void HazkeyState::candidateKeyEvent(
     FCITX_DEBUG() << "HazkeyState candidateKeyEvent";
 
     auto key = event.key();
-    auto keysym = key.sym();
+    // [Ctrl] + [H]は[BackSpace]として扱い、下のswitchの[BackSpace]の処理をそのまま使う
+    auto keysym = isCtrlHBackspace(key) ? FcitxKey_BackSpace : key.sym();
 
     // [Ctrl] + [D]等の学習データ削除キーを先に判定する
     // [Ctrl]系キーはswitchのdefault節で処理されるため、この判定を先に行う
