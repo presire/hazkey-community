@@ -7,7 +7,7 @@
 
 [![based on 7ka-Hiira/hazkey](https://img.shields.io/badge/based%20on-7ka--Hiira%2Fhazkey-blue)](https://github.com/7ka-Hiira/hazkey)
 [![Fcitx 5](https://img.shields.io/badge/Fcitx%205-support-blue)](https://fcitx-im.org/)
-[![IBus](https://img.shields.io/badge/IBus-experimental-orange)](https://github.com/ibus/ibus)
+[![IBus](https://img.shields.io/badge/IBus-support-orange)](https://github.com/ibus/ibus)
 
 <br>
 
@@ -384,6 +384,23 @@ Fcitx 5とIBusは同時に有効化して使用できます。
 
 Zenzai / jinen-v2 / Nagamochiのモデル選択・有効化手順・Vulkanドライバの導入・GPU/iGPU要件・モデルの保存場所は、  
 [docs/neural-conversion.md](./docs/neural-conversion.md)を参照してください。  
+
+### Nagamochiモデル
+
+Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita)氏が公開する**RWKV-7**ベースの日本語変換モデルです。  
+設定画面の[AI]タブにある[ニューラル変換モデルの管理]から、Stage1とStage2 (どちらも約79[MB]) をダウンロードして使用できます。  
+
+- **使い方はzenzと同じ**  
+  入力形式はzenz-v3と同様で、話題・文体・好みの条件付け、右文脈、アラインメント区切りに対応します。  
+- **訂正履歴を記録して使用する**  
+  入力履歴の学習が有効な時は、変換候補を選び直して確定した記録をモデルの内部状態として保存し、次に同じ読みを変換する時に使用する。  
+  保存量はモデルごとに最大256件 (1件あたり約2.4[MB]) で、[すべての入力履歴を削除]で消去できます。  
+- **選び方**  
+  現在、Nagamochiを使用する場合は、文脈なしの変換で精度が高い**nagamochi-v1-stage1**を推奨します。  
+  全体の推奨は、精度と速度の両面から**zenz-v3.2-small**のままです。  
+  (NagamochiはCPUでの推論に約1.6倍の時間が掛かります)  
+
+評価結果と詳しい仕様は、[docs/neural-conversion.md](./docs/neural-conversion.md#nagamochi-rwkv-7ベース)を参照してください。  
 
 <br>
 

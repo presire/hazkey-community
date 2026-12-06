@@ -648,7 +648,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
                 "Nagamochi v1 (RWKV-7) Stage 2.\n"
                 "Extra training with input history and corrections.\n"
                 "Less accurate than Stage 1 without context.\n"
-                "Correction history is not supported yet."),
+                "Records and uses correction history while input history is enabled."),
             {
                 {
                     QStringLiteral("nagamochi-v1-stage2-Q5_K_M"),
@@ -658,7 +658,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
                         "Nagamochi v1 (RWKV-7) Stage 2.\n"
                         "Extra training with input history and corrections.\n"
                         "Less accurate than Stage 1 without context.\n"
-                        "Correction history is not supported yet."),
+                        "Records and uses correction history while input history is enabled."),
                     QStringLiteral(
                         "https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf/resolve/"
                         "f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4/model-Q5_K_M.gguf"),

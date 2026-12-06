@@ -432,6 +432,123 @@ final class LearningHistoryServerTests: XCTestCase {
         return Int32(try XCTUnwrap(state.currentCandidateList?.indices.last))
     }
 
+    // MARK: Nagamochiの訂正履歴
+
+    /// 訂正履歴の索引 (変換エンジンのindex-v1.plistと同じ形式) の読み書きに使う型
+    private struct CorrectionIndex: Codable {
+        /// 記録した語
+        struct Term: Codable {
+            /// 読み (カタカナ)
+            let reading: String
+            /// 表記
+            let surface: String
+        }
+
+        /// 記録したときの文脈
+        struct Context: Codable {
+            /// 左文脈
+            let left: String
+            /// 右文脈
+            let right: String
+        }
+
+        /// 訂正履歴の1件
+        struct Entry: Codable {
+            /// 状態ファイルの識別子
+            let id: UUID
+            /// 記録した語
+            let term: Term
+            /// 同じ記録を探せる別名
+            let aliases: [Term]
+            /// 記録したときの文脈
+            let context: Context
+            /// 状態の位置
+            let position: Int
+            /// 状態ファイルの大きさ
+            let size: Int
+            /// 状態ファイルのSHA-256
+            let digest: Data
+        }
+
+        /// 訂正履歴の一覧
+        let entries: [Entry]
+    }
+
+    /// 訂正履歴の索引のURLを返す (モデルとバックエンドのディレクトリ名は試験用の仮の値)
+    private func correctionIndexURL(memoryURL: URL) -> URL {
+        memoryURL.appendingPathComponent("nagamochi-corrections-v1/model/backend/index-v1.plist")
+    }
+
+    /// 指定した読みと表記の訂正履歴を書き込む
+    private func writeCorrections(_ terms: [(reading: String, surface: String)], memoryURL: URL) throws {
+        let url = correctionIndexURL(memoryURL: memoryURL)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let entries = terms.map {
+            CorrectionIndex.Entry(
+                id: UUID(), term: .init(reading: $0.reading, surface: $0.surface), aliases: [],
+                context: .init(left: "", right: ""), position: 1, size: 1, digest: Data(count: 32))
+        }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try encoder.encode(CorrectionIndex(entries: entries)).write(to: url)
+    }
+
+    /// 残っている訂正履歴の表記を返す
+    private func correctionSurfaces(memoryURL: URL) throws -> [String] {
+        let data = try Data(contentsOf: correctionIndexURL(memoryURL: memoryURL))
+        return try PropertyListDecoder().decode(CorrectionIndex.self, from: data).entries.map(\.term.surface)
+    }
+
+    /// 学習データの3つの削除経路は、学習データが無い語でも同じ語の訂正履歴を消す
+    func testLearningDeletionPathsForgetNagamochiCorrections() throws {
+        try withTemporaryXDG { _ in
+            let state = try makeInputState("みらぼご")
+            let memoryURL = state.serverConfig.memoryDirectory()
+            try writeCorrections(
+                [("ミチ", "未知"), ("ミラボゴ", "未学習語"), ("サクジョ", "削除"), ("ホジ", "保持")],
+                memoryURL: memoryURL)
+
+            // 入力履歴ダイアログの削除 (学習データなし)
+            let unknown = DicdataElement(word: "未知", ruby: "ミチ", lcid: 10, rcid: 11, mid: 1, value: -5)
+            XCTAssertEqual(try send(deleteRequest([key(for: unknown)]), to: state).deleteLearningEntriesResult.deletedCount, 0)
+            XCTAssertEqual(try correctionSurfaces(memoryURL: memoryURL), ["未学習語", "削除", "保持"])
+
+            // 候補の学習データ削除 (学習データなし)
+            XCTAssertEqual(try send(getCandidatesRequest(isSuggest: false), to: state).status, .success)
+            let index = try appendSyntheticCandidate(state, word: "未学習語", ruby: "ミラボゴ")
+            XCTAssertEqual(try send(deleteCandidateRequest(index: index), to: state).status, .success)
+            XCTAssertEqual(try correctionSurfaces(memoryURL: memoryURL), ["削除", "保持"])
+
+            // 品詞IDを指定した削除
+            let learned = DicdataElement(word: "削除", ruby: "サクジョ", lcid: 10, rcid: 11, mid: 1, value: -5)
+            seed([learned], in: state)
+            XCTAssertEqual(
+                try state.shared.forgetLearningEntries([(reading: "サクジョ", word: "削除", lcid: 10, rcid: 11)]), 1)
+            XCTAssertEqual(try correctionSurfaces(memoryURL: memoryURL), ["保持"])
+        }
+    }
+
+    /// すべての入力履歴の削除は、共有とプロファイル別のどちらの学習ディレクトリでも訂正履歴を消す
+    func testClearAllHistoryRemovesNagamochiCorrectionsInBothProfileModes() throws {
+        for independent in [false, true] {
+            try withTemporaryXDG { _ in
+                let state = HazkeyServerState()
+                defer { state.close() }
+                state.serverConfig.currentProfile.profileID = "profile"
+                state.serverConfig.currentProfile.useProfileIndependentHistory = independent
+                let memoryURL = state.serverConfig.memoryDirectory()
+                try writeCorrections([("ホジ", "保持")], memoryURL: memoryURL)
+
+                XCTAssertEqual(state.clearProfileLearningData().status, .success)
+
+                XCTAssertFalse(
+                    FileManager.default.fileExists(
+                        atPath: memoryURL.appendingPathComponent("nagamochi-corrections-v1").path))
+            }
+        }
+    }
+
     /// 1回の要求で同じ (reading, word)組の保存済みCIDバリアントをすべて削除する
     /// 再構築後のその単語の候補には学習注釈が付かず、学習メモリにもエントリが残らない
     func testDeleteCandidateLearningDataDeletesAllVariantEntriesAndPersists() throws {

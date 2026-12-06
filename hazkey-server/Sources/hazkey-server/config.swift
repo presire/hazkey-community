@@ -1351,7 +1351,9 @@ class HazkeyServerConfig {
                         modelURL: resolvedModelURL,
                         sendsFullReadingForAlignment: sendsFullReadingForAlignment
                     )),
-                deviceConfig: deviceConfig
+                deviceConfig: deviceConfig,
+                // 再帰型モデル (Nagamochi) の訂正履歴は学習データと同じ場所に置く (再帰型でないモデルでは変換エンジンが使わない)
+                correctionHistoryDirectory: memoryDirectory()
             )
         }
     }

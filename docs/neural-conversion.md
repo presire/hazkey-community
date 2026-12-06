@@ -26,7 +26,7 @@ Zenzaiモデルは、設定UIの[AI]タブにある[ニューラル変換モデ�
 | **jinen-v2-small** | 約69〜210[MB]<br>(量子化により変動) | 実験的<br>Qwen3ベース<br>量子化を選択可能 | CC-BY-SA-4.0 |
 | **jinen-v2-xsmall** | 約25〜69[MB]<br>(量子化により変動) | 実験的<br>Qwen3ベース<br>量子化を選択可能 | CC-BY-SA-4.0 |
 | **nagamochi-v1-stage1** | 約79[MB] | RWKV-7ベース<br>Nagamochiの中での推奨<br>zenzと同じデータで学習 | Apache-2.0<br>(トークナイザはCC-BY-SA-4.0) |
-| **nagamochi-v1-stage2** | 約79[MB] | RWKV-7ベース<br>入力履歴・訂正を使う追加学習<br>訂正履歴は未対応 | Apache-2.0<br>(トークナイザはCC-BY-SA-4.0) |
+| **nagamochi-v1-stage2** | 約79[MB] | RWKV-7ベース<br>入力履歴・訂正を使う追加学習<br>訂正履歴を記録して使用 | Apache-2.0<br>(トークナイザはCC-BY-SA-4.0) |
 
 新規利用は **zenz-v3.2-small** を推奨します。  
 CPU中心で使う・軽量重視の場合は **zenz-v3.2-xsmall** が適しています。  
@@ -48,16 +48,24 @@ Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita) 氏が公開す�
 - **モデルの判別**:  
   サーバと設定画面は、モデルファイル (GGUF) のアーキテクチャ名 (`rwkv7`) でNagamochiを判別します。  
   ファイル名を変えたカスタム重みでも、右文脈・アラインメント区切りは対応モデルとして扱われます。  
-- **訂正履歴は未対応**:  
-  Stage2の学習が想定する訂正履歴 (確定後に選び直した記録) は、Linuxでは使用しません。  
+- **訂正履歴**:  
+  学習が有効な時は、変換候補を選び直して確定した記録 (訂正履歴) をモデルの内部状態として保存して、同じ読みを次に変換する時に使用します。  
+  設定項目は無く、入力履歴の設定に従います。([入力履歴に基づいて変換を調整]では記録と使用、[新しい入力履歴の保存を停止]では使用のみ。確定を取り消した場合は記録しない)  
+  保存先は学習データと同じディレクトリ (通常は、`~/.local/state/hazkey-community/memory/`) の`nagamochi-corrections-v1/`で、モデルごとに最大256件 (1件あたり約2.4[MB]) です。  
+  [すべての入力履歴を削除]で全て削除され、語の学習データを削除すると、その語を含む訂正履歴も削除されます。  
+  
+  zenz系列とjinen-v2では記録しません。  
 - **速度**:  
-  CPUでの1回の推論はzenz-v3.2-smallより時間がかかります (4スレッドで約1.6倍)。  
+  CPUでの1回の推論はzenz-v3.2-smallより時間が掛かります。(4スレッドで約1.6倍)  
   Vulkanでも動作しますが、小さなGPUではCPUより遅いことがあります。  
 - **Stage1とStage2の選び方**:  
-  現在では、Nagamochiを使う場合は、**nagamochi-v1-stage1**を推奨します。  
-  135件の変換評価では、文脈なしの変換でStage1がStage2より正確でした。(先頭候補の正解率はStage1が92.3[%]、Stage2が87.7[%])  
-  前の文 (左文脈) がある変換ではStage2がStage1を上回りましたが (91.1[%]と82.2[%])、右文脈の変換ではStage2が最も低い結果でした。(48.0[%])  
-  全体の推奨は引き続き、**zenz-v3.2-small**です。(同じ評価で文脈なし92.3[%]、左文脈91.1[%]、右文脈72.0[%]。推論時間もNagamochiより短い)  
+  現在では、Nagamochiを使用する場合は、**nagamochi-v1-stage1**を推奨します。  
+  文脈なしの変換でStage1がStage2より正確でした。(先頭候補の正解率はStage1が92.3[%]、Stage2が87.7[%])  
+
+  前の文 (左文脈) がある変換では、Stage2がStage1を上回りましたが (91.1[%]と82.2[%])、右文脈の変換ではStage2が最も低い結果でした。(48.0[%])  
+  
+  全体の推奨は引き続き、**zenz-v3.2-small**です。  
+  (同じ評価で文脈なし92.3[%]、左文脈91.1[%]、右文脈72.0[%]。推論時間もNagamochiより短い)  
 
 ### karukan jinen-v2 (実験的: Qwen3ベース)
 
@@ -136,7 +144,7 @@ Vulkanを使用したGPU変換には、各ディストリビューションのVu
 使用するGPUとディストリビューションに応じて、以下を参考にインストールしてください。  
 vulkan-toolsパッケージは、デバイスの確認に使用する`vulkaninfo`コマンドを含みます。  
 
-**openSUSE Leap 16.0**  
+**openSUSE Leap 16.0 / 16.1**  
 
 ```sh
 # Intel GPU/iGPU
@@ -146,7 +154,7 @@ sudo zypper install libvulkan_intel vulkan-tools
 sudo zypper install libvulkan_radeon vulkan-tools
 
 # NVIDIA GPU (NVIDIAリポジトリの登録と再起動が必要)
-sudo zypper addrepo https://download.nvidia.com/opensuse/leap/16.0/ nvidia
+sudo zypper addrepo 'https://download.nvidia.com/opensuse/leap/$releasever/' nvidia
 sudo zypper --gpg-auto-import-keys refresh
 sudo zypper install nvidia-open-driver-G06-signed-kmp-default nvidia-video-G06 nvidia-gl-G06 vulkan-tools
 ```

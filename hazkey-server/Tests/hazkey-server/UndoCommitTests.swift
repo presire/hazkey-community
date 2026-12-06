@@ -142,6 +142,113 @@ final class UndoCommitTests: XCTestCase {
         XCTAssertEqual(state.undoLastCommit(expectedCommittedText: word, restoreLiveConversion: false).status, .failed)
     }
 
+    /// 照合表は、同じ読みの長さの先頭候補と表記が違う変換エンジンの候補だけを記録対象にする
+    func testNagamochiCorrectionLookupMatchesTopOfSameReadingLength() throws {
+        func candidate(_ text: String, _ ruby: String) -> Candidate {
+            Candidate(
+                text: text, value: 0, composingCount: .surfaceCount(ruby.count), lastMid: MIDData.一般.mid,
+                data: [.init(word: text, ruby: ruby, cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: 0)])
+        }
+        let lookup = NagamochiCorrectionLookup(
+            mainResults: [candidate("漢字", "カンジ"), candidate("感じ", "カンジ"), candidate("缶", "カン")],
+            zenzaiMode: .off, modelURL: URL(fileURLWithPath: "/model.gguf"), configRevision: 0)
+
+        XCTAssertEqual(lookup.request(for: candidate("感じ", "カンジ"))?.replaced.text, "漢字")
+        // 先頭候補そのもの、読みの長さごとの先頭、変換エンジンが返していない候補は記録しない
+        XCTAssertNil(lookup.request(for: candidate("漢字", "カンジ")))
+        XCTAssertNil(lookup.request(for: candidate("缶", "カン")))
+        XCTAssertNil(lookup.request(for: candidate("幹事", "カンジ")))
+    }
+
+    /// ユーザ辞書由来の候補と誤字訂正の候補は、照合表にあっても訂正として記録しない
+    ///
+    /// 置き換え前は変換エンジンの結果から取るため、表示から間引かれた先頭候補でも使える
+    func testUserDictionaryAndTypoCandidatesAreNotRecordedAsCorrections() throws {
+        let shared = makeShared()
+        let state = HazkeyServerState(shared: shared)
+        defer { state.close() }
+
+        func candidate(_ text: String, metadata: DicdataElementMetadata = .empty) -> Candidate {
+            Candidate(
+                text: text, value: 0, composingCount: .surfaceCount(3), lastMid: MIDData.一般.mid,
+                data: [.init(word: text, ruby: "カンジ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: 0,
+                             metadata: metadata)])
+        }
+        let top = candidate("漢字")
+        let userDictionary = candidate("患児", metadata: .isFromUserDictionary)
+        let typo = candidate("感じ")
+        let other = candidate("幹事")
+        // 予測候補との重複で先頭候補 (漢字) が表示から間引かれた状態
+        let cases: [(index: Int, word: String, replaced: String?)] = [(0, "患児", nil), (1, "感じ", nil), (2, "幹事", "漢字")]
+        for (index, word, replaced) in cases {
+            _ = try typeAndConvert("かんじ", in: state)
+            state.currentCandidateList = [
+                .fromConverter(userDictionary),
+                .fromTypoCorrection(candidate: typo, correctedReading: "かんじ", originalPrefixCount: 3),
+                .fromConverter(other),
+            ]
+            state.nagamochiCorrectionLookup = NagamochiCorrectionLookup(
+                mainResults: [top, userDictionary, typo, other], zenzaiMode: .off,
+                modelURL: URL(fileURLWithPath: "/model.gguf"), configRevision: shared.serverConfig.configRevision)
+            XCTAssertEqual(
+                state.commitComposition(kind: .commitCandidate, candidateIndex: index, committedText: word).status,
+                .success)
+            XCTAssertNotNil(state.pendingCommit?.learningAction)
+            XCTAssertEqual(state.pendingCommit?.learningAction?.correction?.replaced.text, replaced)
+            state.discardPendingCommit()
+        }
+    }
+
+    /// 選び直した全確定の訂正は保留中の学習と一緒に持ち、確定取消と破棄では記録せずに消える
+    ///
+    /// ライブ変換表示の確定は訂正として扱わない
+    func testUndoAndDiscardDropPendingNagamochiCorrection() throws {
+        let shared = makeShared()
+        let state = HazkeyServerState(shared: shared)
+        defer { state.close() }
+
+        for finish in ["undo", "discard", "live"] {
+            let cands = try typeAndConvert("かんじ", in: state)
+            let converterCandidates = (state.currentCandidateList ?? []).compactMap { displayed -> Candidate? in
+                if case .fromConverter(let candidate) = displayed { return candidate }
+                return nil
+            }
+            let top = try XCTUnwrap(converterCandidates.first)
+            // 実モデル無しでは照合表が作られないため、変換エンジンの候補から作って設定する
+            state.nagamochiCorrectionLookup = NagamochiCorrectionLookup(
+                mainResults: converterCandidates, zenzaiMode: .off, modelURL: URL(fileURLWithPath: "/model.gguf"),
+                configRevision: shared.serverConfig.configRevision)
+            let index = try XCTUnwrap(cands.candidates.indices.first { i in
+                cands.candidates[i].subHiragana.isEmpty && cands.candidates[i].text != top.text
+                    && converterCandidates.contains { $0.text == cands.candidates[i].text }
+            })
+            let word = cands.candidates[index].text
+            if finish == "live" {
+                // ライブ変換表示の確定は選び直しではないため記録しない
+                XCTAssertEqual(
+                    state.commitComposition(kind: .commitLive, candidateIndex: index, committedText: word).status,
+                    .success)
+                XCTAssertNotNil(state.pendingCommit?.learningAction)
+                XCTAssertNil(state.pendingCommit?.learningAction?.correction)
+                state.discardPendingCommit()
+                continue
+            }
+            XCTAssertEqual(
+                state.commitComposition(kind: .commitCandidate, candidateIndex: index, committedText: word).status,
+                .success)
+            XCTAssertEqual(state.pendingCommit?.learningAction?.correction?.replaced.text, top.text)
+
+            if finish == "undo" {
+                XCTAssertEqual(
+                    state.undoLastCommit(expectedCommittedText: word, restoreLiveConversion: false).status, .success)
+            } else {
+                state.discardPendingCommit()
+            }
+            XCTAssertNil(state.pendingCommit)
+            XCTAssertNil(state.nagamochiCorrectionLookup)
+        }
+    }
+
     func testPartialCommitThenFullCommitUndoRestoresOnlyRemainingReading() throws {
         let shared = makeShared()
         let state = HazkeyServerState(shared: shared)

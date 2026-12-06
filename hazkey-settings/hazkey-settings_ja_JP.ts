@@ -1115,11 +1115,11 @@ zenzと同じデータで学習したモデルです。</translation>
         <source>Nagamochi v1 (RWKV-7) Stage 2.
 Extra training with input history and corrections.
 Less accurate than Stage 1 without context.
-Correction history is not supported yet.</source>
+Records and uses correction history while input history is enabled.</source>
         <translation>Nagamochi v1 (RWKV-7) Stage 2。
 入力履歴と訂正を使った追加学習モデルです。
 文脈がない変換ではStage 1より精度が下がります。
-訂正履歴には未対応です。</translation>
+入力履歴の学習が有効なときは、訂正履歴を記録して使います。</translation>
     </message>
     <message>
         <location filename="mainwindow.cpp" line="1297"/>
