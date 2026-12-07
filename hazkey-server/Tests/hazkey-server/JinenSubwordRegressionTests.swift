@@ -10,7 +10,7 @@ import XCTest
 ///
 /// 環境変数HAZKEY_JINEN_MODELが空でない実在のモデルファイルを指すときだけ実行されるオプトインのテスト群
 ///
-/// F1の学習語のサブワード位置ずれと、F3の空白を含む入力のトークナイズ、F6の空左文脈のプロンプトを実モデルで検証する
+/// F1の学習語のサブワード位置ずれと、F3の空白を含む入力のトークナイズ、F6の空左文脈のプロンプト、空白を含むユーザ辞書の語を実モデルで検証する
 ///
 /// モデルはCPU固定で読み込み、学習・設定・辞書・キャッシュの保存先は一時ディレクトリへ隔離する
 ///
@@ -202,6 +202,42 @@ final class JinenSubwordRegressionTests: XCTestCase {
             XCTAssertEqual(state.getCandidates(is_suggest: true).status, .success)
             XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
             XCTAssertEqual(converterTexts(in: state).first, "日本語の公演")
+        }
+    }
+
+    // 空白を含むユーザ辞書の語が、ライブ変換の後の通常変換でも先頭に残ることを確認する
+    // llama.cpp が空白を学習時と異なるトークンにすると、整合検査が失敗して保護が外れ、カタカナ表記などに置き換わる
+    func testOptInJinenUserDictionaryWordWithSpaceSurvives() throws {
+        let modelURL = try jinenModelURL()
+        try withIsolatedRoot { root in
+            let tsv = root.appendingPathComponent("config/hazkey-community/user_dictionary.tsv")
+            try FileManager.default.createDirectory(
+                at: tsv.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "くろーどこーど\tClaude Code\nないんてんどーすいっち\tNintendo Switch\n"
+                .write(to: tsv, atomically: true, encoding: .utf8)
+            let state = try makeState(modelURL: modelURL, useInputHistory: false, useUserDictionary: true)
+            defer { state.close() }
+
+            for (reading, leftContext, expected) in [
+                ("くろーどこーどをつかう", "エディタは", "Claude Codeを使う"),
+                ("ないんてんどーすいっちであそぶ", "", "Nintendo Switchで遊ぶ"),
+            ] {
+                XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+                if !leftContext.isEmpty {
+                    XCTAssertEqual(
+                        state.setContext(
+                            surroundingText: leftContext,
+                            anchorIndex: leftContext.unicodeScalars.count
+                        ).status,
+                        .success)
+                }
+                for character in reading {
+                    XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
+                    XCTAssertEqual(state.getCandidates(is_suggest: true).status, .success)
+                }
+                XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
+                XCTAssertEqual(converterTexts(in: state).first, expected, reading)
+            }
         }
     }
 }
