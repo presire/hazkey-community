@@ -24,7 +24,7 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 > IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
 > バイナリパッケージは両フロントエンド分を頒布します。  
 
-本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは **v0.2.49** です。  
+本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは**v0.2.49**です。  
 
 > [!NOTE]  
 > **上流版 (Hazkey公式) の情報**  
@@ -53,7 +53,7 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 
 <br>
 
-## Hazkey Community 独自の機能
+## Hazkey Community独自の機能
 
 Hazkey Communityで追加された独自の機能・改善の概要です。  
 
@@ -61,17 +61,17 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 
 ### 入力・変換
 
-| 機能 | 操作 (既定値) | 初期状態 | 概要 |
+| 機能 | 操作 (デフォルト値) | 初期状態 | 概要 |
 |:---|:---|:---:|:---|
 | **文節境界調整** | `[Shift] + [Left]` / `[Shift] + [Right]` | - | 変換中に文節の境界を調整 |
 | **入力中のカーソル移動** | `[Left]` / `[Right]` | - | ライブ変換中は変換表示を一時停止して、読み (ひらがな) の任意の位置で挿入・削除<br>末尾へ戻ると、変換表示に復帰 |
 | **ライブ変換トグル** | `[Ctrl] + [Shift] + [L]` | - | ライブ変換のON / OFFを即座に切替 |
 | **予測候補の先頭表記固定** | `[F5]` | - | サジェスト候補で押下すると、その表記を固定して続きを入力 |
-| **カナ種切替** | `[無変換]` | - | 入力中の文字列全体を、全角カタカナ → 半角カタカナ → ひらがなの順に切替 |
+| **カナ種切替** | `[無変換]` | - | 入力中の文字列全体を、全角カタカナ→半角カタカナ→ひらがなの順に切替 |
 | **確定取消** | `[Ctrl] + [Alt] + [U]` | - | `[Enter]`または候補選択による直前の全確定1回分を取り消し、学習せずに確定前の入力状態へ復元<br>(Fcitx 5・IBus対応、周辺テキストの取得・削除および照合が成立するアプリケーションのみ)<br>ターミナルやChromium系ブラウザ (Edge・Vivaldi等) では使用できません<br><br>(詳細は、[docs/features.md](./docs/features.md#確定取消)を参照) |
 | **誤字の訂正候補** | - | `OFF` | 打ち間違いを訂正した読みの変換候補を提示 |
 | **候補ウィンドウのマウス選択** | マウスクリック | - | 変換候補をマウスクリックで選択 |
-| **テンキー入力設定** | - | `直接入力` | テンキーの数字・記号を直接入力 (既定) にするか、半角または全角でIME入力するかを切替<br>設定画面の[UI]タブの[テンキー]で設定<br><br>(詳細は、[docs/features.md](./docs/features.md#テンキー入力設定)を参照) |
+| **テンキー入力設定** | - | `直接入力` | テンキーの数字・記号を直接入力 (デフォルト) にするか、半角または全角でIME入力するかを切替<br>設定画面の[UI]タブの[テンキー]で設定<br><br>(詳細は、[docs/features.md](./docs/features.md#テンキー入力設定)を参照) |
 
 ### 辞書
 
@@ -83,7 +83,7 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 | **日本全国の地名辞書** | `OFF` | 難読地名47,934件を組み込み辞書として収録 |
 | **工学用語辞書** | `OFF` | 専門用語・名称859件を組み込み辞書として収録 |
 | **郵便番号変換** | `OFF` | 7桁の郵便番号 (ハイフンあり・なし) を入力して、`[Space]`で住所の候補を最大10件表示<br>設定画面の[変換]タブで有効化 (詳細は[docs/features.md](./docs/features.md#郵便番号変換)を参照)<br>予測候補・ライブ変換中には表示せず、確定しても学習しない |
-| **記号変換** | `OFF` | `やじるし`・`かぎかっこ`・`さんてん`等の読みを`[Space]`で変換した時、<br>記号 (→、「」、… 等) を候補の上位に繰り上げ、<br>設定画面の[変換]タブの[記号]で有効化<br>(詳細は、[docs/features.md](./docs/features.md#記号変換)を参照)<br><br>先頭3件とライブ変換の結果は変えず、補助記号辞書の記号を確定しても学習しない |
+| **記号変換** | `OFF` | `やじるし`・`かぎかっこ`・`さんてん`等の読みを`[Space]`で変換した時、<br>記号 (→、「」、…等) を候補の上位に繰り上げ、<br>設定画面の[変換]タブの[記号]で有効化<br>(詳細は、[docs/features.md](./docs/features.md#記号変換)を参照)<br><br>先頭3件とライブ変換の結果は変えず、補助記号辞書の記号を確定しても学習しない |
 
 ### 学習・履歴
 
@@ -201,7 +201,7 @@ Fcitx 5とIBusは同時に有効化して使用できます。
 > [!WARNING]  
 > **`.deb`で片方だけを削除する場合**  
 > dpkgは共有ファイルを「最後にインストールしたパッケージ」の所有として扱います。  
-> 
+>
 > そのため、後からインストールした側を`apt remove` / `dpkg -r`で削除すると、残した側が使う共有ファイルも削除されます。  
 > この場合は、残す側のパッケージを再インストールすると復旧します。  
 >
@@ -306,12 +306,12 @@ v0.2.30-communityより前のバージョンからアップグレードする場
    
    ```sh
    systemctl --user restart fcitx5.service
-   # または fcitx5 を終了してから再度起動
+   # または、Fcitx 5を終了してから再度起動
    ```
    
-2. Fcitx 5の設定ツール (タスクトレイアイコンから[設定]、または `fcitx5-configtool`) を開き、入力メソッドの追加から**Hazkey Community**を登録します。  
-3. 入力メソッドの切替 (デフォルトでは、`[Super] + [Space]` 等、Fcitx 5側の設定に依存) でHazkey Communityに切り替え、ローマ字入力してかなが変換できることを確認します。  
-4. 設定を変更する場合は、アプリケーションメニューまたはターミナルから **hazkey-community-settings** を起動します。  
+2. Fcitx 5の設定ツール (タスクトレイアイコンから[設定]、または`fcitx5-configtool`) を開き、入力メソッドの追加から**Hazkey Community**を登録します。  
+3. 入力メソッドの切替 (デフォルトでは、`[Super] + [Space]`等、Fcitx 5側の設定に依存) でHazkey Communityに切り替え、ローマ字入力してかなが変換できることを確認します。  
+4. 設定を変更する場合は、アプリケーションメニューまたはターミナルから**hazkey-community-settings**を起動します。  
    
    ```sh
    hazkey-community-settings
@@ -332,8 +332,8 @@ v0.2.30-communityより前のバージョンからアップグレードする場
    ibus list-engine | grep hazkey-community
    ```
    
-3. デスクトップ環境の入力ソース設定 (GNOME の[設定]→[キーボード]→[入力ソース]等) または `ibus-setup` から**Hazkey Community**を追加します。  
-4. 入力メソッドの切替 (デフォルトでは、`[Super] + [Space]` 等、環境の設定に依存) でHazkey Communityに切り替え、  
+3. デスクトップ環境の入力ソース設定 (GNOMEの[設定]→[キーボード]→[入力ソース]等) または`ibus-setup`から**Hazkey Community**を追加します。  
+4. 入力メソッドの切替 (デフォルトでは、`[Super] + [Space]`等、環境の設定に依存) でHazkey Communityに切り替え、  
    ローマ字入力して、かなが変換できることを確認します。  
 5. 設定を変更する場合は、アプリケーションメニューまたはターミナルから**hazkey-community-settings**を起動します。  
    
@@ -352,8 +352,8 @@ Hazkey Communityは、インストール先、実行ファイル名、ユーザ�
 
 | 用途 | 上流版Hazkey | Hazkey Community |
 |:---|:---|:---|
-| **サーバ / 設定画面** | `/usr/bin/hazkey-server`<br>`/usr/bin/hazkey-settings` | `/usr/bin/hazkey-community-server`<br>`/usr/bin/hazkey-community-settings` |
-| **プログラム / データ** | `/usr/lib*/hazkey/`<br>`/usr/share/hazkey/` | `/usr/lib*/hazkey-community/`<br>`/usr/share/hazkey-community/` |
+| **サーバ/設定画面** | `/usr/bin/hazkey-server`<br>`/usr/bin/hazkey-settings` | `/usr/bin/hazkey-community-server`<br>`/usr/bin/hazkey-community-settings` |
+| **プログラム/データ** | `/usr/lib*/hazkey/`<br>`/usr/share/hazkey/` | `/usr/lib*/hazkey-community/`<br>`/usr/share/hazkey-community/` |
 | **Fcitx 5アドオン** | `fcitx5-hazkey.so`<br>`addon/hazkey.conf`・`inputmethod/hazkey.conf` | `fcitx5-hazkey-community.so`<br>`addon/hazkey-community.conf`・`inputmethod/hazkey-community.conf` |
 | **IBusエンジン** | `ibus-hazkey.xml`<br>`libexec/ibus-hazkey/ibus-engine-hazkey` | `ibus-hazkey-community.xml`<br>`libexec/ibus-hazkey-community/ibus-engine-hazkey-community` |
 | **ユーザデータ** | `~/.config/hazkey/`<br>`~/.local/share/hazkey/`<br>`~/.local/state/hazkey/` | `~/.config/hazkey-community/`<br>`~/.local/share/hazkey-community/`<br>`~/.local/state/hazkey-community/` |
@@ -379,7 +379,7 @@ GitHub Releasesのibus-hazkey-communityパッケージ (DEB / RPM) で導入で�
 Fcitx 5とIBusは同時に有効化して使用できます。  
 
 ソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションを指定します。  
-(既定は**OFF**。詳細は[docs/build.md](./docs/build.md)を参照)  
+(デフォルトは**OFF**。詳細は[docs/build.md](./docs/build.md)を参照)  
 
 アーキテクチャ・同時接続の扱い・Fcitx 5版との差異・既知の制約は、[docs/ibus-frontend.md](./docs/ibus-frontend.md)を参照してください。  
 
@@ -458,7 +458,7 @@ RPMパッケージまたはDEBパッケージで`/usr`にインストールし�
 
 [MIT License](./LICENSE)  
 
-本プロジェクトは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey) (MIT License)をベースにしています。  
+本プロジェクトは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey) (MIT License) をベースにしています。  
 Zenzaiモデルのライセンスは上記のモデル一覧を参照してください。  
 
 パッケージには、静的にリンクされるSwiftパッケージや同梱のllama.cppランタイム、各種辞書データ等、  

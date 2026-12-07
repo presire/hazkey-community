@@ -25,8 +25,8 @@ Hazkey Communityのビルドには、Swift 6.1以上が必要です。
 公式ツールの[swiftly](https://www.swift.org/install/linux/swiftly)を使用してインストールします。  
 
 > **2026年10月時点の注意**:  
-> Debian 13 (Trixie) / Ubuntu 26.04 は、[swift.orgの公式リリース ツールチェーン](https://www.swift.org/platform-support/) が公開されています (`debian13` / `ubuntu26.04`)。  
-> Fedora 44 / Fedora 45 / openSUSE Leap 16.0 / openSUSE Leap 16.1 / openSUSE Tumbleweed 向けのツールチェーンは無いため、  
+> Debian 13 (Trixie) / Ubuntu 26.04は、[swift.orgの公式リリースツールチェーン](https://www.swift.org/platform-support/)が公開されています (`debian13` / `ubuntu26.04`)。  
+> Fedora 44 / Fedora 45 / openSUSE Leap 16.0 / openSUSE Leap 16.1 / openSUSE Tumbleweed向けのツールチェーンは無いため、  
 > それぞれFedora Linux 41 (`fedora41`) / RHEL 9 (`ubi9`) のツールチェーンを使います。  
 > 以下の手順では、どのディストリビューションでも`--platform`オプションでツールチェーンを明示指定します。  
 > (CIの`.github/workflows/build.yml`も、同じ対応でSwift 6.4.2のツールチェーンを使います)  
@@ -80,7 +80,7 @@ swift --version
 
 > openSUSE / SLE系は、swift.orgで公式サポートされたことが1度もないため、  
 > **RHEL 9 (`ubi9`) のツールチェーンを選択してください**。  
-> 
+>
 > openSUSE Leap 16.0でのRHEL 9ツールチェーン選択は動作確認済みです。  
 > `swiftly`/`swift`コマンド実行時において、`libxml2.so.2`が見つからないエラーが出た場合は、以下を試してください。  
 
@@ -127,7 +127,7 @@ swift --version
 各ディストリビューションでの依存パッケージの導入コマンドは以下の通りです。  
 
 `-DGGML_VULKAN=OFF`オプションのCPU専用ビルドでは、  
-Vulkan関連パッケージ (`vulkan-headers` / `vulkan-loader-devel` / `glslc` / `spirv-headers` 等) のインストールを省略できます。  
+Vulkan関連パッケージ (`vulkan-headers` / `vulkan-loader-devel` / `glslc` / `spirv-headers`等) のインストールを省略できます。  
 
 ### Fedora 44 / Fedora 45
 
@@ -200,7 +200,7 @@ sudo ninja install
 pkill -u $USER -f '^([^ ]*/)?hazkey-community-server( |$)'
 ```
 
-既定のビルドはFcitx 5版のみであり、IBus版が必要な場合は`-DENABLE_IBUS=ON`オプションを指定してください。  
+デフォルトのビルドはFcitx 5版のみであり、IBus版が必要な場合は`-DENABLE_IBUS=ON`オプションを指定してください。  
 
 ## ビルドオプション
 
@@ -212,7 +212,7 @@ pkill -u $USER -f '^([^ ]*/)?hazkey-community-server( |$)'
 | **`GGML_VULKAN`** | `ON` | ZenzaiのVulkan (GPU) バックエンド<br>CPU専用ビルドにする場合は、`-DGGML_VULKAN=OFF`オプションを指定する |
 | **`HAZKEY_SERVER_ENABLE_ZENZAI`** | `ON` | Zenzaiニューラル変換機能の有効化 |
 | **`HAZKEY_SERVER_STATIC_SWIFT_STDLIB`** | `ON` | Swift標準ライブラリをhazkey-community-serverに静的リンク<br>`OFF`にすると動的リンクになり、実行環境にもSwiftランタイムが必要になる |
-| **`SWIFT_DYNAMIC_LIB_PATH`** | (自動検出) | 静的リンク時に追加するSwiftライブラリのリンクパス ([swiftlang/swift#78003](https://github.com/swiftlang/swift/issues/78003) の回避用)<br>未指定時は、`swift -print-target-info`から自動検出する |
+| **`SWIFT_DYNAMIC_LIB_PATH`** | (自動検出) | 静的リンク時に追加するSwiftライブラリのリンクパス ([swiftlang/swift#78003](https://github.com/swiftlang/swift/issues/78003)の回避用)<br>未指定時は、`swift -print-target-info`から自動検出する |
 | **`SWIFT_LINK_PATH`** | (未指定) | Swiftランタイムライブラリのリンクパス<br>swiftly等でインストールしたツールチェーンをCMakeが見つけない場合に、`<ツールチェーン>/usr/lib/swift/linux`を明示する |
 
 CPU専用ビルドの例:  
@@ -236,7 +236,7 @@ GitHub Releasesのパッケージと同様に、Swift標準ライブラリを静
 ビルドしたバイナリを実行する環境にSwift (ツールチェーン・ランタイム) をインストールする必要がなくなります。  
 (ビルドする環境には、上記「Swiftのインストール」の手順でSwiftが必要です)  
 
-静的リンクは既定で有効 (`HAZKEY_SERVER_STATIC_SWIFT_STDLIB=ON`) のため、上記「ビルド手順」のとおりにビルドすれば静的リンクされます。  
+静的リンクはデフォルトで有効 (`HAZKEY_SERVER_STATIC_SWIFT_STDLIB=ON`) のため、上記「ビルド手順」のとおりにビルドすれば静的リンクされます。  
 明示する場合は、次のように指定します。  
 
 ```sh

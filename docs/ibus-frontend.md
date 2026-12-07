@@ -5,7 +5,7 @@
 Fcitx 5と同じhazkey-community-serverを利用する実験的なIBusフロントエンド (ibus-hazkey-community) です。  
 GitHub Releasesのibus-hazkey-communityパッケージ (DEB / RPM) で導入するのが手軽です。  
 
-([README クイックスタート](../README.md#クイックスタート-github-releasesからインストール)参照)  
+([READMEクイックスタート](../README.md#クイックスタート-github-releasesからインストール)参照)  
 
 ソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションを指定します。  
 (デフォルトは**OFF**、**pkg-config ibus-1.0**が必要)  
@@ -52,7 +52,7 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
 - **停滞したクライアントが他方を巻き込みません。**  
   ソケットI/Oは期限付きpollで待機 (デフォルト：10秒) するため、  
   (`hazkey-server/Sources/hazkey-server/socketUtils.swift - readData(from:count:timeoutMs:)` / `writeData(to:data:timeoutMs:)`)、  
-  応答を返さない/読み取らないクライアントは `hazkey-server/Sources/hazkey-server/socketUtils.swift - SocketError.ioTimeout` で切断され、  
+  応答を返さない/読み取らないクライアントは`hazkey-server/Sources/hazkey-server/socketUtils.swift - SocketError.ioTimeout`で切断され、  
   他のクライアントの処理が再開します。  
 - **hazkey-community-settingsで設定を変更しても、他方の入力中テキストは失われません。**  
   設定変更時の再初期化は要求元の接続だけが自分の組成をリセットし、他の接続は組成を保持します。  
@@ -66,11 +66,11 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
   (クライアントのread timeoutは最大10秒以内、機能的な破綻はありません)  
 - **Fcitx 5版の主要な入力操作は、IBus版も対応しています。**  
   ライブ変換トグル、文節境界調整 (`[Shift] + [Left]` / `[Shift] + [Right]`)、予測候補受入、学習データの個別削除、Zenzaiトグル、  
-  `[F6]`〜`[F10]` と `[Ctrl] + [U]` / `[Ctrl] + [I]` / `[Ctrl] + [O]` / `[Ctrl] + [P]` / `[Ctrl] + [T]` の直接変換、  
+  `[F6]`〜`[F10]`と`[Ctrl] + [U]` / `[Ctrl] + [I]` / `[Ctrl] + [O]` / `[Ctrl] + [P]` / `[Ctrl] + [T]`の直接変換、  
   `[Ctrl] + [H]` / `[Ctrl] + [BackSpace]`での削除 (入力中と候補の選択中は`[BackSpace]`と同じ動作)、  
-  `[Alt]` + 数字での候補選択、生ひらがな + カーソル位置の補助表示 (FcitxのAuxUp / AuxDown) を含みます。  
+  `[Alt]` +数字での候補選択、生ひらがな+カーソル位置の補助表示 (FcitxのAuxUp / AuxDown) を含みます。  
   カナ種切替 (デフォルト：`[無変換]`キー) もFcitx 5版と同様に動作し、組成中または候補の選択中に押下するたび、  
-  入力中の文字列全体を`[全角カタカナ]` → `[半角カタカナ]` → `[ひらがな]`の順に変換します。  
+  入力中の文字列全体を`[全角カタカナ]`→`[半角カタカナ]`→`[ひらがな]`の順に変換します。  
   
   (詳細は、[コミュニティ版の主な機能](./features.md#カナ種切替)を参照すること)  
   
@@ -91,11 +91,11 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
   周辺テキスト非対応・不一致・タイムアウト時は何も削除せず、キーをそのままアプリケーションへ転送します。  
   また、入力欄へフォーカスを移した後の最初の入力では、周辺テキストを最大50[ms]待つことがあります。  
 - **パネルの入力モード表示 (IBusProperty) に対応しています。**  
-  パネルに「あ」(通常入力) /「A」(直接入力) と、Zenzaiの状態を表示します。  
-  言語バーの「あ / A」をクリックすると、直接入力をトグルできます。  
+  パネルに「あ」 (通常入力) /「A」 (直接入力) と、Zenzaiの状態を表示します。  
+  言語バーの「あ/ A」をクリックすると、直接入力をトグルできます。  
   ([Shift]キー単体押下と同じRPC経路を利用)  
-- **Zenzaiのトグル (ホットキー / パネルのプロパティ) とライブ変換トグル (ホットキー) は、補助テキストに一時的なヒントを約1秒表示します。**  
-  IBusにはGNOME Shellを含む全パネルが描画する一時ポップアップAPIが無い ([ibus-rime](https://github.com/rime/ibus-rime) の`status_hint.c`と同じく  
+- **Zenzaiのトグル (ホットキー/パネルのプロパティ) とライブ変換トグル (ホットキー) は、補助テキストに一時的なヒントを約1秒表示します。**  
+  IBusにはGNOME Shellを含む全パネルが描画する一時ポップアップAPIが無い ([ibus-rime](https://github.com/rime/ibus-rime)の`status_hint.c`と同じく  
   補助テキストの一時表示で代替。  
   IBus 1.5.33以降の`ibus_engine_send_message()`は、UnstableでGNOME Shell非対応のため採用していません)  
 - **候補リストに数字ラベル (1〜9, 0) と縦向き表示を設定しています。**  
@@ -110,7 +110,7 @@ IBus版も連続キー入力時の表示専用リフレッシュを同じポリ�
   preedit・候補リスト・IBusProperty・補助テキストの更新はGLibメインループへ配送されて適用されます。  
   
   サーバが遅い間もキー入力処理は即座に戻り、応答到着後に表示へ反映されます。  
-  既存のread timeout (最大10秒)・response 上限2[MB]・再接続・read-throughキャッシュ無効化・RPC順序は維持しています。  
+  既存のread timeout (最大10秒)・response上限2[MB]・再接続・read-throughキャッシュ無効化・RPC順序は維持しています。  
   
   応答到着前に次のキーが入力された場合、consume / forwardの判定は直前の確定済み状態に基づくため、稀にサーバレイテンシ分だけ順序がずれることがあります。  
   (未処理と判明したキーは、`ibus_engine_forward_key_event`でアプリへ転送されるため、キーが失われることはありません)  

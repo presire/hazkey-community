@@ -3,14 +3,16 @@
 v0.2.30-communityで、インストール先・実行ファイル名・ユーザデータの保存先・サーバソケット名が上流版Hazkeyから分離され、  
 名称が**Hazkey Community**に統一されました。  
 
-これに伴い、バージョン 0.2.30より前のバージョンを使用していた場合、設定・ユーザ辞書・ニューラル変換モデル・学習データは自動では引き継がれません。  
+これに伴い、バージョン0.2.30より前のバージョンを使用していた場合、設定・ユーザ辞書・ニューラル変換モデル・学習データは自動では引き継がれません。  
 本ドキュメントの手順で、1回だけ手動移行してください。  
 
 > パッケージそのものの入れ替え手順 (旧パッケージの削除・新パッケージのインストール) は、  
-> [README クイックスタート](../README.md#クイックスタート-github-releasesからインストール)を参照してください。  
+> [READMEクイックスタート](../README.md#クイックスタート-github-releasesからインストール)を参照してください。  
 > 移行が不要で、旧バージョンが導入したファイルを単に削除したいだけの場合は、  
 > [Releaseノート](https://github.com/presire/hazkey-community/releases/tag/v0.2.30-community)の  
 > 「以前のHazkey Communityを手動で削除する場合」を参照してください。  
+
+<br>
 
 ## 前提条件
 
@@ -39,7 +41,9 @@ v0.2.30-communityで、インストール先・実行ファイル名・ユーザ
    ```
 
 3. 完了後、Fcitx 5 / IBusを再起動し、入力メソッド**Hazkey Community**を追加し直してください。  
-   (手順は、[README 初回の有効化](../README.md#初回の有効化)を参照)  
+   (手順は、[README初回の有効化](../README.md#初回の有効化)を参照)  
+
+<br>
 
 ## オプション
 
@@ -55,6 +59,8 @@ v0.2.30-communityで、インストール先・実行ファイル名・ユーザ
 # コピー先に既存ファイルがある場合に、退避してから移行する
 /usr/share/hazkey-community/hazkey-community-migrate.sh --force
 ```
+
+<br>
 
 ## 移行スクリプトの動作
 
@@ -73,9 +79,11 @@ v0.2.30-communityで、インストール先・実行ファイル名・ユーザ
 - Fcitx 5の入力メソッド一覧やIBusの入力ソースは書き換えません。  
   移行後、Fcitx 5 / IBusを再起動し、入力メソッド**Hazkey Community**を追加してください。  
 
+<br>
+
 ## 関連ドキュメント
 
-- [README 上流版Hazkeyとの併存](../README.md#上流版hazkeyとの併存)  
+- [README上流版Hazkeyとの併存](../README.md#上流版hazkeyとの併存)  
 - [設定・環境のリファレンス](./configuration.md)  
 - [トラブルシューティング](./troubleshooting.md)  
 - [v0.2.30-community Releaseノート](https://github.com/presire/hazkey-community/releases/tag/v0.2.30-community)  
