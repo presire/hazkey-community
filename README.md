@@ -24,7 +24,7 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 > IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
 > バイナリパッケージは両フロントエンド分を頒布します。  
 
-本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは**v0.2.49**です。  
+本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは**v0.2.50**です。  
 
 > [!NOTE]  
 > **上流版 (Hazkey公式) の情報**  
