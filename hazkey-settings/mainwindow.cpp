@@ -181,8 +181,11 @@ MainWindow::MainWindow(QWidget* parent)
       currentDownload_(nullptr),
       downloadProgressDialog_(nullptr) {
     ui_->setupUi(this);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     // 確定取消ホットキーは1つのキーの組み合わせだけを受け付ける
+    // (setMaximumSequenceLength は Qt 6.5 で追加されたため、それ未満では他のホットキー欄と同じ挙動になる)
     ui_->undoCommitHotkey->setMaximumSequenceLength(1);
+#endif
 
     // 入力テーブル設定のモード切替タブを均等幅にする
     ui_->inputTableConfigModeTabWidget->tabBar()->setExpanding(true);
