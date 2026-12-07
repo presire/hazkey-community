@@ -11,19 +11,23 @@
 
 <br>
 
-Hazkey Communityは、Linux向けデスクトップ環境のインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/) および [IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
-[AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)を変換エンジンに採用し、  
-オプションでニューラル変換 (Zenzai、llama.cppバックエンド、Vulkan GPU / CPU対応) を利用でき、  
-標準のzenz系列に加えて、Qwen3ベースの**jinen-v2**モデルとRWKV-7ベースの**Nagamochi**モデルに対応しています。  
+Hazkey Communityは、  
+Linux向けデスクトップ環境のインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/)および[IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
+[AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)の[カスタマイズ版](https://github.com/presire/AzooKeyKanaKanjiConverter) (hazkeyブランチ) を変換エンジンに採用し、  
+オプションでニューラル変換 (Zenzai、llama.cppバックエンド、Vulkan GPU / CPU対応) を利用できます。  
+
+Hazkey Communityでは、標準のzenz系列に加えて、Qwen3ベースの**jinen-v2**モデルおよびRWKV-7ベースの**Nagamochi**モデル (実験的) に対応しています。  
 
 Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロントエンド (ibus-hazkey-community) を同梱します。  
 
-> IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルトはOFF)  
+> [!TIP]  
+> IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
 > バイナリパッケージは両フロントエンド分を頒布します。  
 
 本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは **v0.2.49** です。  
 
-> **上流版 (hazkey公式) の情報**  
+> [!NOTE]  
+> **上流版 (Hazkey公式) の情報**  
 > - ホームページ: [https://hazkey.hiira.dev](https://hazkey.hiira.dev)  
 > - ドキュメント: [https://hazkey.hiira.dev/docs](https://hazkey.hiira.dev/docs)  
 
@@ -38,6 +42,7 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 | **openSUSE Leap 16.0** | **対象** | **対象** |
 | **openSUSE Leap 16.1** | **対象** | **対象** |
 | **openSUSE Tumbleweed** | **対象** | **対象** |
+| **SUSE Linux Enterprise 16** | **対象** | 対象外 |
 | **Debian 13 (Trixie) x64** | **対象** | **対象** |
 | **Debian 13 (Trixie) AArch64** | 対象外 | **対象** |
 | **Ubuntu 26.04** | 対象外 | **対象** |
@@ -111,7 +116,7 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 
 > [!NOTE]  
 > パッケージはSwift標準ライブラリを静的リンクしているため、Swift (ツールチェーン・ランタイム) のインストールは不要です。  
-> openSUSEで必要とされる`libxml2.so.2`の導入やシンボリックリンクの作成も不要です。  
+> openSUSE / SUSE Linux Enterpriseで必要とされる`libxml2.so.2`の導入やシンボリックリンクの作成も不要です。  
 > これらは[ソースコードからビルド](#ソースコードからのビルド)する場合にのみ必要です。  
 
 > [!IMPORTANT]  
@@ -129,7 +134,7 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 
 | ディストリビューション | パッケージ形式 |
 |:---|:---:|
-| Fedora 44 / Fedora 45 / openSUSE Leap 16.0 / openSUSE Leap 16.1 / openSUSE Tumbleweed | `.rpm` |
+| Fedora 44<br>Fedora 45<br>openSUSE Leap 16.0<br>openSUSE Leap 16.1<br>openSUSE Tumbleweed<br>SUSE Linux Enterprise 16 | `.rpm` |
 | Debian 13 / Ubuntu 26.04 | `.deb` |
 
 > [!TIP]  
@@ -153,7 +158,7 @@ sudo dnf install ./fcitx5-hazkey-community-*.rpm     # Fcitx 5用
 sudo dnf install ./ibus-hazkey-community-*.rpm       # IBus用
 ```
 
-**openSUSE**  
+**openSUSE / SUSE Linux Enterprise**  
 
 ```sh
 sudo zypper install ./fcitx5-hazkey-community-*.rpm  # Fcitx 5用
@@ -182,13 +187,13 @@ sudo apt install ./ibus-hazkey-community_*.deb       # IBus用
 ### Fcitx 5とIBusを両方インストールする場合
 
 Fcitx 5とIBusは同時に有効化して使用できます。  
-(詳細は[docs/ibus-frontend.md](./docs/ibus-frontend.md)を参照)  
+(詳細は、[docs/ibus-frontend.md](./docs/ibus-frontend.md)を参照)  
 
 両方のパッケージをインストールする場合は、次の点に注意してください。  
 
 - **バージョンを揃える**  
   異なるバージョンの混在はサポート対象外です。  
-- **Fedora / openSUSE (`.rpm`)**  
+- **Fedora / openSUSE / SUSE Linux Enterprise (`.rpm`)**  
   そのまま共存できます。片方を削除しても、もう片方が必要とする共有ファイルは残ります。  
 - **Debian / Ubuntu (`.deb`)**  
   両パッケージは`/usr/bin/hazkey-community-server`等の共有ファイルを含みますが、どちらの順にインストールしても共存できます。  
