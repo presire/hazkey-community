@@ -390,6 +390,9 @@ Fcitx 5とIBusは同時に有効化して使用できます。
 Zenzai / jinen-v2 / Nagamochiのモデル選択・有効化手順・Vulkanドライバの導入・GPU/iGPU要件・モデルの保存場所は、  
 [docs/neural-conversion.md](./docs/neural-conversion.md)を参照してください。  
 
+古い世代のCPU (Nehalem等) での推論時間の目安と、古いGPU / iGPUの対応状況は、  
+[docs/neural-conversion.md](./docs/neural-conversion.md#古い世代のcpugpu--igpuでの動作)を参照してください。  
+
 ### Nagamochiモデル
 
 Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita)氏が公開する**RWKV-7**ベースの日本語変換モデルです。  
