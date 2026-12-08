@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QPalette>
 #include <QStringList>
 #include <QVBoxLayout>
 #include "zenzai_family_row.h"
@@ -91,7 +92,8 @@ ZenzaiFamilyRow::ZenzaiFamilyRow(const ZenzaiModelFamily& family,
     descriptionLabel_ = new QLabel(family_.description, this);
     descriptionLabel_->setIndent(20);
     descriptionLabel_->setWordWrap(true);
-    descriptionLabel_->setStyleSheet(QStringLiteral("color: gray;"));
+    // 補足文はテーマの淡色の文字色で表示する
+    descriptionLabel_->setForegroundRole(QPalette::PlaceholderText);
     rowContainer->addWidget(descriptionLabel_);
 
     // Attribution is only rendered for families that carry it. zenz families
@@ -124,7 +126,7 @@ ZenzaiFamilyRow::ZenzaiFamilyRow(const ZenzaiModelFamily& family,
         attributionLabel_->setTextInteractionFlags(Qt::TextBrowserInteraction);
         attributionLabel_->setWordWrap(true);
         attributionLabel_->setIndent(20);
-        attributionLabel_->setStyleSheet(QStringLiteral("color: gray;"));
+        attributionLabel_->setForegroundRole(QPalette::PlaceholderText);
         attributionLabel_->setText(lines.join(QStringLiteral("<br>")));
         rowContainer->addWidget(attributionLabel_);
     }

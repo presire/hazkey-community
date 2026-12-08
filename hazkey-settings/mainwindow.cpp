@@ -19,6 +19,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
@@ -46,7 +47,9 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -167,6 +170,47 @@ QJsonArray enabledListState(const QListWidget* list) {
         entries.append(entry);
     }
     return entries;
+}
+
+/** @brief 警告表示の外枠に付けるobjectName (除去時の識別にも使う) */
+const QString kWarningBannerObjectName = QStringLiteral("hazkeyWarningBanner");
+
+/**
+ * @brief 色の相対輝度を返す (WCAG 2の定義)
+ * @param color 対象の色
+ * @return 0 (黒) 〜 1 (白) の相対輝度
+ */
+double relativeLuminance(const QColor& color) {
+    const auto channel = [](double value) {
+        return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) + 0.0722 * channel(color.blueF());
+}
+
+/**
+ * @brief 2色のコントラスト比を返す (WCAG 2の定義)
+ * @param first 1つ目の色
+ * @param second 2つ目の色
+ * @return 1 〜 21 のコントラスト比
+ */
+double contrastRatio(const QColor& first, const QColor& second) {
+    const double a = relativeLuminance(first);
+    const double b = relativeLuminance(second);
+    return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+}
+
+/**
+ * @brief 見つからない項目の文字色を、一覧の背景に合わせて返す
+ * @param palette 一覧に適用されているパレット
+ * @return 暗い赤と明るい赤のうち背景との差が大きい方
+ * @note どちらも背景との差が4.5:1に届かないときは、テーマの文字色を返す
+ */
+QColor notFoundItemColor(const QPalette& palette) {
+    const QColor base = palette.color(QPalette::Base);
+    const QColor darkRed(0xc0, 0x00, 0x00);
+    const QColor lightRed(0xff, 0x80, 0x80);
+    const QColor red = contrastRatio(darkRed, base) >= contrastRatio(lightRed, base) ? darkRed : lightRed;
+    return contrastRatio(red, base) >= 4.5 ? red : palette.color(QPalette::Text);
 }
 
 }  // namespace
@@ -602,8 +646,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
     while (ui_->aiTabScrollContentsLayout->count() > 1) {
         QLayoutItem* item = ui_->aiTabScrollContentsLayout->itemAt(1);
         QWidget* widget = item ? item->widget() : nullptr;
-        if (!widget || !(widget->styleSheet().contains("background-color: yellow") ||
-                         widget->styleSheet().contains("background-color: lightblue"))) {
+        if (!widget || widget->objectName() != kWarningBannerObjectName) {
             break;
         }
         ui_->aiTabScrollContentsLayout->removeWidget(widget);
@@ -635,7 +678,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->manageZenzaiModels->setVisible(false);
 
         QWidget* warningWidget = createWarningWidget(
-            tr("<b>Warning:</b> Neural conversion support not installed."), "yellow");
+            tr("<b>Warning:</b> Neural conversion support not installed."), BannerKind::Warning);
         ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
     }
     else if (!currentConfig_.zenzai_model_available()) {
@@ -663,7 +706,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->manageZenzaiModels->setVisible(false);
 
         QWidget* warningWidget = createWarningWidget(tr("<b>Warning:</b> Neural conversion model not found."),
-                                                     "yellow",
+                                                     BannerKind::Warning,
                                                      tr("Download Model"),
                                                      [this]() { onDownloadZenzaiModel(); });
         ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
@@ -710,7 +753,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         // 任意パスのカスタム重みは未検証のカスタム扱いで、案内を出さない
         if (!modelPath.isEmpty() && isManagedLegacyGenerationModel(modelPath, availableZenzaiModels())) {
             QWidget* warningWidget = createWarningWidget(tr("The current model is not the latest version."),
-                                                         "lightblue", tr("Download Update"),
+                                                         BannerKind::Info, tr("Download Update"),
                                                          [this]() { onDownloadZenzaiModel(); });
             ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
         }
@@ -725,7 +768,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
                "Neural conversion runs on the CPU for this session. "
                "To restore GPU acceleration, set VK_DRIVER_FILES in ~/.config/hazkey-community/env "
                "to a single driver file and restart the input method."),
-            "yellow");
+            BannerKind::Warning);
         ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
     }
 }
@@ -1304,7 +1347,7 @@ void MainWindow::loadInputTables() {
 
         if (!isAvailable) {
             displayName = displayName + " " + tr("[not found]");
-            item->setForeground(QColor(Qt::red));
+            item->setForeground(notFoundItemColor(ui_->enabledTableList->palette()));
         }
 
         item->setText(displayName);
@@ -1548,7 +1591,7 @@ void MainWindow::loadKeymaps() {
 
         if (!isAvailable) {
             displayName = displayName + " " + tr("[not found]");
-            item->setForeground(QColor(Qt::red));
+            item->setForeground(notFoundItemColor(ui_->enabledKeymapList->palette()));
         }
 
         item->setText(displayName);
@@ -1919,7 +1962,7 @@ void MainWindow::showBasicModeWarning() {
         QWidget* warningWidget = createWarningWidget(tr("<b>Warning:</b> Current settings can only "
                                                         "be edited in Advanced "
                                                         "mode."),
-                                                     "yellow", tr("Reset Input Style"),
+                                                     BannerKind::Warning, tr("Reset Input Style"),
                                                      [this]() { resetInputStyleToDefault(); });
 
         basicTabLayout->insertWidget(0, warningWidget);
@@ -1937,8 +1980,8 @@ void MainWindow::hideBasicModeWarning() {
             QLayoutItem* item = basicTabLayout->itemAt(i);
             if (item && item->widget()) {
                 QWidget* widget = item->widget();
-                // 警告ウィジェットか確認する(黄色背景を持つもの)
-                if (widget->styleSheet().contains("background-color: yellow")) {
+                // 警告ウィジェットか確認する
+                if (widget->objectName() == kWarningBannerObjectName) {
                     basicTabLayout->removeWidget(widget);
                     widget->deleteLater();
                     // 警告を隠したらBasicタブ要素を再度有効化する
@@ -3088,16 +3131,26 @@ void MainWindow::onResetConfiguration() {
 }
 
 QWidget* MainWindow::createWarningWidget(const QString& message,
-                                         const QString& backgroundColor,
+                                         BannerKind kind,
                                          const QString& buttonText,
                                          std::function<void()> buttonCallback) {
-    QWidget* warningWidget = new QWidget();
-    warningWidget->setStyleSheet(QString("background-color: %1; padding: 5px;").arg(backgroundColor));
+    // 背景と文字色はテーマに任せ、左端の線と薄い色味だけで種類を示す
+    // スタイルはバナー自身だけに当て、子のラベルとボタンはテーマ本来の描画にする
+    // 線と色味は飾りで、本文とボタンの読みやすさはテーマの色で保つ
+    const QColor accent = kind == BannerKind::Info ? QColor(0x29, 0x80, 0xb9) : QColor(0xd3, 0x54, 0x00);
+    QFrame* warningWidget = new QFrame();
+    warningWidget->setObjectName(kWarningBannerObjectName);
+    warningWidget->setStyleSheet(QStringLiteral("QFrame#%1 { border-left: 4px solid %2; "
+                                                "background-color: rgba(%3, %4, %5, 0.12); }")
+                                     .arg(kWarningBannerObjectName, accent.name())
+                                     .arg(accent.red())
+                                     .arg(accent.green())
+                                     .arg(accent.blue()));
     QHBoxLayout* warningLayout = new QHBoxLayout(warningWidget);
+    warningLayout->setContentsMargins(10, 6, 6, 6);
 
     QLabel* warningLabel = new QLabel(message);
     warningLabel->setWordWrap(true);
-    warningLabel->setStyleSheet("color: black;");
     warningLayout->addWidget(warningLabel);
 
     if (!buttonText.isEmpty() && buttonCallback) {
@@ -3231,7 +3284,9 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     // これは、かな末尾判定ロジック (hazkey-server/Sources/hazkey-server/VerbConjugator.swiftにある) の重複を避けるため
     auto* conjugationInfoLabel = new QLabel(&dialog);
     conjugationInfoLabel->setWordWrap(true);
-    conjugationInfoLabel->setStyleSheet(QStringLiteral("color: gray; font-size: small;"));
+    // 補足文はテーマの淡色の文字色で表示する
+    conjugationInfoLabel->setForegroundRole(QPalette::PlaceholderText);
+    conjugationInfoLabel->setStyleSheet(QStringLiteral("font-size: small;"));
     conjugationInfoLabel->setVisible(false);
     form->addRow(QString(), conjugationInfoLabel);
     auto updateConjugationInfo = [conjugationInfoLabel](const QString& pos) {

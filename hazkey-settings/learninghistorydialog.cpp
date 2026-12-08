@@ -187,13 +187,13 @@ void LearningHistoryDialog::onDeleteSelected() {
     if (busyDepth_ > 0) return;
     const auto keys = checkedEntries();
     if (keys.empty()) {
-        QMessageBox::warning(this, tr("削除"), tr("削除する履歴を選択してください。"));
+        QMessageBox::warning(this, tr("削除"), tr("削除する履歴を選択してください"));
         return;
     }
 
     if (QMessageBox::question(
             this, tr("入力履歴を削除"),
-            tr("選択した入力履歴を削除しますか？この操作は元に戻せません。"),
+            tr("選択した入力履歴を削除しますか？この操作は元に戻せません"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
         != QMessageBox::Yes) {
         return;
@@ -215,13 +215,13 @@ void LearningHistoryDialog::onDeleteSelected() {
     }
     if (!deletedCount) {
         QMessageBox::warning(this, tr("エラー"),
-                             tr("入力履歴の削除に失敗しました。hazkey-community-serverへの接続を確認してください。"));
+                             tr("入力履歴の削除に失敗しました\nhazkey-community-serverへの接続を確認してください"));
         return;
     }
 
     reloadPage(query_, offset_);
     QMessageBox::information(this, tr("完了"),
-                             tr("%1 件の入力履歴を削除しました。")
+                             tr("%1 件の入力履歴を削除しました")
                                  .arg(*deletedCount));
 }
 
@@ -242,7 +242,7 @@ void LearningHistoryDialog::reloadPage(const std::string& query, uint32_t offset
     }
     if (!result) {
         QMessageBox::warning(this, tr("エラー"),
-                             tr("入力履歴を取得できませんでした。hazkey-community-serverへの接続を確認してください。"));
+                             tr("入力履歴を取得できませんでした\nhazkey-community-serverへの接続を確認してください"));
         return;
     }
 

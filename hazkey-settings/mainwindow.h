@@ -269,16 +269,19 @@ class MainWindow : public QWidget {
      * @return 組み込み名は翻訳済み文字列、それ以外は元の名前
      */
     QString translateTableName(const QString& tableName, bool isBuiltin);
+    /** @brief 警告表示の種類 (左端の線と背景の色味が変わる) */
+    enum class BannerKind { Warning, Info };
     /**
      * @brief 任意の操作ボタンを含む警告表示用ウィジェットを生成する
      * @param message 表示する警告本文
-     * @param backgroundColor 背景に適用する色指定
+     * @param kind 警告か案内か
      * @param buttonText 追加操作ボタンの表示文字列、空ならボタンを追加しない
      * @param buttonCallback 追加ボタン押下時の処理、空ならボタンを追加しない
      * @return 呼び出し元がレイアウトへ追加する新しい警告ウィジェット
+     * @note 背景と文字色はテーマに従うため、ライト・ダークのどちらでも読める
      */
     QWidget* createWarningWidget(
-        const QString& message, const QString& backgroundColor,
+        const QString& message, BannerKind kind,
         const QString& buttonText = QString(),
         std::function<void()> buttonCallback = nullptr);
     /**
