@@ -35,6 +35,7 @@ HazkeyEngine::HazkeyEngine(Instance *instance)
     // 現在は接続器がfdを所有するためコピーできず、該当代入は削除済み
     instance->inputContextManager().registerProperty("hazkeyCommunityState", &factory_);
     // 確定取消の補助基準は、確定後にアプリケーションから周辺テキストの報告が届いたかを確認して成立させる
+    // 確定を反映した報告なら、Zenzai文脈の持ち越しも捨てる
     surroundingTextWatcher_ = instance->watchEvent(
         EventType::InputContextSurroundingTextUpdated,
         EventWatcherPhase::Default, [this](Event &event) {

@@ -339,6 +339,9 @@ void HazkeyState::noPreeditKeyEvent(KeyEvent& event) {
     switch (keysym) {
         case FcitxKey_space:
             if (key.states() == KeyState::Shift) {
+                // 持ち越しを捨てた後でも空白を次の組成の左文脈へ残せるよう、確定前に周辺テキストを固定する
+                // サーバへの送信は次の組成の開始時に任せる
+                freezeSurroundingText();
                 ic_->commitString(" ");
                 // 確定直後のアプリケーションの周辺テキストは確定を反映していないため、次の組成の左文脈へ確定文字を残す
                 surroundingFreeze_.appendCommitted(" ");
@@ -779,11 +782,17 @@ void HazkeyState::updateSurroundingText(std::string appendText) {
     //
     // 組成開始時に未着の場合は空の内容で固定して、後から届くpreedit混入済みの値を採用しない
     // cursor() / anchor()は符号点単位のため、選択範囲の除去とappendの挿入を行い、符号点単位のアンカーを共通の純関数で求める
-    const auto live = readLiveSurroundingText(ic_);
-    const auto snapshot = surroundingFreeze_.resolve(
-        live.text, live.cursor, live.anchor, appendText, undoBaseFromLive(live),
-        live.available);
+    const auto snapshot = freezeSurroundingText(appendText);
     engine_->server().setContext(snapshot.text, snapshot.anchor);
+}
+
+/** @brief 入力先の周辺テキストを固定して、サーバへは送らずに送信用の内容を返す */
+hazkey::frontend::SurroundingSnapshot HazkeyState::freezeSurroundingText(
+    const std::string& appendText) {
+    const auto live = readLiveSurroundingText(ic_);
+    return surroundingFreeze_.resolve(live.text, live.cursor, live.anchor,
+                                      appendText, undoBaseFromLive(live),
+                                      live.available);
 }
 
 /** @brief サーバプロファイルからホットキーと表示設定を読み込む */
@@ -1544,6 +1553,15 @@ bool HazkeyState::handleUndoLastCommit(KeyEvent& event) {
     return true;
 }
 
+/** @brief アプリケーションから周辺テキストの更新報告が届いたことを記録する */
+void HazkeyState::noteSurroundingTextUpdated() {
+    ++surroundingReportSerial_;
+    const auto live = readLiveSurroundingText(ic_);
+    if (live.available) {
+        surroundingFreeze_.observeLive(live.text, live.cursor, live.anchor);
+    }
+}
+
 /** @brief サーバ側の保留確定を維持したままUIとローカル状態をリセットする */
 void HazkeyState::resetUiKeepPendingCommit() {
     isDirectConversionMode_ = false;
@@ -1558,6 +1576,9 @@ void HazkeyState::resetUiKeepPendingCommit() {
     // 固定内容 (確定文字を含む) を次の組成へ持ち越して、アプリケーションが周辺テキストを報告し直したらライブ値を使用する
     const auto live = readLiveSurroundingText(ic_);
     surroundingFreeze_.finish(live.available, live.text, live.cursor, live.anchor);
+    if (live.available) {
+        surroundingFreeze_.observeLive(live.text, live.cursor, live.anchor);
+    }
     ic_->inputPanel().reset();
 }
 

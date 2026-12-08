@@ -200,8 +200,23 @@ bool CompositionSurroundingFreeze::liveLagsBehindCarry(
     if (liveLeftCount < baseCursor_ || liveLeftCount >= cursor_) {
         return false;
     }
-    return std::equal(livePoints.begin(), livePoints.begin() + liveLeftCount,
-                      carriedPoints.begin());
+    if (!std::equal(livePoints.begin(), livePoints.begin() + liveLeftCount,
+                    carriedPoints.begin())) {
+        return false;
+    }
+    // 左側だけでは別の行と区別できないため、持ち越した内容の右側が残っていることも確かめる
+    const auto carriedRight = carriedPoints.begin() + cursor_;
+    const auto carriedRightCount = carriedPoints.end() - carriedRight;
+    const auto liveRightCount =
+        static_cast<std::ptrdiff_t>(livePoints.size()) - liveLeftCount;
+    if (carriedRightCount == 0) {
+        return true;
+    }
+    if (liveRightCount < carriedRightCount) {
+        return false;
+    }
+    return std::equal(carriedRight, carriedPoints.end(),
+                      livePoints.end() - carriedRightCount);
 }
 
 SurroundingSnapshot CompositionSurroundingFreeze::resolve(
@@ -282,6 +297,20 @@ void CompositionSurroundingFreeze::finish(bool liveAvailable,
     carriedLiveCursor_ = liveCursor;
     carriedLiveAnchor_ = liveAnchor;
     baseUnarrived_ = false;
+}
+
+void CompositionSurroundingFreeze::observeLive(const std::string& liveText,
+                                               int liveCursor, int liveAnchor) {
+    if (state_ == State::Carried &&
+        reflectsCarry(liveText, liveCursor, liveAnchor)) {
+        release();
+    }
+}
+
+bool CompositionSurroundingFreeze::reflectsCarry(const std::string& liveText,
+                                                 int liveCursor,
+                                                 int liveAnchor) const {
+    return liveText == text_ && liveCursor == cursor_ && liveAnchor == cursor_;
 }
 
 void CompositionSurroundingFreeze::release() {

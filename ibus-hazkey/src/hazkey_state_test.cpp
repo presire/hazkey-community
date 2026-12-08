@@ -1925,6 +1925,21 @@ void testSurroundingTextWiring() {
         expectLastContext(server, "今日は愛 ", 5);
         typeKey(executor, state, IBUS_KEY_Escape);
 
+        // 確定の反映で持ち越しを捨てた後に[Shift]+[Space]で確定した空白も、反映前の次の組成へ残る
+        typeKey(executor, state, IBUS_KEY_BackSpace);
+        runOnWorker(executor, [&] { state->setSurroundingText("今日は", 3, 3); });
+        typeKey(executor, state, IBUS_KEY_a);
+        typeKey(executor, state, IBUS_KEY_i);
+        typeKey(executor, state, IBUS_KEY_Return);
+        runOnWorker(executor, [&] {
+            state->setSurroundingText("今日は愛", 4, 4);
+            state->processKeyEvent(IBUS_KEY_space, 0, IBUS_SHIFT_MASK);
+            state->processKeyEvent(IBUS_KEY_space, 0, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+        });
+        typeKey(executor, state, IBUS_KEY_u);
+        expectLastContext(server, "今日は愛 ", 5);
+        typeKey(executor, state, IBUS_KEY_Escape);
+
         // 右文脈をOFFで読み込んだ後、設定でONにする
         server.setRightContext(false);
         runOnWorker(executor, [&] { state->invalidateServerProfile(); });

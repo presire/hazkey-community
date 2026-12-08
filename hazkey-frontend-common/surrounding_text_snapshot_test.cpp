@@ -167,6 +167,7 @@ void testEmptyAndInvalidUtf8() {
  *
  * 固定後のライブ値の無視・部分確定の積み上げ・右文脈・選択除去・未着時の空固定・
  * 解除後の再取得・固定状態の復元・確定後の持ち越し選択を一件ずつ確認する
+ * 確定後に別の行へ移った値と、確定を反映した値を受け取った後の持ち越しの破棄も確認する
  */
 void testFreezeSingleShotTable() {
     /// 固定状態の一件分の手順と最終解決の入力・期待値
@@ -273,6 +274,66 @@ void testFreezeSingleShotTable() {
              f.finish(true, "今日はあい", 3, 3);
          },
          "今日", 2, 2, "", "今日", 2},
+        {"(w) delayed live inside a sentence uses carry",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("今日はです", 3, 3, "");
+             f.appendCommitted("愛");
+             f.finish(true, "今日はあです", 3, 3);
+         },
+         "今日はあいです", 3, 3, "", "今日は愛です", 4},
+        {"(w) other line after commit uses live",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("を遮る。", 0, 0, "");
+             f.appendCommitted("視界");
+             f.finish(true, "を遮る。", 0, 0);
+         },
+         "に行く。", 0, 0, "", "に行く。", 0},
+        {"(x) same indent on other line uses live",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("　を遮る。", 1, 1, "");
+             f.appendCommitted("視界");
+             f.finish(true, "　を遮る。", 1, 1);
+         },
+         "　に行く。", 1, 1, "", "　に行く。", 1},
+        {"(x) shorter other line uses live",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("を遮る。", 0, 0, "");
+             f.appendCommitted("視界");
+             f.finish(true, "を遮る。", 0, 0);
+         },
+         "る。", 0, 0, "", "る。", 0},
+        {"(y) reflected at finish then other line uses live",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("", 0, 0, "");
+             f.appendCommitted("視界");
+             f.finish(true, "視界", 2, 2);
+             f.observeLive("視界", 2, 2);
+         },
+         "に行く。", 0, 0, "", "に行く。", 0},
+        {"(z) reflected report then other line uses live",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("", 0, 0, "");
+             f.appendCommitted("視界");
+             f.finish(true, "", 0, 0);
+             f.observeLive("視界", 2, 2);
+         },
+         "に行く。", 0, 0, "", "に行く。", 0},
+        {"(z) stale report keeps carry",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("", 0, 0, "");
+             f.appendCommitted("視界");
+             f.finish(true, "", 0, 0);
+             f.observeLive("", 0, 0);
+         },
+         "", 0, 0, "", "視界", 2},
+        {"(z) report with cursor at preedit start keeps carry",
+         [](CompositionSurroundingFreeze& f) {
+             f.resolve("", 0, 0, "");
+             f.appendCommitted("視界");
+             f.finish(true, "", 0, 0);
+             f.observeLive("視界", 0, 0);
+         },
+         "", 0, 0, "", "視界", 2},
     };
     for (const auto& tc : cases) {
         CompositionSurroundingFreeze freeze;
@@ -339,6 +400,18 @@ void testFreezeSequentialCommits() {
     spaced.finish(true, "今日は愛", 4, 4);
     expect("(u) carried space survives refreshed stamp",
            spaced.resolve("今日は愛", 4, 4, ""), "今日は愛 ", 5);
+
+    // 反映済みの報告で持ち越しを捨てた後も、空白の確定前に固定すれば空白を次の組成へ持ち越せる
+    CompositionSurroundingFreeze reflectedSpace;
+    reflectedSpace.resolve("今日は", 3, 3, "");
+    reflectedSpace.appendCommitted("愛");
+    reflectedSpace.finish(true, "今日はあ", 3, 3);
+    reflectedSpace.observeLive("今日は愛", 4, 4);
+    reflectedSpace.resolve("今日は愛", 4, 4, "");
+    reflectedSpace.appendCommitted(" ");
+    reflectedSpace.finish(true, "今日は愛", 4, 4);
+    expect("(u) space after reflected report survives",
+           reflectedSpace.resolve("今日は愛", 4, 4, ""), "今日は愛 ", 5);
     std::cout << "[PASS] freeze sequential commits\n";
 }
 

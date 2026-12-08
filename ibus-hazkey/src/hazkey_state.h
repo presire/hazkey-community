@@ -1092,6 +1092,13 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      */
     void updateSurroundingText(const std::string& append = "");
     /**
+     * @brief 周囲テキストを固定して、サーバへは送らずに送信用の内容を返す
+     *
+     * @param append 追記する確定文字列
+     */
+    hazkey::frontend::SurroundingSnapshot freezeSurroundingText(
+        const std::string& append = "");
+    /**
      * @brief 周囲テキストを境界以降に未着の状態へ戻す
      *
      * ibus-daemonは同じ値を再転送しないため、取消照合に使う写しは消さずに残す

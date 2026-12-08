@@ -813,9 +813,9 @@ gboolean HazkeyState::noPreeditKeyEvent(guint keyval, guint state) {
     const gboolean shift = (state & IBUS_SHIFT_MASK) != 0;
     if (keyval == IBUS_KEY_space) {
         if (shift) {
-            if (discardIfSecureInput()) {
-                return FALSE;
-            }
+            // 持ち越しを捨てた後でも空白を次の組成の左文脈へ残せるよう、確定前に周辺テキストを固定する
+            // サーバへの送信は次の組成の開始時に任せる
+            freezeSurroundingText();
             commitText(" ");
             // 確定直後のアプリの周辺テキストは確定を反映していないため、次の組成の左文脈へ確定文字を残す
             surroundingFreeze_.appendCommitted(" ");
@@ -2309,6 +2309,12 @@ void HazkeyState::resetUiKeepPendingCommit() {
             hasSurroundingText_,
         surroundingText_, static_cast<int>(surroundingCursor_),
         static_cast<int>(surroundingAnchor_));
+    // 修復や範囲の補正をした値では持ち越しを捨てない
+    if (surroundingValidForUndo_) {
+        surroundingFreeze_.observeLive(surroundingText_,
+                                       static_cast<int>(surroundingCursor_),
+                                       static_cast<int>(surroundingAnchor_));
+    }
     clearLookupTable();
     hidePreedit();
     setAuxiliaryText("");
@@ -2846,18 +2852,23 @@ void HazkeyState::updateSurroundingText(const std::string& append) {
     if (discardIfSecureInput()) {
         return;
     }
+    const auto snapshot = freezeSurroundingText(append);
+    server_.setContext(snapshot.text, snapshot.anchor);
+}
+
+hazkey::frontend::SurroundingSnapshot HazkeyState::freezeSurroundingText(
+    const std::string& append) {
     const bool liveAvailable =
         capabilityIsAvailable(caps_, capsKnown_, IBUS_CAP_SURROUNDING_TEXT) &&
         hasSurroundingText_;
     // Kateなどは組成中のpreeditを周囲テキストへ含めて報告し、右文脈へ読みが混入してしまう
     // 組成開始時の周囲テキストを組成が終わるまで使い続ける (固定済みならライブ値は参照されない)
     // 組成開始時に未着の場合は空の内容で固定し、後から届くpreedit混入済みの値を採用しない
-    const auto snapshot = surroundingFreeze_.resolve(
+    return surroundingFreeze_.resolve(
         liveAvailable ? surroundingText_ : std::string(),
         liveAvailable ? static_cast<int>(surroundingCursor_) : 0,
         liveAvailable ? static_cast<int>(surroundingAnchor_) : 0, append,
         undoMirrorSnapshot());
-    server_.setContext(snapshot.text, snapshot.anchor);
 }
 
 void HazkeyState::markSurroundingTextStale() {
@@ -3052,6 +3063,12 @@ void HazkeyState::setSurroundingText(const std::string& text, guint cursorIndex,
         return;
     }
     hasSurroundingText_ = true;
+    // 修復や範囲の補正をした値では持ち越しを捨てない
+    if (surroundingValidForUndo_) {
+        surroundingFreeze_.observeLive(surroundingText_,
+                                       static_cast<int>(surroundingCursor_),
+                                       static_cast<int>(surroundingAnchor_));
+    }
     reconcileUnappliedUndo();
     if (lastCommit_.has_value()) {
         const int liveCursor = static_cast<int>(surroundingCursor_);

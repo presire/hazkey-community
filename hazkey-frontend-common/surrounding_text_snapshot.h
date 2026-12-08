@@ -63,7 +63,7 @@ SurroundingSnapshot buildSurroundingSnapshot(const std::string& text, int cursor
  * 部分確定でappendした確定文字は、固定済みのカーソル位置へ挿入されて保持される
  *
  * 組成の終了時 (確定・取消) は、finish()を呼ぶ
- * 確定直後のアプリの周辺テキストは確定を反映しておらず、Kateでは組成中のpreedit混入済みの値のままのことがある
+ * 確定直後のアプリケーションの周辺テキストは確定を反映しておらず、Kateでは組成中のpreedit混入済みの値のままのことがある
  * そこで固定内容 (appendCommitted()で積んだ確定文字を含む) を次の組成へ持ち越し、終了時点のライブ値を併せて記録する
  *
  * 次の組成開始時のresolve()は、ライブ値が終了時点から変わっていなければ持ち越した内容を使用する
@@ -71,9 +71,12 @@ SurroundingSnapshot buildSurroundingSnapshot(const std::string& text, int cursor
  *
  * 確定はカーソル位置へ挿入されるだけなので、カーソルより左が持ち越した内容の左側の真の先頭部分
  * (固定時のライブ値の左側以上の長さ) に留まる値は、まだ確定を反映していない
+ * 持ち越した内容のカーソルより右が空でなければ、ライブ値のカーソルより右がそれと同じ文字列で終わることも条件にする
+ * Qtのアプリケーションは現在の段落だけを送るため、別の行や字下げが同じ別の行の値を取り違えないようにする
  *
  * ただし、選択範囲がある値と、文字列全体が持ち越した内容と一致する値 (確定を反映した上でカーソルが動いた値) はライブ値を使用する
  * それ以外は新しいライブ値を使用する
+ * 確定を反映した周辺テキストを受け取ったら、observeLive()で持ち越しを捨てる
  * フォーカス移動等で持ち越しを捨てる時は、release()を呼ぶ
  *
  * @note Fcitx 5、IBus、GLibの型を使用しない純粋なクラスである
@@ -134,6 +137,24 @@ class CompositionSurroundingFreeze {
     void finish(bool liveAvailable, const std::string& liveText, int liveCursor,
                 int liveAnchor);
 
+    /**
+     * @brief アプリケーションから届いた周辺テキストが確定を反映していれば、持ち越しを捨てる
+     *
+     * 反映済みの値は、持ち越した内容と文字列が同じで、カーソルとアンカーが持ち越した内容のカーソル位置にある値とする
+     * 以後に別の行へ移った値を、遅れて届いた値と取り違えないために呼ぶ
+     * finish()の直後にも呼び、その時点で反映済みなら持ち越さない
+     * 持ち越し中でなければ何もしない
+     *
+     * @param liveText ライブの周辺テキスト
+     * @param liveCursor ライブのカーソル位置 (符号点単位)
+     * @param liveAnchor ライブのアンカー位置 (符号点単位)
+     *
+     * @note Kateが組成中のpreeditを含めて送る値は、カーソルがpreeditの先頭にあれば反映済みとみなさない
+     * @note preeditが確定文字列と同じでカーソルが末尾にある値は反映済みとみなす
+     * @note 内容は確定後と同じため、preeditを消しただけの中間状態の報告が後に届く場合を除き支障はない
+     */
+    void observeLive(const std::string& liveText, int liveCursor, int liveAnchor);
+
     /** @brief 固定と持ち越しを捨てる。次の組成開始時はライブの周辺テキストを使用する */
     void release();
 
@@ -179,6 +200,10 @@ class CompositionSurroundingFreeze {
     bool liveLagsBehindCarry(const std::string& liveText, int liveCursor,
                              int liveAnchor) const;
 
+    /** @brief ライブ値が、固定内容または持ち越し内容の確定を反映した値か */
+    bool reflectsCarry(const std::string& liveText, int liveCursor,
+                       int liveAnchor) const;
+
     State state_ = State::Idle;
     std::string text_;             // 固定内容または持ち越し内容
     int cursor_ = 0;               // text_内のカーソル位置 (符号点単位)
@@ -197,7 +222,7 @@ class CompositionSurroundingFreeze {
  * 確定時点の周辺テキストとクライアントpreeditから、確定前の文脈を推定する
  *
  * 次の順に決める
- * (1) ライブ値が無効でアプリが周辺テキストに対応するなら、空の文脈 ("", 0)
+ * (1) ライブ値が無効でアプリケーションが周辺テキストに対応するなら、空の文脈 ("", 0)
  * (2) ライブ値が有効で選択が無く、カーソル周りの区間がpreeditの表示文字列と一致するなら、その区間を取り除いた文脈
  * (3) ライブ値が有効で選択が無ければ、ライブ値のまま
  * (4) それ以外は基準なし
@@ -206,7 +231,7 @@ class CompositionSurroundingFreeze {
  * preeditTextが空なら(2)を飛ばして(3)へ進む
  *
  * @param liveAvailable 確定時のライブの周辺テキストが有効か
- * @param surroundingCapable アプリが周辺テキストに対応するか
+ * @param surroundingCapable アプリケーションが周辺テキストに対応するか
  * @param liveText 確定時のライブの周辺テキスト
  * @param liveCursor 確定時のカーソル位置 (符号点単位)
  * @param liveAnchor 確定時のアンカー位置 (符号点単位)
@@ -216,7 +241,7 @@ class CompositionSurroundingFreeze {
  *
  * @note ライブ値またはpreeditが不正なUTF-8なら基準なし
  * @note ライブ値のカーソルが範囲外なら基準なし
- * @note アプリが周辺テキストに対応しなければ基準なし
+ * @note アプリケーションが周辺テキストに対応しなければ基準なし
  * @note preeditのカーソルが範囲外なら(2)を飛ばして(3)へ進む
  */
 std::optional<SurroundingSnapshot> fallbackUndoBase(
@@ -233,9 +258,9 @@ std::optional<SurroundingSnapshot> fallbackUndoBase(
  */
 struct LastCommitWindow {
     std::string committedText;                             ///< 確定して取消対象になった文字列
-    int deleteCodePoints = 0;                              ///< 取消時にアプリから削除する符号点数
-    std::string expectedPostCommitText;                    ///< 確定後にアプリが報告すべき周辺テキスト
-    int expectedPostCommitCursor = 0;                      ///< 確定後にアプリが報告すべきカーソル位置
+    int deleteCodePoints = 0;                              ///< 取消時にアプリケーションから削除する符号点数
+    std::string expectedPostCommitText;                    ///< 確定後にアプリケーションが報告すべき周辺テキスト
+    int expectedPostCommitCursor = 0;                      ///< 確定後にアプリケーションが報告すべきカーソル位置
     SurroundingSnapshot preCommitFrozenContext;            ///< 確定前の固定文脈 (呼び出し側が設定する)
     std::string preCommitLiveText;                         ///< 確定直前のライブ周辺テキスト
     int preCommitLiveCursor = 0;                           ///< 確定直前のライブのカーソル位置
@@ -262,7 +287,7 @@ std::optional<LastCommitWindow> makeLastCommitWindow(
  * @brief 確定前の基準文脈と確定直前ライブ値から周辺テキスト窓を作る
  *
  * 確定直前ライブ値は、確定後の通知が届く前の古い値を見分けるために窓へ記録する
- * 確定後の期待値が確定直前ライブ値と同じでも窓を作る (組成中のpreeditを周辺テキストに含めるアプリのため)
+ * 確定後の期待値が確定直前ライブ値と同じでも窓を作る (組成中のpreeditを周辺テキストに含めるアプリケーションのため)
  *
  * @param preCommitText 確定前の周辺テキスト
  * @param preCommitCursor 確定前のカーソル位置 (符号点単位)

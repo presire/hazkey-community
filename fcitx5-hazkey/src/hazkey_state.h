@@ -72,8 +72,9 @@ class HazkeyState : public InputContextProperty {
 
     /** @brief アプリケーションから周辺テキストの更新報告が届いたことを記録する
      *  @note 補助基準の取消窓は確定後にこの報告が届くまで成立させない
+     *  @note 確定を反映した周辺テキストなら、Zenzai文脈の持ち越しを捨てる
      */
-    void noteSurroundingTextUpdated() { ++surroundingReportSerial_; }
+    void noteSurroundingTextUpdated();
 
    private:
     /** @brief 直接変換で指定する出力文字種 */
@@ -96,6 +97,12 @@ class HazkeyState : public InputContextProperty {
      *  @param appendText 確定直前の文字列として末尾へ加える文字
      */
     void updateSurroundingText(std::string appendText = "");
+
+    /** @brief 入力先の周辺テキストを固定して、サーバへは送らずに送信用の内容を返す
+     *  @param appendText 確定直前の文字列として末尾へ加える文字
+     */
+    hazkey::frontend::SurroundingSnapshot freezeSurroundingText(
+        const std::string& appendText = "");
 
     /** @brief サーバプロファイルからホットキーと表示設定を読み込む */
     void loadServerProfile();
