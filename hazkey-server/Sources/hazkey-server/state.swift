@@ -659,8 +659,11 @@ extension HazkeySharedResources {
         loadPostalCodeProviderIfNeeded()
         loadSymbolDictionaryIfNeeded()
         // ホットパス側のユーザ辞書の再読み込みはスロットルされるため、設定適用時はスロットルを迂回して強制再読み込みして、辞書編集を取りこぼさない
-        // userDictInjectedを倒して次回の候補生成で (変更後の) エントリを再注入させる
         userDictionary.reloadIfNeeded(force: true)
+        // エンジンに残る前の辞書を空にしてから、userDictInjectedを倒す
+        // 無効の場合は、候補生成側で空注入が走らないため、ここで消さないと再起動まで登録語が出続ける
+        // 有効の場合は、次回の候補生成で変更後のエントリを再注入する
+        converter.importDynamicUserDictionary([])
         userDictInjected = false
     }
 
