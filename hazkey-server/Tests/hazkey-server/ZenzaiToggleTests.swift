@@ -34,7 +34,7 @@ final class ZenzaiToggleTests: HazkeyTestCase {
         // 前提: 入力中の組成と既存の候補リスト
         let state = HazkeyServerState()
         XCTAssertEqual(state.inputChar(inputString: "a").status, .success)
-        state.currentCandidateList = [.fromUserDict(word: "sentinel")]
+        state.currentCandidateList = [.fromUserDict(word: "sentinel", composingCount: .inputCount(1))]
         let composingBefore = state.getComposingString(charType: .hiragana, currentPreedit: "").text
         let tableBefore = state.currentTableName
         let handler = ProtocolHandler(state: state)
@@ -53,7 +53,7 @@ final class ZenzaiToggleTests: HazkeyTestCase {
             state.getComposingString(charType: .hiragana, currentPreedit: "").text,
             composingBefore)
         XCTAssertEqual(state.currentTableName, tableBefore)
-        guard case .fromUserDict(let word)? = state.currentCandidateList?.first else {
+        guard case .fromUserDict(let word, _)? = state.currentCandidateList?.first else {
             XCTFail("Expected the existing candidate state to remain")
             return
         }

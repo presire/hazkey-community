@@ -83,7 +83,7 @@ final class LearningCommitFlagTests: HazkeyTestCase {
     /// 回帰防止: 以前はユーザ辞書と絵文字の確定で解除されていた
     func testNonLearningCommitDoesNotClearPendingLearningPersistence() {
         let scenarios: [(label: String, candidate: DisplayedCandidate)] = [
-            ("ユーザ辞書", .fromUserDict(word: "テスト")),
+            ("ユーザ辞書", .fromUserDict(word: "テスト", composingCount: .inputCount(1))),
             ("絵文字", .fromEmoji(word: "😀", composingCount: .inputCount(1))),
         ]
         for scenario in scenarios {

@@ -36,6 +36,28 @@ final class UserDictionaryParsingTests: XCTestCase {
         }
     }
 
+    /// 5列目の一致方法から完全一致の語かを決める
+    ///
+    /// 空と未知のトークンは通常の語とし、前後の空白と大文字小文字は区別しない
+    ///
+    /// 4列目が空でも5列目は読み取り、品詞は名詞になる
+    func testParseLineReadsExactMatchColumn() {
+        let rows: [(line: String, exact: Bool, pos: String)] = [
+            ("ばん\t版\t\tnoun\texact", true, "noun"),
+            ("ばん\t版\t\tnoun\t EXACT ", true, "noun"),
+            ("ばん\t版\t\t\texact", true, "noun"),
+            ("たろう\t太郎\t\tperson\texact", true, "person"),
+            ("ばん\t版\t\tnoun\t", false, "noun"),
+            ("ばん\t版\t\tnoun", false, "noun"),
+            ("ばん\t版\t\tnoun\tprefix", false, "noun"),
+        ]
+        for row in rows {
+            let entry = UserDictionary.parseLine(row.line)
+            XCTAssertEqual(entry?.exactMatch, row.exact, row.line)
+            XCTAssertEqual(entry?.pos, row.pos, row.line)
+        }
+    }
+
     /// 動詞は検出した品詞の活用形を基本形込みで展開する
     ///
     /// 基本形には旧来の固定値772ではなく、検出したCIDを使う

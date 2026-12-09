@@ -9,15 +9,17 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <optional>
 
 /**
  * @brief ユーザ辞書TSVの1行を表すモデル
  *
  * UIと単体テストが同じエントリ型と正規形式のファイル書込関数を共有できるよう、mainwindow.hとは分離して定義する
  *
- * @note 保存時はposがnounまたは空の場合、空のコメント列を含む
+ * @note 保存時はposがnounまたは空で完全一致でない場合、空のコメント列を含む
  *       末尾列を省略する
  *       それ以外のPOSでは、空のコメントであってもコメント列とPOS列の両方を出力する
+ *       完全一致の行だけは、さらに5列目に[exact]を出力する
  *       読み込み側でPOS列がない行にはnounが設定される
  */
 struct UserDictEntry {
@@ -34,6 +36,13 @@ struct UserDictEntry {
      * 空の場合も保存時にはnounと同じ省略形式として扱われ、非空の他の値はそのまま4列目に出力される
      */
     QString pos;
+    /**
+     * @brief 完全一致の指定
+     *
+     * trueの語は、読み全体が一致したときだけ候補の先頭に出す
+     * 既定はfalse
+     */
+    bool exactMatch = false;
 };
 
 /**
@@ -60,11 +69,28 @@ bool isValidUserDictEntry(const UserDictEntry& e);
 QStringList splitUserDictionaryRecords(const QString& line);
 
 /**
+ * @brief TSVの1レコードをユーザ辞書エントリへ解釈する
+ *
+ * 読込とインポートが同じ列解釈を共有するための関数
+ * '#'で始まる行の除外は呼び出し側で先に行う
+ * 4列目のPOSは小文字へ正規化し、空または未知の値はnounにする
+ * 5列目は前後の空白を除いて小文字にしたうえで比較する
+ * [exact]なら完全一致、空なら通常、それ以外の値は警告して通常にする
+ * 6列目以降は無視する
+ *
+ * @param record 1レコード分の文字列 ('\t'区切り)
+ * @return 解釈したエントリ
+ *         列が2未満、または読みか表記が空の場合はnullopt
+ */
+std::optional<UserDictEntry> parseUserDictRecord(const QString& record);
+
+/**
  * @brief ユーザ辞書を正規形式のUTF-8 TSVとしてアトミックに保存する
  *
- * 先頭に"# reading<TAB>word<TAB>comment[<TAB>pos]\n"を出力して、各エントリを1行ずつLF終端で出力する
- * posがnounまたは空の行では、空のコメント列とPOS列を省略する
+ * 先頭に"# reading<TAB>word<TAB>comment[<TAB>pos[<TAB>match]]\n"を出力して、各エントリを1行ずつLF終端で出力する
+ * posがnounまたは空で完全一致でない行では、空のコメント列とPOS列を省略する
  * その他のPOSの行では、コメントが空でも4列目のPOSを保持する
+ * 完全一致の行は5列で出力し、posが空ならnounを補う
  * QSaveFileの直接書込フォールバックを無効にするため、全内容の書込・flush・commitが成功した場合だけ対象ファイルが置き換えられる
  *
  * @param path 保存先のファイルパス

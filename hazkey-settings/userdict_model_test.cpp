@@ -97,6 +97,10 @@ private slots:
     void testWriteRejectsControlCharactersAndKeepsExistingFile();
     /** @brief 単独の'\r'をサーバと同じ行区切りとして分割することを確認する */
     void testSplitUserDictionaryRecordsTreatsCarriageReturnAsSeparator();
+    /** @brief 完全一致の行を書き出して読み込み直すと、全フィールドが保たれることを確認する */
+    void testExactMatchRoundTrip();
+    /** @brief 5列目の正規化、空と未知値の通常扱い、列不足と空の読み・表記の拒否を確認する */
+    void testParseUserDictRecordColumns();
 
 private:
     /** @brief テスト間で利用する自動削除対象の一時ディレクトリ */
@@ -117,20 +121,27 @@ void UserDictModelTest::testExactOutput() {
                     QString(), QStringLiteral("person")});
     entries.append({QStringLiteral("かんがえる"), QStringLiteral("考える"),
                     QStringLiteral("じてん"), QStringLiteral("verb")});
+    entries.append({QStringLiteral("えんぴつ"), QStringLiteral("鉛筆"),
+                    QString(), QStringLiteral("noun"), true});
+    entries.append({QStringLiteral("はしる"), QStringLiteral("走る"),
+                    QStringLiteral("c"), QString(), true});
 
     const QString path = tempDir_.path() + "/exact.tsv";
     QVERIFY2(writeUserDictionaryFile(path, entries), "helper must succeed");
 
     // ヘルパーを呼び出さず、形式仕様から手作業で期待バイト列を構成する
     // ヘッダ、エントリ順、noun / 空POSで空コメント列を省略する規則、非nounで4列目のPOSを常に保持する規則、各行の末尾改行、UTF-8、LFを確認する
+    // 完全一致の行だけが5列になり、空POSはnounで補われることも確認する
     const QString expected =
-        QStringLiteral("# reading<TAB>word<TAB>comment[<TAB>pos]\n"
+        QStringLiteral("# reading<TAB>word<TAB>comment[<TAB>pos[<TAB>match]]\n"
                        "にほん\t日本\tにっぽん\n"
                        "さとう\t佐藤\n"
                        "ひらがな\t平仮名\tcomment\n"
                        "しずおか\t静岡\tしゅう\tplace\n"
                        "えいご\t英語\t\tperson\n"
-                       "かんがえる\t考える\tじてん\tverb\n");
+                       "かんがえる\t考える\tじてん\tverb\n"
+                       "えんぴつ\t鉛筆\t\tnoun\texact\n"
+                       "はしる\t走る\tc\tnoun\texact\n");
     QCOMPARE(readFileBytes(path), expected.toUtf8());
 
     // commit済みのQSaveFileが一時ファイルを残さないことを確認する
@@ -142,7 +153,7 @@ void UserDictModelTest::testExactOutput() {
     QVERIFY2(writeUserDictionaryFile(emptyPath, {}),
              "empty dictionary write must succeed");
     QCOMPARE(readFileBytes(emptyPath),
-             QByteArray("# reading<TAB>word<TAB>comment[<TAB>pos]\n"));
+             QByteArray("# reading<TAB>word<TAB>comment[<TAB>pos[<TAB>match]]\n"));
 
     // 既存のより長いファイルが切り詰めではなく完全に置き換わることを確認する
     const QString replacePath = tempDir_.path() + "/replace.tsv";
@@ -159,7 +170,7 @@ void UserDictModelTest::testExactOutput() {
              "replace must succeed");
     const QByteArray replaced = readFileBytes(replacePath);
     QCOMPARE(replaced,
-             QByteArray("# reading<TAB>word<TAB>comment[<TAB>pos]\n"
+             QByteArray("# reading<TAB>word<TAB>comment[<TAB>pos[<TAB>match]]\n"
                         "さいご\t最後\n"));
     QVERIFY2(replaced.size() < 4096,
              "old, longer content must be fully replaced, not truncated");
@@ -288,6 +299,64 @@ void UserDictModelTest::testSplitUserDictionaryRecordsTreatsCarriageReturnAsSepa
     QCOMPARE(splitUserDictionaryRecords(QStringLiteral("\ra\tb\r\r")),
              QStringList{QStringLiteral("a\tb")});
     QVERIFY(splitUserDictionaryRecords(QStringLiteral("\r")).isEmpty());
+}
+
+void UserDictModelTest::testExactMatchRoundTrip() {
+    const QVector<UserDictEntry> entries = {
+        {QStringLiteral("えんぴつ"), QStringLiteral("鉛筆"),
+         QStringLiteral("c"), QStringLiteral("noun"), true},
+        {QStringLiteral("はしる"), QStringLiteral("走る"), QString(),
+         QStringLiteral("verb"), true},
+        {QStringLiteral("さとう"), QStringLiteral("佐藤"), QString(),
+         QStringLiteral("person"), false}};
+    const QString path = tempDir_.path() + "/roundtrip.tsv";
+    QVERIFY(writeUserDictionaryFile(path, entries));
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+    QVector<UserDictEntry> parsed;
+    for (const QString& line :
+         QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'))) {
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
+        const auto e = parseUserDictRecord(line);
+        QVERIFY(e.has_value());
+        parsed.append(*e);
+    }
+    QCOMPARE(parsed.size(), entries.size());
+    for (int i = 0; i < entries.size(); ++i) {
+        QCOMPARE(parsed[i].reading, entries[i].reading);
+        QCOMPARE(parsed[i].word, entries[i].word);
+        QCOMPARE(parsed[i].comment, entries[i].comment);
+        QCOMPARE(parsed[i].pos, entries[i].pos);
+        QCOMPARE(parsed[i].exactMatch, entries[i].exactMatch);
+    }
+}
+
+void UserDictModelTest::testParseUserDictRecordColumns() {
+    const auto exact = parseUserDictRecord(
+        QStringLiteral(" あ \t亜\tc\t Verb \t EXACT "));
+    QVERIFY(exact.has_value());
+    QCOMPARE(exact->reading, QStringLiteral("あ"));
+    QCOMPARE(exact->pos, QStringLiteral("verb"));
+    QVERIFY(exact->exactMatch);
+
+    const auto emptyToken = parseUserDictRecord(QStringLiteral("あ\t亜\t\tnoun\t"));
+    QVERIFY(emptyToken.has_value());
+    QVERIFY(!emptyToken->exactMatch);
+
+    QTest::ignoreMessage(QtWarningMsg,
+                         "Unknown match token 'foo', treating as normal entry");
+    const auto unknown = parseUserDictRecord(QStringLiteral("あ\t亜\t\tnoun\tfoo"));
+    QVERIFY(unknown.has_value());
+    QVERIFY(!unknown->exactMatch);
+
+    const auto extra = parseUserDictRecord(QStringLiteral("あ\t亜\t\tnoun\texact\tzzz"));
+    QVERIFY(extra.has_value());
+    QVERIFY(extra->exactMatch);
+
+    QVERIFY(!parseUserDictRecord(QStringLiteral("あ")).has_value());
+    QVERIFY(!parseUserDictRecord(QStringLiteral(" \t亜")).has_value());
+    QVERIFY(!parseUserDictRecord(QStringLiteral("あ\t")).has_value());
 }
 
 QTEST_MAIN(UserDictModelTest)

@@ -88,8 +88,7 @@ final class SymbolCandidatePromotionTests: XCTestCase {
         switch candidate {
         case .fromConverter(let candidate): candidate.text
         case .fromTypoCorrection(let candidate, _, _): candidate.text
-        case .fromUserDict(let word): word
-        case .fromDateProvider(let word, _), .fromKanaNumberProvider(let word, _), .fromEmoji(let word, _),
+        case .fromUserDict(let word, _), .fromDateProvider(let word, _), .fromKanaNumberProvider(let word, _), .fromEmoji(let word, _),
             .fromPostalCode(let word, _), .fromSymbol(let word, _):
             word
         }

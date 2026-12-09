@@ -23,10 +23,16 @@ enum DisplayedCandidate {
     ///   - correctedReading: カタカナに正規化した訂正後の読み (学習の注釈と削除で使う)
     ///   - originalPrefixCount: 確定で消費する元の入力の先頭文字数
     case fromTypoCorrection(candidate: Candidate, correctedReading: String, originalPrefixCount: Int)
-    /// 旧方式のユーザ辞書候補 (現在は生成されない)
+    /// ユーザ辞書の完全一致の語の候補
     ///
-    /// ユーザ辞書はimportDynamicUserDictionaryでエンジンに注入する方式へ移行したため、ユーザ辞書の単語は現在fromConverterとして届く
-    case fromUserDict(word: String)
+    /// 変換エンジンへ注入せず、読み全体が一致したときだけ候補の先頭へ差し込む
+    ///
+    /// 確定時は[composingCount]の読みだけを消費して、右側の読みは組成に残す
+    ///
+    /// 学習は行わず、共有の学習dirtyフラグも変更しない
+    ///
+    /// 通常の語は変換エンジンへ注入するため、fromConverterとして届く
+    case fromUserDict(word: String, composingCount: ComposingCount)
     /// RelativeDateProviderが注入する相対日付候補
     ///
     /// 確定時はカーソルまでの読み (composingCount) のみを消費して、右側の読みは組成に残す
@@ -67,7 +73,7 @@ enum DisplayedCandidate {
         switch self {
         case .fromConverter(let candidate): return candidate.text
         case .fromTypoCorrection(let candidate, _, _): return candidate.text
-        case .fromUserDict(let word),
+        case .fromUserDict(let word, _),
              .fromDateProvider(let word, _),
              .fromKanaNumberProvider(let word, _),
              .fromEmoji(let word, _),
@@ -2026,14 +2032,20 @@ class HazkeyServerState {
                 }
             }
             if kind == .commitLive {
-                guard case .fromConverter(let candidate) = entry else {
+                let liveComposingCount: ComposingCount
+                switch entry {
+                case .fromConverter(let candidate):
+                    liveComposingCount = candidate.composingCount
+                case .fromUserDict(_, let composingCount):
+                    liveComposingCount = composingCount
+                default:
                     return Hazkey_ResponseEnvelope.with {
                         $0.status = .failed
-                        $0.errorMessage = "Live commit candidate must be a converter candidate."
+                        $0.errorMessage = "Live commit candidate must be a converter or user dictionary candidate."
                     }
                 }
                 var preview = composingText.value
-                preview.prefixComplete(composingCount: candidate.composingCount)
+                preview.prefixComplete(composingCount: liveComposingCount)
                 guard preview.isEmpty else {
                     return Hazkey_ResponseEnvelope.with {
                         $0.status = .failed
@@ -2335,10 +2347,10 @@ class HazkeyServerState {
                     recordProtectedLearnedWord(correctedCandidate, leftContext: leftContext)
                 }
             }
-        case .fromUserDict:
-            // ユーザ辞書エントリは常に読み全体に一致するため、組成テキストを消去するだけでよい
-            // 変換エンジンの学習ストアには追加しない
-            composingText = ComposingTextBox()
+        case .fromUserDict(_, let composingCount):
+            // 完全一致の語はカーソルまでの読みだけを消費し、右側の読みを保持する
+            // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromDateProvider(_, let composingCount):
             // 日付候補はカーソルまでの相対日付トリガーの読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
@@ -2953,6 +2965,58 @@ class HazkeyServerState {
         }
         var serverCandidates: [DisplayedCandidate] = []
         var clientCandidates: [Hazkey_Commands_CandidatesResult.Candidate] = []
+        candidatesResult.liveTextIndex = -1
+
+        // === ユーザ辞書の完全一致の語を先頭へ差し込む ===
+        // 変換エンジンへ注入しない語のため、カーソルまでの読み全体が一致したときだけ、予測候補より前に置く
+        // 直接入力を含む組成は読みが確定していないため対象外とする
+        // 読み全体が一致するため、先頭の語をライブ変換の表記にして、確定では他の特殊候補と同じくカーソルまでの読みを消費する
+        // 学習の注釈・学習・訂正履歴の対象外であり、注釈の読みは空にして位置だけを対応させる
+        if serverConfig.currentProfile.useUserDictionaryEffective,
+            !copiedComposingText.input.contains(where: { $0.inputStyle == .direct })
+        {
+            var exactWords = userDictionary.exactMatchWords(reading: hiraganaPreedit)
+            var setsLiveText = true
+            if exactWords.isEmpty, is_suggest,
+                serverConfig.currentProfile.suggestionListMode != .suggestionListDisabled,
+                hiraganaPreedit.count >= 2, hiraganaPreedit.hasSuffix("n"),
+                let lastInput = copiedComposingText.input.last,
+                lastInput.piece != .compositionSeparator
+            {
+                // 末尾が確定前の「n」のとき、変換の確定時に「ん」へ補われる読みの語も、ライブ変換の表記を変えずに候補へ並べる
+                var withSeparator = copiedComposingText
+                withSeparator.insertAtCursorPosition([
+                    ComposingText.InputElement(
+                        piece: .compositionSeparator,
+                        inputStyle: .mapped(id: .tableName(currentTableName)))
+                ])
+                let nResolvedReading = String(hiraganaPreedit.dropLast()) + "ん"
+                if withSeparator.toHiragana() == nResolvedReading {
+                    exactWords = userDictionary.exactMatchWords(reading: nResolvedReading)
+                    setsLiveText = false
+                }
+            }
+            for word in exactWords {
+                guard
+                    canAppend(
+                        isSuggest: is_suggest, currentCount: serverCandidates.count, limit: N_best)
+                else { break }
+                guard !appendedTexts.contains(word) else { continue }
+                appendedTexts.insert(word)
+                fullReadingAppendedTexts.insert(word)
+                var clientCandidate = Hazkey_Commands_CandidatesResult.Candidate()
+                clientCandidate.text = word
+                clientCandidate.subHiragana = String(fullHiraganaPreedit.dropFirst(hiraganaPreeditLen))
+                annotationReadings.append(CandidateLearningReadings(prefixReading: "", fullRuby: ""))
+                clientCandidates.append(clientCandidate)
+                serverCandidates.append(
+                    .fromUserDict(word: word, composingCount: .surfaceCount(hiraganaPreeditLen)))
+            }
+            if setsLiveText, let firstWord = serverCandidates.first?.surfaceText {
+                candidatesResult.liveText = firstWord
+                candidatesResult.liveTextIndex = 0
+            }
+        }
 
         // prediction=disabledの場合、predictionResultsは空
         for candidate in converted.predictionResults {
@@ -2960,6 +3024,8 @@ class HazkeyServerState {
                 canAppend(
                     isSuggest: is_suggest, currentCount: serverCandidates.count, limit: N_best)
             else { break }
+
+            if appendedTexts.contains(candidate.text) { continue }
 
             appendCandidate(
                 candidate,
@@ -2969,7 +3035,6 @@ class HazkeyServerState {
                 clientCandidates: &clientCandidates)
         }
 
-        candidatesResult.liveTextIndex = -1
         var hiddenLiveCandidate: Candidate? = nil
         for candidate in converted.mainResults {
             let isExactMatch = candidate.rubyCount == hiraganaPreedit.count
@@ -3000,7 +3065,11 @@ class HazkeyServerState {
                 candidatesResult.liveTextIndex = Int32(serverCandidates.count)
             }
 
-            if limitReached && !candidatesResult.liveText.isEmpty { break }
+            if limitReached {
+                // 上限に達した後は、ライブ変換の表記が決まっていれば探索を終え、未定なら表記の探索だけを続ける
+                if !candidatesResult.liveText.isEmpty { break }
+                continue
+            }
 
             if appendedTexts.contains(candidate.text) {
                 // ソース間の重複 (学習済み予測とユーザ辞書の衝突)
@@ -3213,13 +3282,23 @@ class HazkeyServerState {
                 // serverCandidates内の漢字表現のindexを検索する
                 // 漢字形が存在する場合のみ注入して、「漢字表現が有る時だけ挿入」というユーザ設定に従う
                 let kanjiIndex = serverCandidates.firstIndex(where: { dc in
-                    if case .fromConverter(let c) = dc { return c.text == trigger.kanji }
-                    return false
+                    switch dc {
+                    case .fromConverter(let c): return c.text == trigger.kanji
+                    case .fromUserDict(let word, _): return word == trigger.kanji
+                    default: return false
+                    }
                 })
+                // 完全一致の語と同じ表記で同じ読みを消費する日付は、二重に表示しない
+                let dateSubHiragana = String(fullHiraganaPreedit.dropFirst(hiraganaPreeditLen))
+                let dateStrings = RelativeDateProvider.generateDateStrings(for: trigger)
+                    .filter { dateStr in
+                        !clientCandidates.contains {
+                            $0.text == dateStr && $0.subHiragana == dateSubHiragana
+                        }
+                    }
 
                 if let kanjiIndex = kanjiIndex {
                     // 通常経路: 変換エンジンのアンカーが見つかったため、漢字表現の直後に日付文字列を挿入する
-                    let dateStrings = RelativeDateProvider.generateDateStrings(for: trigger)
                     var insertedCount = 0
                     for dateStr in dateStrings {
                         // サジェストモードでは、N_bestの上限を守る
@@ -3266,7 +3345,6 @@ class HazkeyServerState {
                         clientCandidates.append(anchorClientCandidate)
 
                         // 合成アンカーに続く日付文字列
-                        let dateStrings = RelativeDateProvider.generateDateStrings(for: trigger)
                         for dateStr in dateStrings {
                             guard canAppend(
                                 isSuggest: is_suggest,
@@ -3297,18 +3375,23 @@ class HazkeyServerState {
                 return c.rubyCount == hiraganaPreeditLen
                     && c.data.contains { $0.lcid == CIDData.数.cid && $0.rcid == CIDData.数.cid }
             }
+            // 完全一致の語が同じ表記の数字を先に表示していると変換エンジンの候補は重複として除かれるため、
+            // 表示候補にアンカーが無い場合は変換エンジンの結果で数値を判定し、同じ表記の表示候補の直後へ挿入する
             let decimalAnchor = numberAnchorIndices.compactMap { idx -> (index: Int, digits: String)? in
                 guard case .fromConverter(let c) = serverCandidates[idx] else { return nil }
                 guard KanaNumberProvider.isAsciiDecimal(c.text) else { return nil }
                 return (idx, c.text)
+            }.first ?? converted.mainResults.lazy.compactMap { c -> (index: Int, digits: String)? in
+                guard c.rubyCount == hiraganaPreeditLen,
+                    c.data.contains(where: { $0.lcid == CIDData.数.cid && $0.rcid == CIDData.数.cid }),
+                    KanaNumberProvider.isAsciiDecimal(c.text),
+                    let idx = serverCandidates.firstIndex(where: { $0.surfaceText == c.text })
+                else { return nil }
+                return (idx, c.text)
             }.first
 
             if let decimalAnchor {
-                let existingTexts = Set(
-                    serverCandidates.compactMap { dc -> String? in
-                        guard case .fromConverter(let c) = dc else { return nil }
-                        return c.text
-                    })
+                let existingTexts = Set(clientCandidates.map(\.text))
                 let generatedTexts = KanaNumberProvider.generateCandidates(
                     forDecimalDigits: decimalAnchor.digits)
                     .filter { !existingTexts.contains($0) }

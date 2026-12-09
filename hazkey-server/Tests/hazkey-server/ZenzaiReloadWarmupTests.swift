@@ -10,7 +10,7 @@ final class ZenzaiReloadWarmupTests: XCTestCase {
         state.serverConfig.ggmlBackendDevices = []
         state.shared.learningDataNeedsCommit = true
         XCTAssertEqual(state.inputChar(inputString: "a").status, .success)
-        state.currentCandidateList = [.fromUserDict(word: "sentinel")]
+        state.currentCandidateList = [.fromUserDict(word: "sentinel", composingCount: .inputCount(1))]
         let composingBefore = state.getComposingString(charType: .hiragana, currentPreedit: "").text
 
         let response = try reloadZenzaiModel(using: state)
@@ -20,7 +20,7 @@ final class ZenzaiReloadWarmupTests: XCTestCase {
             state.getComposingString(charType: .hiragana, currentPreedit: "").text,
             composingBefore)
         XCTAssertTrue(state.shared.learningDataNeedsCommit)
-        guard case .fromUserDict(let word)? = state.currentCandidateList?.first else {
+        guard case .fromUserDict(let word, _)? = state.currentCandidateList?.first else {
             XCTFail("Expected candidate state to remain")
             return
         }
@@ -52,7 +52,7 @@ final class ZenzaiReloadWarmupTests: XCTestCase {
         state.serverConfig.currentProfile.zenzaiWeightPath = invalidWeight.path
         state.shared.learningDataNeedsCommit = true
         XCTAssertEqual(state.inputChar(inputString: "a").status, .success)
-        state.currentCandidateList = [.fromUserDict(word: "sentinel")]
+        state.currentCandidateList = [.fromUserDict(word: "sentinel", composingCount: .inputCount(1))]
         let composingBefore = state.getComposingString(charType: .hiragana, currentPreedit: "").text
 
         let response = try reloadZenzaiModel(using: state)
@@ -63,7 +63,7 @@ final class ZenzaiReloadWarmupTests: XCTestCase {
         XCTAssertEqual(
             state.getComposingString(charType: .hiragana, currentPreedit: "").text,
             composingBefore)
-        guard case .fromUserDict(let word)? = state.currentCandidateList?.first else {
+        guard case .fromUserDict(let word, _)? = state.currentCandidateList?.first else {
             XCTFail("Expected candidate state to remain")
             return
         }

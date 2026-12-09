@@ -5,7 +5,7 @@ import SwiftUtils
 
 /// ユーザ定義の単語エントリ ([reading]から[word]への対応)
 ///
-/// [reading]と[word]とコメントと[pos]を持つ
+/// [reading]と[word]とコメントと[pos]と[exactMatch]を持つ
 struct UserDictionaryEntry {
     /// 照合に使うひらがな読み
     let reading: String
@@ -15,6 +15,10 @@ struct UserDictionaryEntry {
     let comment: String
     /// 品詞トークン
     let pos: String
+    /// 完全一致の語であるか
+    ///
+    /// trueの語は変換エンジンへ注入せず、読み全体が一致したときだけ候補の先頭へ差し込む
+    let exactMatch: Bool
 
     /// エントリを生成する
     ///
@@ -23,11 +27,16 @@ struct UserDictionaryEntry {
     ///   - word: 表記
     ///   - comment: 備考
     ///   - pos: 品詞トークンであり既定値は[noun]
-    init(reading: String, word: String, comment: String, pos: String = "noun") {
+    ///   - exactMatch: 完全一致の語であるか、既定値はfalse
+    init(
+        reading: String, word: String, comment: String, pos: String = "noun",
+        exactMatch: Bool = false
+    ) {
         self.reading = reading
         self.word = word
         self.comment = comment
         self.pos = pos
+        self.exactMatch = exactMatch
     }
 
     /// 変換エンジン用のDicdataElementを1件組み立てる
@@ -103,14 +112,20 @@ struct UserDictionaryEntry {
 ///
 /// ファイル形式はTSV(UTF-8)とする
 ///
-/// 形式は、[reading]TAB[word][TAB comment][TAB pos]とする
+/// 形式は、[reading]TAB[word][TAB comment][TAB pos][TAB match]とする
+///
+/// [match]が[exact]の語は完全一致の語として扱う
 ///
 /// [#]で始まる行と空行は無視する
 ///
-/// [reading]は照合のためひらがなへ正規化する
+/// [reading]はUnicodeの正規化形式C (NFC) へ揃える
 class UserDictionary {
     /// 保持中のエントリ一覧
     private var entries: [UserDictionaryEntry] = []
+    /// 完全一致の語の索引
+    ///
+    /// キーはカタカナへ変換した読みとし、値は表記をファイル順で重複なく並べる
+    private var exactMatchIndex: [String: [String]] = [:]
     /// 前回読込時の更新時刻
     private var lastModified: Date? = nil
     /// 前回読込時のリンク先の識別子 (デバイス・inode・サイズ)
@@ -152,13 +167,19 @@ class UserDictionary {
 
     /// TSVの1行をエントリへ変換する
     ///
-    /// 形式は、[reading]TAB[word][TAB comment][TAB pos]とする
+    /// 形式は、[reading]TAB[word][TAB comment][TAB pos][TAB match]とする
     ///
     /// コメント行と空行と不正な行はnilを返す
     ///
-    /// [reading]は照合のためひらがなへ正規化する
+    /// [reading]はUnicodeの正規化形式C (NFC) へ揃える
     ///
-    /// 未知の[pos]トークンは警告を出して[noun]として扱う
+    /// [pos]が空の場合は警告なしで[noun]として扱い、未知のトークンは警告を出して[noun]として扱う
+    ///
+    /// [match]は空白を除いて小文字へ揃え、[exact]のとき完全一致の語とする
+    ///
+    /// 空の[match]は警告なしで通常の語とし、未知のトークンは警告を出して通常の語とする
+    ///
+    /// 6列目以降は無視する
     ///
     /// - Parameter line: 変換対象の1行
     /// - Returns: 変換したエントリ、対象外の行ではnil
@@ -173,14 +194,66 @@ class UserDictionary {
         let rawPos = cols.count >= 4 ? cols[3].trimmingCharacters(in: .whitespaces).lowercased() : "noun"
         let knownPosTokens: Set<String> = ["noun", "person", "place", "verb"]
         let pos: String
-        if knownPosTokens.contains(rawPos) {
+        if rawPos.isEmpty {
+            pos = "noun"
+        } else if knownPosTokens.contains(rawPos) {
             pos = rawPos
         } else {
             hazkeyLog("[hazkey] Unknown user dictionary POS token '\(rawPos)', defaulting to noun")
             pos = "noun"
         }
+        let rawMatch = cols.count >= 5 ? cols[4].trimmingCharacters(in: .whitespaces).lowercased() : ""
+        let exactMatch: Bool
+        if rawMatch.isEmpty {
+            exactMatch = false
+        } else if rawMatch == "exact" {
+            exactMatch = true
+        } else {
+            hazkeyLog("[hazkey] Unknown user dictionary match token '\(rawMatch)', defaulting to normal")
+            exactMatch = false
+        }
         if reading.isEmpty || word.isEmpty { return nil }
-        return UserDictionaryEntry(reading: reading, word: word, comment: comment, pos: pos)
+        return UserDictionaryEntry(
+            reading: reading, word: word, comment: comment, pos: pos, exactMatch: exactMatch)
+    }
+
+    /// 1つの読みに対応させる完全一致の語の上限件数
+    ///
+    /// 同じ読みへ大量に登録しても、候補の応答が上限を超えて通常の候補まで失われないようにする
+    static let maxExactMatchWordsPerReading = 16
+
+    /// 1つの読みに対応させる完全一致の語の表記の合計バイト数 (UTF-8) の上限
+    static let maxExactMatchBytesPerReading = 64 * 1024
+
+    /// エントリ列から完全一致の語の索引を組み立てる
+    ///
+    /// 読みごとにファイル順で重複を除き、上限の件数とバイト数を超える語は読み飛ばす
+    ///
+    /// - Parameter entries: 対象のエントリ列
+    /// - Returns: カタカナの読みから表記列への索引
+    static func buildExactMatchIndex(_ entries: [UserDictionaryEntry]) -> [String: [String]] {
+        var index: [String: [String]] = [:]
+        var seen: Set<[String]> = []
+        var usedBytes: [String: Int] = [:]
+        var skippedCount = 0
+        for entry in entries where entry.exactMatch {
+            let key = entry.reading.toKatakana()
+            guard !seen.contains([key, entry.word]) else { continue }
+            let bytes = entry.word.utf8.count
+            guard (index[key]?.count ?? 0) < maxExactMatchWordsPerReading,
+                usedBytes[key, default: 0] + bytes <= maxExactMatchBytesPerReading
+            else {
+                skippedCount += 1
+                continue
+            }
+            seen.insert([key, entry.word])
+            usedBytes[key, default: 0] += bytes
+            index[key, default: []].append(entry.word)
+        }
+        if skippedCount > 0 {
+            hazkeyLog("[hazkey] Skipped \(skippedCount) exact-match user dictionary entries over the per-reading limit")
+        }
+        return index
     }
 
     /// 更新時刻変化や未読込時にファイルを読み込み直す
@@ -211,6 +284,7 @@ class UserDictionary {
             let stateChanged = !entries.isEmpty || lastModified != nil || lastLoadedPath != url.path
             if !entries.isEmpty || lastModified != nil {
                 entries = []
+                exactMatchIndex = [:]
                 lastModified = nil
             }
             lastLoadedPath = url.path
@@ -238,6 +312,7 @@ class UserDictionary {
                 }
             }
             entries = newEntries
+            exactMatchIndex = Self.buildExactMatchIndex(newEntries)
             lastModified = mtime
             lastFileIdentity = identity
             lastLoadedPath = url.path
@@ -258,11 +333,22 @@ class UserDictionary {
         return entries.filter { $0.reading == hiragana }
     }
 
-    /// 全エントリを展開して変換エンジン用の要素列を作る
+    /// 読みが[reading]と完全一致する完全一致の語を返す
+    ///
+    /// ひらがなとカタカナの違いは区別しない
+    ///
+    /// - Parameter reading: 照合する読み
+    /// - Returns: 表記をファイル順で重複なく並べた配列、該当が無ければ空
+    func exactMatchWords(reading: String) -> [String] {
+        if reading.isEmpty { return [] }
+        return exactMatchIndex[reading.toKatakana()] ?? []
+    }
+
+    /// 完全一致でないエントリを展開して変換エンジン用の要素列を作る
     ///
     /// - Returns: 変換器へ注入する要素列
     func toDicdataElements() -> [DicdataElement] {
-        return entries.flatMap { $0.expandedDicdataElements() }
+        return entries.filter { !$0.exactMatch }.flatMap { $0.expandedDicdataElements() }
     }
 
     /// エントリ件数(診断用)

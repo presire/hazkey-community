@@ -222,7 +222,7 @@ final class LearningAnnotationLookupTests: XCTestCase {
                 XCTAssertEqual(wire.text, candidate.text, file: file, line: line)
             case .fromTypoCorrection(let candidate, _, _):
                 XCTAssertEqual(wire.text, candidate.text, file: file, line: line)
-            case .fromUserDict(let word):
+            case .fromUserDict(let word, _):
                 XCTAssertEqual(wire.text, word, file: file, line: line)
                 XCTAssertFalse(wire.hasLearningEntry_p, file: file, line: line)
             case .fromDateProvider(let word, _):

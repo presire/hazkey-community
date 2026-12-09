@@ -107,29 +107,6 @@ void clearZenzaiDialogSelection(QButtonGroup* group) {
 }
 
 /**
- * @brief ユーザ辞書TSVで許可する正規化済み品詞トークン
- * @internal この翻訳単位の読込と編集ダイアログだけで使用する
- */
-const QStringList POS_TOKENS = QStringLiteral("noun,person,place,verb").split(',');
-
-/**
- * @brief 入力品詞を許可済みの小文字トークンへ正規化する
- * @param t TSV または編集結果から得た品詞文字列
- * @return 許可済みトークン、空または未知値はnoun
- * @internal 不正値は警告して安全な既定品詞へフォールバックする
- */
-QString normalizePosToken(QString t) {
-    t = t.trimmed().toLower();
-    if (t.isEmpty() || !POS_TOKENS.contains(t)) {
-        if (!t.isEmpty()) {
-            qWarning("Unknown POS token '%s', defaulting to noun", qPrintable(t));
-        }
-        return QStringLiteral("noun");
-    }
-    return t;
-}
-
-/**
  * @brief 品詞トークンを翻訳済みの表示名へ変換する
  * @param pos 正規化済みの品詞トークン
  * @return ユーザ辞書表と編集コンボボックスに表示する名前
@@ -3184,12 +3161,14 @@ QString MainWindow::userDictFilePath() {
 }
 
 void MainWindow::setupUserDict() {
-    ui_->userDictTable->setColumnCount(4);
-    ui_->userDictTable->setHorizontalHeaderLabels({tr("Reading"), tr("Word"), tr("Comment"), tr("品詞")});
-    ui_->userDictTable->horizontalHeader()->setStretchLastSection(true);
+    ui_->userDictTable->setColumnCount(5);
+    ui_->userDictTable->setHorizontalHeaderLabels({tr("Reading"), tr("Word"), tr("Comment"), tr("品詞"), tr("Exact match")});
+    ui_->userDictTable->horizontalHeader()->setStretchLastSection(false);
     ui_->userDictTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     ui_->userDictTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    ui_->userDictTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     ui_->userDictTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    ui_->userDictTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     ui_->userDictTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui_->userDictTable->setSelectionMode(QAbstractItemView::SingleSelection);
     ui_->userDictTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -3214,19 +3193,9 @@ void MainWindow::loadUserDictFromDisk() {
         for (const QString& line : records) {
             if (line.startsWith('#')) continue;
 
-            const QStringList cols = line.split('\t');
-
-            if (cols.size() < 2) continue;
-
-            UserDictEntry e;
-            e.reading = cols[0].trimmed();
-            e.word = cols[1];
-            e.comment = cols.size() >= 3 ? cols[2] : QString();
-            e.pos = cols.size() >= 4 ? normalizePosToken(cols[3]) : QStringLiteral("noun");
-
-            if (e.reading.isEmpty() || e.word.isEmpty()) continue;
-
-            userDictEntries_.append(e);
+            if (const auto e = parseUserDictRecord(line)) {
+                userDictEntries_.append(*e);
+            }
         }
     }
 }
@@ -3248,6 +3217,9 @@ void MainWindow::refreshUserDictTable() {
         ui_->userDictTable->setItem(i, 1, new QTableWidgetItem(userDictEntries_[i].word));
         ui_->userDictTable->setItem(i, 2, new QTableWidgetItem(userDictEntries_[i].comment));
         ui_->userDictTable->setItem(i, 3, new QTableWidgetItem(posToDisplay(userDictEntries_[i].pos)));
+        ui_->userDictTable->setItem(
+            i, 4,
+            new QTableWidgetItem(userDictEntries_[i].exactMatch ? QStringLiteral("✓") : QString()));
     }
     onUserDictSelectionChanged();
 }
@@ -3280,6 +3252,14 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     form->addRow(tr("Comment"), commentEdit);
     form->addRow(tr("Part of Speech"), posCombo);
 
+    // 完全一致は読み全体が一致したときだけ先頭に出す指定で、既定はOFF
+    auto* exactCheck = new QCheckBox(tr("Exact match"), &dialog);
+    exactCheck->setChecked(entry.exactMatch);
+    exactCheck->setToolTip(
+        tr("Show this word first only when the whole reading matches.\n"
+           "It is not shown for a longer reading or for predictions."));
+    form->addRow(QString(), exactCheck);
+
     // 活用情報ラベルは、品詞が[動詞]選択時のみ表示する (意図的に汎用文言にしている)
     // これは、かな末尾判定ロジック (hazkey-server/Sources/hazkey-server/VerbConjugator.swiftにある) の重複を避けるため
     auto* conjugationInfoLabel = new QLabel(&dialog);
@@ -3289,21 +3269,24 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     conjugationInfoLabel->setStyleSheet(QStringLiteral("font-size: small;"));
     conjugationInfoLabel->setVisible(false);
     form->addRow(QString(), conjugationInfoLabel);
-    auto updateConjugationInfo = [conjugationInfoLabel](const QString& pos) {
-        if (pos == QStringLiteral("verb")) {
+    auto updateConjugationInfo = [conjugationInfoLabel, posCombo, exactCheck]() {
+        if (posCombo->currentData().toString() == QStringLiteral("verb")) {
+            // 完全一致の動詞は活用形を作らないため、説明を差し替える
             conjugationInfoLabel->setText(
-                QCoreApplication::translate("MainWindow",
-                    "活用形を自動生成します（読みの末尾から判定）"));
+                exactCheck->isChecked()
+                    ? QCoreApplication::translate("MainWindow",
+                          "完全一致では活用形を作りません")
+                    : QCoreApplication::translate("MainWindow",
+                          "活用形を自動生成します（読みの末尾から判定）"));
             conjugationInfoLabel->setVisible(true);
         } else {
             conjugationInfoLabel->setVisible(false);
         }
     };
-    updateConjugationInfo(posCombo->currentData().toString());
+    updateConjugationInfo();
     connect(posCombo, &QComboBox::currentIndexChanged, posCombo,
-        [posCombo, updateConjugationInfo]() {
-            updateConjugationInfo(posCombo->currentData().toString());
-        });
+            updateConjugationInfo);
+    connect(exactCheck, &QCheckBox::toggled, exactCheck, updateConjugationInfo);
 
     auto* buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -3339,6 +3322,7 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     entry.word = word;
     entry.comment = comment;
     entry.pos = posCombo->currentData().toString();
+    entry.exactMatch = exactCheck->isChecked();
     return true;
 }
 
@@ -3408,22 +3392,11 @@ void MainWindow::onUserDictImport() {
         for (const QString& line : records) {
             if (line.startsWith('#')) continue;
 
-            const QStringList cols = line.split('\t');
-            if (cols.size() < 2) {
+            if (const auto entry = parseUserDictRecord(line)) {
+                importedEntries.append(*entry);
+            } else {
                 ++skippedRows;
-                continue;
             }
-
-            UserDictEntry entry;
-            entry.reading = cols[0].trimmed();
-            entry.word = cols[1];
-            entry.comment = cols.size() >= 3 ? cols[2] : QString();
-            entry.pos = cols.size() >= 4 ? normalizePosToken(cols[3]) : QStringLiteral("noun");
-            if (entry.reading.isEmpty() || entry.word.isEmpty()) {
-                ++skippedRows;
-                continue;
-            }
-            importedEntries.append(entry);
         }
     }
 

@@ -3,6 +3,7 @@
  * @brief ユーザ辞書TSVの正規化された保存処理の実装
  */
 
+#include <QDebug>
 #include <QIODevice>
 #include <QSaveFile>
 #include <QTextStream>
@@ -11,16 +12,44 @@
 namespace {
 
 /**
+ * @brief ユーザ辞書TSVで許可する正規化済み品詞トークン
+ * @internal [parseUserDictRecord] だけで使用する
+ */
+const QStringList POS_TOKENS = QStringLiteral("noun,person,place,verb").split(',');
+
+/**
+ * @brief 入力品詞を許可済みの小文字トークンへ正規化する
+ * @param t TSVから得た品詞文字列
+ * @return 許可済みトークン、空または未知値はnoun
+ * @internal 不正値は警告して安全な既定品詞へフォールバックする
+ */
+QString normalizePosToken(QString t) {
+    t = t.trimmed().toLower();
+    if (t.isEmpty() || !POS_TOKENS.contains(t)) {
+        if (!t.isEmpty()) {
+            qWarning("Unknown POS token '%s', defaulting to noun", qPrintable(t));
+        }
+        return QStringLiteral("noun");
+    }
+    return t;
+}
+
+/**
  * @brief 1件のユーザ辞書エントリを正規TSV行として書き出す
  *
- * nounまたは空のPOSでは、コメントが空ならコメント列も省略する
+ * nounまたは空のPOSで完全一致でなければ、コメントが空ならコメント列も省略する
  * それ以外のPOSでは、コメントの有無にかかわらずコメント列とPOS列を出力する
+ * 完全一致の行は5列で出力し、POSが空ならnounを補う
  *
  * @param out TSV行の出力先ストリーム
  * @param e 書き出すユーザ辞書エントリ
  */
 void writeUserDictEntry(QTextStream& out, const UserDictEntry& e) {
-    if (e.pos == QStringLiteral("noun") || e.pos.isEmpty()) {
+    if (e.exactMatch) {
+        const QString pos = e.pos.isEmpty() ? QStringLiteral("noun") : e.pos;
+        out << e.reading << '\t' << e.word << '\t' << e.comment << '\t' << pos
+            << '\t' << QStringLiteral("exact");
+    } else if (e.pos == QStringLiteral("noun") || e.pos.isEmpty()) {
         out << e.reading << '\t' << e.word;
         if (!e.comment.isEmpty()) out << '\t' << e.comment;
     } else {
@@ -58,6 +87,28 @@ QStringList splitUserDictionaryRecords(const QString& line) {
     return line.split(QLatin1Char('\r'), Qt::SkipEmptyParts);
 }
 
+std::optional<UserDictEntry> parseUserDictRecord(const QString& record) {
+    const QStringList cols = record.split('\t');
+    if (cols.size() < 2) return std::nullopt;
+
+    UserDictEntry e;
+    e.reading = cols[0].trimmed();
+    e.word = cols[1];
+    e.comment = cols.size() >= 3 ? cols[2] : QString();
+    e.pos = cols.size() >= 4 ? normalizePosToken(cols[3]) : QStringLiteral("noun");
+    if (cols.size() >= 5) {
+        const QString token = cols[4].trimmed().toLower();
+        if (token == QStringLiteral("exact")) {
+            e.exactMatch = true;
+        } else if (!token.isEmpty()) {
+            qWarning("Unknown match token '%s', treating as normal entry",
+                     qPrintable(token));
+        }
+    }
+    if (e.reading.isEmpty() || e.word.isEmpty()) return std::nullopt;
+    return e;
+}
+
 bool writeUserDictionaryFile(const QString& path,
                              const QVector<UserDictEntry>& entries) {
     // 書込時の方針:
@@ -79,7 +130,7 @@ bool writeUserDictionaryFile(const QString& path,
 
     QTextStream out(&file);
     out.setEncoding(QStringConverter::Utf8);
-    out << "# reading<TAB>word<TAB>comment[<TAB>pos]\n";
+    out << "# reading<TAB>word<TAB>comment[<TAB>pos[<TAB>match]]\n";
     for (const auto& e : entries) {
         writeUserDictEntry(out, e);
         out << '\n';

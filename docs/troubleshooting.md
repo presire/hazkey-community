@@ -166,7 +166,7 @@ sudo semanage permissive -d hazkey_community_server_t
 
 ## ユーザ辞書が反映されない
 
-- `~/.config/hazkey-community/user_dictionary.tsv`の書式 (`読み<TAB>単語<TAB>コメント[<TAB>品詞]`) を確認してください。  
+- `~/.config/hazkey-community/user_dictionary.tsv`の書式 (`読み<TAB>単語<TAB>コメント[<TAB>品詞[<TAB>exact]]`) を確認してください。  
 - サーバはファイルの更新日時を監視して自動再読込しますが、  
   反映されない場合は、`pkill -u $USER -f '^([^ ]*/)?hazkey-community-server( |$)'`コマンドを実行してサーバを再起動してください。  
 
