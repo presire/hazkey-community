@@ -540,6 +540,7 @@ class HazkeyServerConfig {
         newConf.useTypoCorrection = false
         newConf.zenzaiRightContext = false
         newConf.zenzaiAlignmentSeparator = false
+        newConf.zenzaiCpuTiledMatmul = false
         newConf.specialConversionMode = Hazkey_Config_Profile.SpecialConversionMode.with {
             $0.commaSeparatedNumber = true
             $0.mailDomain = true
@@ -980,6 +981,9 @@ class HazkeyServerConfig {
         }
         if !normalized.hasZenzaiAlignmentSeparator {
             normalized.zenzaiAlignmentSeparator = defaults.zenzaiAlignmentSeparator
+        }
+        if !normalized.hasZenzaiCpuTiledMatmul {
+            normalized.zenzaiCpuTiledMatmul = defaults.zenzaiCpuTiledMatmul
         }
 
         try validateEnums(normalized)
@@ -1643,6 +1647,22 @@ class HazkeyServerConfig {
     func reloadZenzaiModel() {
         zenzaiModelPath = resolveActiveZenzaiModelPath()
         self.zenzaiAvailable = (ggmlBackendDevices.count > 0) && (zenzaiModelPath != nil)
+        applyCPUTiledMatmul()
+    }
+
+    /// CPUの一括行列積 (tiled) の設定をllama.cppへ反映する
+    ///
+    /// 起動時と設定の適用後に呼ばれ、サーバを再起動せずに切り替わる
+    ///
+    /// - Note: 推論は同じスレッドで同期的に行うため、CPUのグラフ計算中に切り替わることはない
+    /// - Note: 環境変数[GGML_CPU_TILED_MM]より、この設定を優先する
+    private func applyCPUTiledMatmul() {
+        guard !ggmlBackendDevices.isEmpty else {
+            return
+        }
+        let enabled = currentProfile.zenzaiCpuTiledMatmulEffective
+        let applied = setGGMLCPUTiledMatmul(enabled)
+        hazkeyLog("[hazkey] CPU tiled matmul: enabled=\(enabled), applied=\(applied)")
     }
 }
 
@@ -1706,6 +1726,13 @@ extension Hazkey_Config_Profile {
 
     var zenzaiAlignmentSeparatorEffective: Bool {
         hasZenzaiAlignmentSeparator ? zenzaiAlignmentSeparator : false
+    }
+
+    /// CPUの一括行列積設定[zenzai_cpu_tiled_matmul]の実効値である
+    ///
+    /// 旧設定または項目欠落時は既定の無効として扱う
+    var zenzaiCpuTiledMatmulEffective: Bool {
+        hasZenzaiCpuTiledMatmul ? zenzaiCpuTiledMatmul : false
     }
 
     /// テンキーの入力設定[keypad_input_mode]の実効値である

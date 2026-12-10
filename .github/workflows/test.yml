@@ -171,7 +171,7 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: |
           set -eux
-          # 実験的なIBusフロントエンドは既定でOFFである
+          # IBusフロントエンドは既定でOFFである
           # CIがibus-engine-hazkeyをビルドし、以下でCTestにより、ibus_hazkey_state_testを実行するため、ここで有効化する
           # (パッケージングへの影響はない: test.ymlはパッケージを生成しない)
           cmake -S . -B build \

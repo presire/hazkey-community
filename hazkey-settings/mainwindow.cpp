@@ -303,6 +303,7 @@ QString MainWindow::uiStateKey() const {
     state.insert("zenzaiContextualConversion", ui_->zenzaiContextualConversion->isChecked());
     state.insert("zenzaiRightContext", ui_->zenzaiRightContext->isChecked());
     state.insert("zenzaiAlignmentSeparator", ui_->zenzaiAlignmentSeparator->isChecked());
+    state.insert("zenzaiCpuTiledMatmul", ui_->zenzaiCpuTiledMatmul->isChecked());
     state.insert("useZenzaiCustomWeight", ui_->useZenzaiCustomWeight->isChecked());
     state.insert("useUserDict", ui_->useUserDict->isChecked());
     state.insert("halfwidthKatakanaConversion", ui_->halfwidthKatakanaConversion->isChecked());
@@ -495,6 +496,8 @@ void MainWindow::connectSignals() {
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->zenzaiAlignmentSeparator, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
+    connect(ui_->zenzaiCpuTiledMatmul, &QCheckBox::toggled, this,
+            [this](bool) { recomputeDirtyState(); });
     connect(ui_->halfwidthKatakanaConversion, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->extendedEmojiConversion, &QCheckBox::toggled, this,
@@ -637,6 +640,8 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->zenzaiRightContextLabel->setEnabled(false);
         ui_->zenzaiAlignmentSeparator->setEnabled(false);
         ui_->zenzaiAlignmentSeparatorLabel->setEnabled(false);
+        ui_->zenzaiCpuTiledMatmul->setEnabled(false);
+        ui_->zenzaiCpuTiledMatmulLabel->setEnabled(false);
         ui_->zenzaiInferenceLimit->setEnabled(false);
         ui_->zenzaiUserPlofile->setEnabled(false);
         ui_->zenzaiTopic->setEnabled(false);
@@ -665,6 +670,8 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->zenzaiRightContextLabel->setEnabled(false);
         ui_->zenzaiAlignmentSeparator->setEnabled(false);
         ui_->zenzaiAlignmentSeparatorLabel->setEnabled(false);
+        ui_->zenzaiCpuTiledMatmul->setEnabled(false);
+        ui_->zenzaiCpuTiledMatmulLabel->setEnabled(false);
         ui_->zenzaiInferenceLimit->setEnabled(false);
         ui_->zenzaiUserPlofile->setEnabled(false);
         ui_->zenzaiTopic->setEnabled(false);
@@ -695,6 +702,8 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->zenzaiRightContextLabel->setEnabled(true);
         ui_->zenzaiAlignmentSeparator->setEnabled(true);
         ui_->zenzaiAlignmentSeparatorLabel->setEnabled(true);
+        ui_->zenzaiCpuTiledMatmul->setEnabled(true);
+        ui_->zenzaiCpuTiledMatmulLabel->setEnabled(true);
         ui_->zenzaiInferenceLimit->setEnabled(true);
         ui_->zenzaiUserPlofile->setEnabled(true);
         ui_->zenzaiTopic->setEnabled(true);
@@ -942,6 +951,9 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     SET_CHECKBOX(ui_->zenzaiAlignmentSeparator,
                  currentProfile_->zenzai_alignment_separator(),
                  ConfigDefs::CheckboxDefaults::ZENZAI_ALIGNMENT_SEPARATOR);
+    SET_CHECKBOX(ui_->zenzaiCpuTiledMatmul,
+                 currentProfile_->zenzai_cpu_tiled_matmul(),
+                 ConfigDefs::CheckboxDefaults::ZENZAI_CPU_TILED_MATMUL);
     SET_CHECKBOX(ui_->useZenzaiCustomWeight,
                  currentProfile_->use_zenzai_custom_weight(),
                  ConfigDefs::CheckboxDefaults::USE_ZENZAI_CUSTOM_WEIGHT);
@@ -1165,6 +1177,8 @@ bool MainWindow::saveCurrentConfig() {
         GET_CHECKBOX_BOOL(ui_->zenzaiRightContext));
     currentProfile_->set_zenzai_alignment_separator(
         GET_CHECKBOX_BOOL(ui_->zenzaiAlignmentSeparator));
+    currentProfile_->set_zenzai_cpu_tiled_matmul(
+        GET_CHECKBOX_BOOL(ui_->zenzaiCpuTiledMatmul));
     currentProfile_->set_use_zenzai_custom_weight(
         GET_CHECKBOX_BOOL(ui_->useZenzaiCustomWeight));
     currentProfile_->set_use_user_dictionary(GET_CHECKBOX_BOOL(ui_->useUserDict));

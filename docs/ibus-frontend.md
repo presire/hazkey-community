@@ -1,8 +1,8 @@
 > Hazkey CommunityのIBusフロントエンド (ibus-hazkey-community) の詳細ドキュメントです。  
 
-# IBusフロントエンド (実験的)
+# IBusフロントエンド
 
-Fcitx 5と同じhazkey-community-serverを利用する実験的なIBusフロントエンド (ibus-hazkey-community) です。  
+Fcitx 5と同じhazkey-community-serverを利用するIBusフロントエンド (ibus-hazkey-community) です。  
 GitHub Releasesのibus-hazkey-communityパッケージ (DEB / RPM) で導入するのが手軽です。  
 
 ([READMEクイックスタート](../README.md#クイックスタート-github-releasesからインストール)参照)  

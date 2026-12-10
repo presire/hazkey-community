@@ -258,6 +258,12 @@ message Profile {
     //
     // - Note: フィールドが無い場合は[Control] + [Alt] + [U]キー (Control+Alt+U)、空文字列の場合は無効
     optional string undo_commit_hotkey = 136;
+
+    // CPUでニューラル変換するときに、llama.cppの一括行列積 (tiled) を使用する
+    //
+    // - Note: デフォルトはOFF。有効時はAVX2のCPUで32列以上、それ以外のCPUで16列以上の一括推論に使用する
+    // - Note: GPU (Vulkan)、ARM64、AVXの無いCPUでは効果が無い
+    optional bool zenzai_cpu_tiled_matmul = 137;
 }
 
 // リクエスト用メッセージ

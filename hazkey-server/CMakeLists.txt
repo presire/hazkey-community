@@ -131,6 +131,13 @@ if(HAZKEY_SERVER_BUILD_LLAMA_LIBS)
 
     add_subdirectory(llama.cpp EXCLUDE_FROM_ALL)
 
+    # "ninja hazkey-decode-bench"でビルドする計測用ツール (既定のビルドとインストールには含めない)
+    # llama.cppの共有ライブラリと同じbinディレクトリへ出力し、RUNPATH ($ORIGIN) でそれらを解決する
+    add_executable(hazkey-decode-bench EXCLUDE_FROM_ALL benchmark/decode_bench.cpp)
+    target_compile_features(hazkey-decode-bench PRIVATE cxx_std_17)
+    target_link_libraries(hazkey-decode-bench PRIVATE llama ${CMAKE_DL_LIBS})
+    set_target_properties(hazkey-decode-bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
     add_dependencies(build_hazkey_server llama)
 endif()
 
@@ -161,11 +168,11 @@ install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/hazkey-community-migrate.sh
 if(HAZKEY_SERVER_INSTALL_LLAMA_LIBS)
     # llama.cppライブラリのビルドは、これらのライブラリにSOVERSIONを設定するため、
     # HAZKEY_SERVER_LIBLLAMA_BINDIR内の各*.soファイル名はシンボリックリンクの連鎖になる
-    # (例: libllama.so -> libllama.so.0 -> libllama.so.0.0.7771)
+    # (例: libllama.so -> libllama.so.1 -> libllama.so.1.1.1)
     #
     # install(FILES)には連鎖をたどるオプションがないため、最上位のシンボリックリンクだけをコピーする
     # 結果として、インストールしたリンクは宙に浮き (.so.Nの対象がインストールされない)、
-    # hazkey-serverは、"error while loading shared libraries: libllama.so.0: cannot open shared object file"で起動に失敗する
+    # hazkey-serverは、"error while loading shared libraries: libllama.so.1: cannot open shared object file"で起動に失敗する
     # インストール時に、"install(CODE ...)"経由で実行する"file(COPY ... FOLLOW_SYMLINK_CHAIN)"は、連鎖全体 (全ての中間リンクと最終的な実ファイル) をインストールする
     #
     # また、これらのパスがリンクではなく通常ファイルである場合は何もしない

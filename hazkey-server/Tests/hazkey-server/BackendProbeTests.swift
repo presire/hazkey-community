@@ -1,5 +1,6 @@
 import Foundation
 import Glibc
+import KanaKanjiConverterModule
 import XCTest
 
 @testable import hazkey_server
@@ -176,6 +177,19 @@ final class BackendProbeTests: XCTestCase {
         XCTAssertTrue(
             result.devices.allSatisfy { $0.type == .cpu },
             "フォールバック後はCPU以外のデバイスを返さない: \(result.devices.map(\.name))")
+    }
+
+    /// CPUバックエンドを読み込んだ後は、タイル化行列積の切り替えが両方向とも成功する
+    ///
+    /// 切り替え状態は[.so]の静的変数でプロセス内の後続テストへ漏れるため、終了時に無効へ戻す
+    /// ARM64ではタイル化が効かないため、logitsの変化は検証しない
+    func testSetCPUTiledMatmulSucceedsWhenCPUBackendIsLoaded() throws {
+        try requireGGMLBackendDirectory()
+        defer { _ = setGGMLCPUTiledMatmul(false) }
+        let devices = getZenzaiDevices()
+        XCTAssertTrue(devices.contains { $0.type == .cpu }, "CPUデバイスが列挙されるはず")
+        XCTAssertTrue(setGGMLCPUTiledMatmul(true))
+        XCTAssertTrue(setGGMLCPUTiledMatmul(false))
     }
 
     // MARK: GPUフォールバックの有効判定

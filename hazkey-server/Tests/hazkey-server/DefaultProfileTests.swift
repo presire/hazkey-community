@@ -38,6 +38,7 @@ final class DefaultProfileTests: XCTestCase {
             ("useTypoCorrection", profile.hasUseTypoCorrection, profile.useTypoCorrection),
             ("zenzaiRightContext", profile.hasZenzaiRightContext, profile.zenzaiRightContext),
             ("zenzaiAlignmentSeparator", profile.hasZenzaiAlignmentSeparator, profile.zenzaiAlignmentSeparator),
+            ("zenzaiCpuTiledMatmul", profile.hasZenzaiCpuTiledMatmul, profile.zenzaiCpuTiledMatmul),
             ("usePostalCodeConversion", profile.hasUsePostalCodeConversion, profile.usePostalCodeConversion),
             ("specialConversionMode.symbol", profile.specialConversionMode.hasSymbol, profile.specialConversionMode.symbol),
         ]
@@ -50,6 +51,7 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertFalse(profile.useTypoCorrectionEffective)
         XCTAssertFalse(profile.zenzaiRightContextEffective)
         XCTAssertFalse(profile.zenzaiAlignmentSeparatorEffective)
+        XCTAssertFalse(profile.zenzaiCpuTiledMatmulEffective)
         XCTAssertFalse(profile.usePostalCodeConversionEffective)
         XCTAssertFalse(profile.symbolConversionEffective)
 

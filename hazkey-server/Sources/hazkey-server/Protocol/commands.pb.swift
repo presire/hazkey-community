@@ -746,7 +746,7 @@ nonisolated struct Hazkey_Commands_CommitComposition: Sendable {
   /// 確定する候補の位置 (COMMIT_CANDIDATEとCOMMIT_LIVEで使う、無い場合は-1)
   var candidateIndex: Int32 = 0
 
-  /// アプリへ送出する確定文字列 (候補の表記とUTF-8バイト列で一致する必要がある)
+  /// アプリケーションへ送出する確定文字列 (候補の表記とUTF-8バイト列で一致する必要がある)
   var committedText: String = String()
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -817,7 +817,7 @@ nonisolated struct Hazkey_Commands_UndoLastCommitResult: Sendable {
   /// 取り消した確定文字列
   var committedText: String = String()
 
-  /// アプリから削除する文字数 (Unicode符号点単位)
+  /// アプリケーションから削除する文字数 (Unicode符号点単位)
   var deleteCodePoints: Int32 = 0
 
   var unknownFields = SwiftProtobuf.UnknownStorage()

@@ -11,18 +11,15 @@
 
 <br>
 
-Hazkey Communityは、  
-Linux向けデスクトップ環境のインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/)および[IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
-[AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)の[カスタマイズ版](https://github.com/presire/AzooKeyKanaKanjiConverter) (hazkeyブランチ) を変換エンジンに採用し、  
-オプションでニューラル変換 (Zenzai、llama.cppバックエンド、Vulkan GPU / CPU対応) を利用できます。  
+Hazkey Communityは、Linuxデスクトップ向けのインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/)と[IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
+変換エンジンには、[AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)の[カスタマイズ版](https://github.com/presire/AzooKeyKanaKanjiConverter) (hazkeyブランチ) を採用しています。  
+また、[llama.cpp](https://github.com/ggml-org/llama.cpp)の[カスタマイズ版](https://github.com/presire/llama.cpp) (hazkeyブランチ) を使用したニューラル変換を利用できます。  
 
-Hazkey Communityでは、標準のzenz系列に加えて、Qwen3ベースの**jinen-v2**モデルおよびRWKV-7ベースの**Nagamochi**モデル (実験的) に対応しています。  
+ニューラル変換は、GPU (Vulkan) とCPUのどちらでも動作します。  
+
+Hazkey Communityでは、標準のZenz系列に加えて、Qwen3ベースの**Jinen v2**モデルおよびRWKV-7ベースの**Nagamochi**モデル (実験的) に対応しています。  
 
 Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロントエンド (ibus-hazkey-community) を同梱します。  
-
-> [!TIP]  
-> IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
-> バイナリパッケージは両フロントエンド分を頒布します。  
 
 本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは**v0.2.50**です。  
 
@@ -30,6 +27,24 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 > **上流版 (Hazkey公式) の情報**  
 > - ホームページ: [https://hazkey.hiira.dev](https://hazkey.hiira.dev)  
 > - ドキュメント: [https://hazkey.hiira.dev/docs](https://hazkey.hiira.dev/docs)  
+
+<br>
+
+> [!TIP]  
+> IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
+> バイナリパッケージは両フロントエンド向けを頒布します。  
+
+<br>
+
+> [!IMPORTANT]  
+> **ソフトウェア設計書**  
+> 
+> ・[変換フロー設計書](./specifications/Conversion_Flow/%5B変換フロー設計書%5DHazkey_Community.xlsx):   
+>   サーバの要求処理、変換候補の生成、Zenzaiの評価、候補の確定・学習までの処理の流れ  
+> ・[ファイルフォーマット定義書](./specifications/File_Format_Definition/%5Bファイルフォーマット定義書%5DHazkey_Community.xlsx):  
+>   設定ファイル・ユーザ辞書・IPC電文・辞書・学習データの形式  
+> ・[機能概要書](./specifications/xxx/%5B機能概要書%5DHazkey_Community.xlsx):  
+>   作成中... (機能概要、画面遷移、データフローダイアグラム (DFD)、状態遷移、モックアップ、画面処理定義、項目一覧)  
 
 <br>
 
@@ -440,6 +455,30 @@ RPMパッケージまたはDEBパッケージで`/usr`にインストールし�
 
 既知の問題と対処 (マルチGPU環境でのSIGILLクラッシュ、使用中のフレームワークが新しいバージョンを認識しない、サーバに接続できない等) は、  
 [docs/troubleshooting.md](./docs/troubleshooting.md)を参照してください。  
+
+<br>
+
+## ベンチマーク
+
+ソースツリーの`hazkey-server/benchmark/`には、ニューラル変換の速度を自分の環境で計測するツールがあります。  
+どちらも稼働中のサーバ・設定・学習データには触れません。  
+
+| ツール | 計測する内容 |
+|:---|:---|
+| `candidate_latency.py` | 候補生成1回あたりの平均所要時間と、ニューラル推論が占める割合 (CPU・Vulkanのデバイスごと) |
+| `cpu_decode_table.py` | CPUの命令セット (SSE4.2・AVX・AVX2・AVX-512) ごとの1回の復号の時間 |
+
+```sh
+# 候補生成の所要時間 (Pythonのprotobufパッケージとprotocが必要)
+python3 hazkey-server/benchmark/candidate_latency.py --build-dir build
+
+# CPUの命令セットごとの復号の時間
+ninja -C build hazkey-decode-bench
+python3 hazkey-server/benchmark/cpu_decode_table.py --bench build/bin/hazkey-decode-bench
+```
+
+計測条件・オプション・計測結果は、  
+`docs/neural-conversion.md`の「[変換時間に占めるニューラル推論の割合](./docs/neural-conversion.md#変換時間に占めるニューラル推論の割合)」と「[CPU: 1回の復号の目安](./docs/neural-conversion.md#cpu-1回の復号の目安)」を参照してください。  
 
 <br>
 

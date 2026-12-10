@@ -397,6 +397,8 @@ struct CheckboxDefaults {
     static constexpr bool ZENZAI_RIGHT_CONTEXT = false;
     /** @brief Zenzaiのアラインメント区切りを使用しない既定値 */
     static constexpr bool ZENZAI_ALIGNMENT_SEPARATOR = false;
+    /** @brief ZenzaiのCPU一括行列積 (tiled) を使用しない既定値 */
+    static constexpr bool ZENZAI_CPU_TILED_MATMUL = false;
     /** @brief Zenzaiのカスタム重みを使用しない既定値 */
     static constexpr bool USE_ZENZAI_CUSTOM_WEIGHT = false;
     /** @brief 半角カタカナ変換を使用しない既定値 */

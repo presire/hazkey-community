@@ -418,6 +418,21 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertTrue(normalizedEnabled.zenzaiAlignmentSeparatorEffective)
     }
 
+    /// CPUのタイル化行列積は欠落時に無効が既定となり、明示的な有効化は保持される
+    func testNormalizeProfileDefaultsMissingZenzaiCpuTiledMatmulAndPreservesExplicitTrue() throws {
+        var missing = HazkeyServerConfig.genDefaultConfig()
+        missing.clearZenzaiCpuTiledMatmul()
+        var enabled = HazkeyServerConfig.genDefaultConfig()
+        enabled.zenzaiCpuTiledMatmul = true
+
+        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
+        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
+
+        XCTAssertTrue(normalizedMissing.hasZenzaiCpuTiledMatmul)
+        XCTAssertFalse(normalizedMissing.zenzaiCpuTiledMatmulEffective)
+        XCTAssertTrue(normalizedEnabled.zenzaiCpuTiledMatmulEffective)
+    }
+
     /// アラインメント区切りの明示的な有効化は保存と読み直しの往復後も保持される
     func testSavedZenzaiAlignmentSeparatorSurvivesReload() throws {
         try withSandbox {

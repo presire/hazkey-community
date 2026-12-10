@@ -257,7 +257,7 @@ jobs:
 
           # ルート専用のサーバビルド (learninghistorydialog_test -> build_hazkey_server) に依存するターゲットを正しく解決するため、
           # リポジトリルートから1度だけ設定する
-          # 実験的なIBusフロントエンドを有効にし、これらのpackageジョブで下記の個別のibus-hazkey-community .deb/.rpmも生成する
+          # IBusフロントエンドを有効にし、これらのpackageジョブで下記の個別のibus-hazkey-community .deb/.rpmも生成する
           # IBusファイルは、fcitx5-hazkey-communityに決して同梱しない (ステージングツリーのinstallアサーション後の分割手順を参照)
           # Fedora45のbinutilsは、"GNU ld version 2.47.20260726"のようにハイフン以降を持たない版数を報告するため、
           # その版数を解釈するSwift 6.4.2の既定ビルドシステムが失敗する (swiftlang/swift-build#1871)
@@ -498,7 +498,7 @@ jobs:
               exit 1
             fi
             # 同梱するlibllamaランタイムは、deb内に存在しなければならない
-            # そうでなければ、hazkey-community-serverは起動時にlibllama.so.0の欠落で失敗する
+            # そうでなければ、hazkey-community-serverは起動時にlibllama.so.1の欠落で失敗する
             dpkg-deb --contents "$fcitx_deb" | grep -Fq 'hazkey-community/libllama/libllama.so'
             dpkg-deb --contents "$fcitx_deb" | grep -Fq 'share/hazkey-community/AddressDictionary/louds/charID.chid'
             dpkg-deb --contents "$fcitx_deb" | grep -Fq 'share/hazkey-community/EngineeringDictionary/louds/charID.chid'
@@ -706,8 +706,8 @@ jobs:
             # 自己依存回帰ガード:
             # パッケージはlibllamaをprivateに同梱するため、そのSONAMEに対する自動生成されたRequiresは、自身のProvidesで満たされなければならない
             # ステージングツリーに主要な3ライブラリが欠けると、Providesにも含まれず、
-            # 例えば、zypperでは"'libggml-base.so.0()(64bit)' not found" を報告する
-            for _soname in 'libggml-base.so.0()(64bit)' 'libggml.so.0()(64bit)' 'libllama.so.0()(64bit)'; do
+            # 例えば、zypperでは"'libggml-base.so.1()(64bit)' not found" を報告する
+            for _soname in 'libggml-base.so.1()(64bit)' 'libggml.so.1()(64bit)' 'libllama.so.1()(64bit)'; do
               rpm -qp --provides "$rpm_target" | grep -Fq "$_soname" || { echo "RPM missing self-provide: $_soname" >&2; exit 1; }
               rpm -qp --provides "$ibus_rpm_target" | grep -Fq "$_soname" || { echo "ibus RPM missing self-provide: $_soname" >&2; exit 1; }
             done
