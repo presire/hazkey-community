@@ -1020,7 +1020,7 @@ Unavailable while direct input is enabled.</string>
               <widget class="QCheckBox" name="useEngineeringDict">
                <property name="toolTip">
                 <string>Adds technical terms (mechanical, electrical, electronic, information engineering, IT services,
-programming languages, databases, architecture, civil engineering) that the standard dictionary cannot convert.</string>
+programming languages, databases, architecture, civil engineering, physics, chemistry) that the standard dictionary cannot convert.</string>
                </property>
                <property name="text">
                 <string>Engineering</string>

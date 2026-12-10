@@ -407,9 +407,9 @@ Number keys on the numeric keypad are included.</source>
     <message>
         <location filename="mainwindow.ui" line="1022"/>
         <source>Adds technical terms (mechanical, electrical, electronic, information engineering, IT services,
-programming languages, databases, architecture, civil engineering) that the standard dictionary cannot convert.</source>
+programming languages, databases, architecture, civil engineering, physics, chemistry) that the standard dictionary cannot convert.</source>
         <translation>標準辞書では変換できない技術用語 (機械・電気・電子・情報工学・ITサービス・
-プログラミング言語・データベース・建築・土木) を追加します</translation>
+プログラミング言語・データベース・建築・土木・物理・化学) を追加します</translation>
     </message>
     <message>
         <location filename="mainwindow.ui" line="1037"/>

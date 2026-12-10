@@ -8,11 +8,15 @@ the sources below. No share-alike licensed data (Wikipedia CC BY-SA,
 OpenStreetMap ODbL, JMdict / COMPDIC CC BY-SA 4.0) was used.
 
 --------------------------------------------------------------------------------
-SudachiDict (sudachidict-raw v1/20260723: core_lex, small_lex, notcore_lex)
+SudachiDict (sudachidict-raw v1/20260723 and v1/20261015: core_lex, small_lex, notcore_lex)
   Copyright (c) Works Applications Co., Ltd.
   Licensed under the Apache License, Version 2.0
   https://github.com/WorksApplications/SudachiDict
   Used for: readings (ReadingForm) and surfaces (Headword / IndexForm)
+  The v1/20261015 additions are the engineering, information, physics and
+  chemistry terms selected from this data.
+  As stated in the SudachiDict LEGAL file, small_lex.csv contains a part of
+  UniDic, and core_lex.csv / notcore_lex.csv contain a part of NEologd (see below).
 
 mecab-ipadic-NEologd seed (mecab-user-dict-seed.20200910)
   Copyright (c) Toshinori Sato (@overlast)
@@ -44,3 +48,51 @@ Dictionary/louds/charID.chid from azooKey_dictionary_storage
 
 A copy of the Apache License, Version 2.0 is available at
 https://www.apache.org/licenses/LICENSE-2.0
+
+--------------------------------------------------------------------------------
+UniDic (https://unidic.ninjal.ac.jp/), a part of which is contained in SudachiDict
+(quoted from the SudachiDict LEGAL file)
+
+Copyright (c) 2011-2013, The UniDic Consortium
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+ * Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+ * Neither the name of the UniDic Consortium nor the names of its
+   contributors may be used to endorse or promote products derived
+   from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+NEologd (https://github.com/neologd/mecab-unidic-neologd), a part of which is
+contained in SudachiDict core_lex.csv / notcore_lex.csv
+(summarized from the SudachiDict LEGAL file)
+
+Copyright (C) 2015-2019 Toshinori Sato (@overlast)
+
+The NEologd data was built from, and thanks are due to, the Hatena Keyword list
+(Hatena Co., Ltd.), the postal code data (Japan Post Co., Ltd.), the nationwide
+station name list (Snufkin), the personal name entry data (Taku Kudo) and
+documents crawled from the web, as described in the SudachiDict LEGAL file
+(https://github.com/WorksApplications/SudachiDict/blob/develop/LEGAL).
