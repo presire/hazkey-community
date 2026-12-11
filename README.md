@@ -460,25 +460,54 @@ RPMパッケージまたはDEBパッケージで`/usr`にインストールし�
 
 ## ベンチマーク
 
-ソースツリーの`hazkey-server/benchmark/`には、ニューラル変換の速度を自分の環境で計測するツールがあります。  
-どちらも稼働中のサーバ・設定・学習データには触れません。  
+ソースツリーの`hazkey-server/benchmark/zenzai_benchmark.py`で、ニューラル変換の速度を自分の環境で計測できます。  
+稼働中のサーバ・設定・学習データには触れません。  
 
-| ツール | 計測する内容 |
+| サブコマンド | 計測する内容 |
 |:---|:---|
-| `candidate_latency.py` | 候補生成1回あたりの平均所要時間と、ニューラル推論が占める割合 (CPU・Vulkanのデバイスごと) |
-| `cpu_decode_table.py` | CPUの命令セット (SSE4.2・AVX・AVX2・AVX-512) ごとの1回の復号の時間 |
+| `latency` | 候補生成1回あたりの平均所要時間と、ニューラル推論が占める割合 |
+| `long-reading` | 長い読み (30〜75文字) を一括入力した後の、変換1回の所要時間 |
+| `cpu-decode` | CPUの命令セット (SSE4.2・AVX・AVX2・AVX-512) ごとの、1回の復号の時間 |
+
+- `latency`と`long-reading`は、CPUと利用できるVulkanのデバイス (GPU / iGPU) ごとに計測します。  
+  Pythonのprotobufパッケージと`protoc`コマンドが必要です。(インストール方法は下記を参照)  
+- `cpu-decode`は、先にビルドした`hazkey-decode-bench`を使います。  
+
+Pythonのprotobufパッケージと`protoc`コマンドは、以下のコマンドでインストールします。  
+
+**Fedora**  
 
 ```sh
-# 候補生成の所要時間 (Pythonのprotobufパッケージとprotocが必要)
-python3 hazkey-server/benchmark/candidate_latency.py --build-dir build
-
-# CPUの命令セットごとの復号の時間
-ninja -C build hazkey-decode-bench
-python3 hazkey-server/benchmark/cpu_decode_table.py --bench build/bin/hazkey-decode-bench
+sudo dnf install protobuf-compiler python3-protobuf
 ```
 
-計測条件・オプション・計測結果は、  
-`docs/neural-conversion.md`の「[変換時間に占めるニューラル推論の割合](./docs/neural-conversion.md#変換時間に占めるニューラル推論の割合)」と「[CPU: 1回の復号の目安](./docs/neural-conversion.md#cpu-1回の復号の目安)」を参照してください。  
+**openSUSE / SUSE Linux Enterprise**  
+
+```sh
+sudo zypper install protobuf-devel python3-protobuf
+```
+
+**Debian / Ubuntu**  
+
+```sh
+sudo apt install protobuf-compiler python3-protobuf
+```
+
+計測は以下のコマンドで実行します。  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
+python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading --build-dir build
+
+ninja -C build hazkey-decode-bench
+python3 hazkey-server/benchmark/zenzai_benchmark.py cpu-decode --bench build/bin/hazkey-decode-bench
+```
+
+計測条件・オプション・計測結果は、`docs/neural-conversion.md`の次の節を参照してください。  
+
+- [変換時間に占めるニューラル推論の割合](./docs/neural-conversion.md#変換時間に占めるニューラル推論の割合)  
+- [長い読みの変換時間 (azooKeyとの比較)](./docs/neural-conversion.md#長い読みの変換時間-azookeyとの比較)  
+- [CPU: 1回の復号の目安](./docs/neural-conversion.md#cpu-1回の復号の目安)  
 
 <br>
 

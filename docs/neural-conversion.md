@@ -355,28 +355,112 @@ Q5_K・Q6_K等で量子化した重みの行列積を、llama.cppのtiledとい�
 
 <br>
 
-上の表と同じ条件で計測するには、ソースツリーの`hazkey-server/benchmark/candidate_latency.py`を使用します。  
+上の表と同じ条件で計測するには、ソースツリーの`hazkey-server/benchmark/zenzai_benchmark.py`の`latency`サブコマンドを使用します。  
 ビルドしたサーバを、利用者の設定と学習データから隔離した一時ディレクトリで起動して計測します。(稼働中のサーバには触れません)  
 
 Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
+以下のコマンドでインストールします。  
+
+**Fedora**  
 
 ```sh
-python3 hazkey-server/benchmark/candidate_latency.py --build-dir build
+sudo dnf install protobuf-compiler python3-protobuf
 ```
 
-- 計測するデバイスは、サーバが利用できるもの (CPUとVulkanのデバイス) から自動で選びます。  
+**openSUSE / SUSE Linux Enterprise**  
+
+```sh
+sudo zypper install protobuf-devel python3-protobuf
+```
+
+**Debian / Ubuntu**  
+
+```sh
+sudo apt install protobuf-compiler python3-protobuf
+```
+
+計測は以下のコマンドで実行します。  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
+```
+
+- 計測するデバイスは、サーバが利用できるもの (CPUとVulkanのデバイス) から自動で選択します。  
   GPU / iGPUが無い環境やVulkanバックエンドを使用できない環境では、CPUのみを計測します。  
 - モデルは`~/.local/share/hazkey-community/zenzai/models`から探し、存在しないモデルの列は省略します。  
-- [話題]・[文体]・[好み]の条件付けは、既定値 (`--topic`・`--style`・`--preference`で変更可能) を使います。  
+- [話題]・[文体]・[好み]の条件付けは、デフォルト値 (`--topic`・`--style`・`--preference`で変更可能) を使用します。  
 
 サーバの通常の動作中に計測するには、サーバの環境変数`HAZKEY_PERF_EVIDENCE`に出力先のファイルを指定します。  
+
 要求ごとに1行のJSONを記録し、候補生成の要求 (`getCandidates`) には、  
 候補生成の所要時間 (`candidate_generation_ms`) とニューラル推論の所要時間 (`zenzai_inference_ms`) が含まれます。  
-(`~/.config/hazkey-community/env`に`export HAZKEY_PERF_EVIDENCE=<ファイルのパス>`と書いて、サーバを再起動します)  
+(`~/.config/hazkey-community/env`に`export HAZKEY_PERF_EVIDENCE=<ファイルのパス>`と記述して、サーバを再起動します)  
 
-- 出力先は、自分が所有する通常ファイル (存在しなければ新規作成されます) にしてください。権限は0600に設定されます。  
+- 出力先は、自分が所有する通常ファイル (存在しなければ新規作成される) にしてください。  
+  パーミッションは、0600に設定されます。  
+  
   シンボリックリンク、他のユーザが所有するファイル、ハードリンクされたファイルは拒否され、計測は無効になります。  
 - 記録は要求のたびに追記され続けるため、計測が済んだら設定を外してください。  
+
+<br>
+
+#### 長い読みの変換時間 (azooKeyとの比較)
+
+長い読みを一括入力した後、スペースキーで1回変換するまでの時間を、azooKeyと比較しました。  
+辞書で作成した候補をモデルでまとめて評価し、食い違った箇所だけを直します。  
+
+**スペースキー1回の変換にかかる時間 (CPU)**  
+
+| 読みの文字数 | Hazkey Community<br>(Zenz v3.2 small) | Hazkey Community<br>(Jinen v2 (Q5_K_M)) | azooKey<br>(Zenz v3.2 small) |
+|---:|---:|---:|---:|
+| 30 | 約18.8[ms] | 約16.1[ms] | 約25.8[ms] |
+| 35 | 約20.1[ms] | 約18.6[ms] | 約29.1[ms] |
+| 40 | 約27.6[ms] | 約45.0[ms] | 約41.0[ms] |
+| 45 | 約36.6[ms] | 約37.8[ms] | 約53.7[ms] |
+| 50 | 約28.8[ms] | 約21.8[ms] | 約42.2[ms] |
+| 55 | 約49.7[ms] | 約68.7[ms] | 約69.9[ms] |
+| 60 | 約34.0[ms] | 約40.9[ms] | 約48.8[ms] |
+| 65 | 約36.8[ms] | 約29.0[ms] | 約52.0[ms] |
+| 70 | 約42.8[ms] | 約33.9[ms] | 約58.9[ms] |
+| 75 | 約75.4[ms] | 約67.7[ms] | 約112.8[ms] |
+
+- 一括入力は、最も重い場合です。  
+  1文字ずつ入力する通常の操作では、辞書の探索結果を再利用するため、これより短くなります。  
+- Zenz v3.2 smallでは、Hazkey CommunityはazooKeyの約1.4〜1.5倍速く、変換結果は全て同じです。  
+  ニューラル変換が無効な場合での差は、約0.3〜2[ms]です。  
+- 推論は1〜4回です。  
+  1回目の評価で食い違いが見つかった読み (40文字・55文字・75文字等) は、評価し直す分だけ長くなります。  
+
+<br>
+
+計測条件は以下の通りです。  
+
+| 項目 | 内容 |
+|:---|:---|
+| バージョン | Hazkey Community v0.2.51 |
+| モデル | zenz-v3.2-small (Q5_K_M)<br>jinen-v2-small (Q5_K_M) |
+| CPU | AMD Ryzen 9 9900X (推論スレッド数：8) |
+| 入力 | 30〜75文字の自然な日本語の読み10種 |
+| 推論回数の上限 | 100 (デフォルト) |
+| 辞書 | システム辞書のみ |
+| その他の設定 | 文脈・条件付け・学習・デフォルトでOFFの機能は全てOFF |
+| 計測方法 | Hazkey Community：サーバの候補生成の所要時間 (`candidate_generation_ms`)<br>azooKey：変換エンジンのCLIツール (`anco evaluate`) で計測した変換1回の所要時間 |
+| 集計 | プロセスを3回起動し直して計測した中央値<br>(同じプロセスで同じ読みを再び変換すると、前回の結果が再利用されるため) |
+
+<br>
+
+Hazkey Communityの値は、`zenzai_benchmark.py`の`long-reading`サブコマンドで計測できます。  
+Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
+(インストール方法は、「[変換時間に占めるニューラル推論の割合](#変換時間に占めるニューラル推論の割合)」を参照)  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading --build-dir build
+```
+
+- 読みは`hazkey-server/benchmark/long_readings.tsv`を使用します。  
+- CPUに加えて、利用できるVulkanのデバイス (GPU / iGPU) ごとに表を出力します。  
+  (`--devices`オプションで計測するデバイスを指定できます)  
+- モデルは`~/.local/share/hazkey-community/zenzai/models`から探し、存在しないモデルは省略します。  
 
 <br>
 
@@ -400,7 +484,9 @@ CPUバックエンドは、起動時にCPUの命令セットに合う実装 (SSE
 > - 命令セットの違いのみを比較した値のため、実際の古いCPUでは、クロック周波数・コア数・キャッシュの差により、更に遅くなります。  
 > - 1トークンは打鍵ごとの追加入力、6トークンは数文字分をまとめて入力した場合に相当します。  
 >
-> 自分の環境で計測するには、`ninja hazkey-decode-bench`で計測ツールをビルドしてから、ソースツリーの`hazkey-server/benchmark/cpu_decode_table.py`を実行します。  
+> 自分の環境で計測するには、`ninja hazkey-decode-bench`コマンドを実行し、計測ツールをビルドしてから、  
+> ソースツリーの`hazkey-server/benchmark/zenzai_benchmark.py cpu-decode`を実行します。  
+> 
 > 実行中のCPUが対応しない命令セットの列は計測せず、`-`になります。  
 > GPU / iGPUは使用しないため、GPU / iGPUが無い環境でも計測できます。  
 
@@ -444,7 +530,7 @@ llama.cppのVulkanバックエンドは、Vulkan 1.2に加えて、16ビット�
 
 デフォルトは、OFFです。  
 
-- 対応モデルはzenz-v3.2以降とNagamochiです。  
+- 対応モデルは、zenz-v3.2以降とNagamochiです。  
   zenz-v3.1以前とjinen-v2は非対応で、設定画面ではグレーアウトされ、サーバも右文脈を送りません。  
 - [文脈変換を使用]がONの時のみ働きます。  
   OFFのままでは右文脈は使われません。  
