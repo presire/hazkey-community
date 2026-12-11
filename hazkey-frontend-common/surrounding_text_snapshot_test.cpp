@@ -371,7 +371,7 @@ void testFreezeSingleShotTable() {
 /**
  * @brief 連続確定と持ち越し中の追記を検証する
  *
- * 確定より前に生成されて遅れて届いたpreedit混入値は、終了時点のライブ値と違っても持ち越しを使う
+ * 確定より前に生成されて遅れて届いたpreedit混入値は、終了時点のライブ値と違っても持ち越しを使用する
  * 持ち越し中に積んだ空白は、記録したライブ値の更新後も保たれる
  */
 void testFreezeSequentialCommits() {
@@ -579,15 +579,28 @@ void testBaseUnarrived() {
     expectBool("unarrived record survives later arrival without append",
                unarrived.baseUnarrived(), true);
 
+    // 部分確定を経ても、全確定時の周辺テキストから補助基準を作るため記録を残す
     unarrived.appendCommitted("あ");
-    expectBool("unarrived record is cleared by partial commit",
-               unarrived.baseUnarrived(), false);
+    expectBool("unarrived record survives partial commit",
+               unarrived.baseUnarrived(), true);
+    unarrived.resolve("あ", 1, 1, "い", std::nullopt, true);
+    expectBool("unarrived record survives partial commit append",
+               unarrived.baseUnarrived(), true);
+    // 補助基準は、カーソルの左が部分確定の文字列 (あい) で終わるときだけ使う
+    expectBool("fallback base covering partial commits is accepted",
+               unarrived.fallbackBaseCoversPartialCommits({"前あい", 3}), true);
+    expectBool("fallback base before partial commits arrived is rejected",
+               unarrived.fallbackBaseCoversPartialCommits({"", 0}), false);
+    expectBool("fallback base with only part of partial commits is rejected",
+               unarrived.fallbackBaseCoversPartialCommits({"あ", 1}), false);
 
     CompositionSurroundingFreeze finished;
     finished.resolve("", 0, 0, "", std::nullopt, false);
     finished.finish(true, "あ", 1, 1);
     expectBool("unarrived record is cleared by finish",
                finished.baseUnarrived(), false);
+    expectBool("fallback base without partial commits is accepted",
+               finished.fallbackBaseCoversPartialCommits({"", 0}), true);
 
     CompositionSurroundingFreeze released;
     released.resolve("", 0, 0, "", std::nullopt, false);
@@ -615,8 +628,8 @@ void testBaseUnarrived() {
 
     CompositionSurroundingFreeze appendedOnFirstResolve;
     appendedOnFirstResolve.resolve("", 0, 0, "今日", std::nullopt, false);
-    expectBool("unarrived record is cleared by append on first resolve",
-               appendedOnFirstResolve.baseUnarrived(), false);
+    expectBool("unarrived record survives append on first resolve",
+               appendedOnFirstResolve.baseUnarrived(), true);
 
     std::cout << "[PASS] base unarrived record\n";
 }

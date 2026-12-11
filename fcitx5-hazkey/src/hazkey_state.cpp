@@ -106,10 +106,15 @@ bool preeditCursorToCodePoints(const std::string& text, int bytePos,
 /** @brief 組成開始時に周辺テキストが未着だった組成の、確定時の補助基準を求める
  *  @param ic 入力コンテキスト
  *  @param live 確定時のライブの周辺テキスト
- *  @return 補助基準、求められない場合はstd::nullopt
+ *  @param freeze 組成中の周辺テキストの固定状態
+ *  @return 補助基準、未着の組成でない・求められない・部分確定を反映していない場合はstd::nullopt
  */
 std::optional<hazkey::frontend::SurroundingSnapshot> fallbackUndoBaseFromLive(
-    InputContext* ic, const LiveSurroundingText& live) {
+    InputContext* ic, const LiveSurroundingText& live,
+    const hazkey::frontend::CompositionSurroundingFreeze& freeze) {
+    if (!freeze.baseUnarrived()) {
+        return std::nullopt;
+    }
     const auto& clientPreedit = ic->inputPanel().clientPreedit();
     const std::string preeditText = clientPreedit.toString();
     int preeditCursorCp = -1;
@@ -117,10 +122,14 @@ std::optional<hazkey::frontend::SurroundingSnapshot> fallbackUndoBaseFromLive(
                                    &preeditCursorCp)) {
         return std::nullopt;
     }
-    return hazkey::frontend::fallbackUndoBase(
+    auto base = hazkey::frontend::fallbackUndoBase(
         live.available,
         ic->capabilityFlags().test(CapabilityFlag::SurroundingText), live.text,
         live.cursor, live.anchor, preeditText, preeditCursorCp);
+    if (base.has_value() && !freeze.fallbackBaseCoversPartialCommits(*base)) {
+        return std::nullopt;
+    }
+    return base;
 }
 
 }  // namespace
@@ -412,9 +421,7 @@ void HazkeyState::preeditKeyEvent(
                                          ? surroundingFreeze_.undoBaseContext()
                                          : undoBaseFromLive(preLive);
             const auto fallbackBase =
-                surroundingFreeze_.baseUnarrived()
-                    ? fallbackUndoBaseFromLive(ic_, preLive)
-                    : std::nullopt;
+                fallbackUndoBaseFromLive(ic_, preLive, surroundingFreeze_);
             const auto kind = (livePreeditIndex_ >= 0)
                                   ? hazkey::commands::COMMIT_LIVE
                                   : hazkey::commands::COMMIT_RAW;
@@ -748,9 +755,8 @@ void HazkeyState::candidateCompleteHandler(
     const auto preUndoBase = surroundingFreeze_.frozen()
                                  ? surroundingFreeze_.undoBaseContext()
                                  : undoBaseFromLive(preLive);
-    const auto fallbackBase = surroundingFreeze_.baseUnarrived()
-                                  ? fallbackUndoBaseFromLive(ic_, preLive)
-                                  : std::nullopt;
+    const auto fallbackBase =
+        fallbackUndoBaseFromLive(ic_, preLive, surroundingFreeze_);
     const auto dispatch = executeCandidateCommit(
         ic_, engine_->server(), *candidateList, preedit_);
     switch (dispatch.action) {

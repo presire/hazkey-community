@@ -238,6 +238,9 @@ SurroundingSnapshot CompositionSurroundingFreeze::resolve(
         if (undoBase_.has_value()) {
             undoBase_ = appendToUndoBase(*undoBase_, append);
         }
+        if (baseUnarrived_) {
+            unarrivedCommitted_ += append;
+        }
     } else {
         baseCursor_ =
             buildSurroundingSnapshot(liveText, liveCursor, liveAnchor, "").anchor;
@@ -252,10 +255,7 @@ SurroundingSnapshot CompositionSurroundingFreeze::resolve(
         }
         // 未着で固定した組成は、確定時に周辺テキストから補助基準を作る対象にする
         baseUnarrived_ = !liveArrived;
-    }
-    if (!append.empty()) {
-        // 部分確定を経た組成は、基準を追跡できないため補助基準の対象から外す
-        baseUnarrived_ = false;
+        unarrivedCommitted_ = baseUnarrived_ ? append : std::string();
     }
     state_ = State::Frozen;
     text_ = snapshot.text;
@@ -271,8 +271,10 @@ void CompositionSurroundingFreeze::appendCommitted(
     if (state_ == State::Idle || committed.empty()) {
         return;
     }
-    // 部分確定を経た組成は、確定時の基準を追跡できないため補助基準の対象から外す
-    baseUnarrived_ = false;
+    // 部分確定を経ても未着の記録は残し、全確定時の補助基準がその確定文字を含むかの照合に使う
+    if (baseUnarrived_) {
+        unarrivedCommitted_ += committed;
+    }
     const SurroundingSnapshot snapshot =
         buildSurroundingSnapshot(text_, cursor_, cursor_, committed);
     text_ = snapshot.text;
@@ -297,6 +299,7 @@ void CompositionSurroundingFreeze::finish(bool liveAvailable,
     carriedLiveCursor_ = liveCursor;
     carriedLiveAnchor_ = liveAnchor;
     baseUnarrived_ = false;
+    unarrivedCommitted_.clear();
 }
 
 void CompositionSurroundingFreeze::observeLive(const std::string& liveText,
@@ -323,6 +326,7 @@ void CompositionSurroundingFreeze::release() {
     carriedLiveAnchor_ = 0;
     undoBase_.reset();
     baseUnarrived_ = false;
+    unarrivedCommitted_.clear();
 }
 
 void CompositionSurroundingFreeze::restoreContext(const std::string& text,
@@ -339,6 +343,25 @@ void CompositionSurroundingFreeze::restoreContext(const std::string& text,
     undoBase_ = snapshot;
     // 復元した文脈は確定時の値なので、未着の記録は持たない
     baseUnarrived_ = false;
+    unarrivedCommitted_.clear();
+}
+
+bool CompositionSurroundingFreeze::fallbackBaseCoversPartialCommits(
+    const SurroundingSnapshot& base) const {
+    if (unarrivedCommitted_.empty()) {
+        return true;
+    }
+    std::vector<std::string> basePoints;
+    std::vector<std::string> committedPoints;
+    if (!splitCodePoints(base.text, &basePoints) ||
+        !splitCodePoints(unarrivedCommitted_, &committedPoints) ||
+        base.anchor < static_cast<int>(committedPoints.size()) ||
+        base.anchor > static_cast<int>(basePoints.size())) {
+        return false;
+    }
+    return std::equal(committedPoints.begin(), committedPoints.end(),
+                      basePoints.begin() + base.anchor -
+                          static_cast<std::ptrdiff_t>(committedPoints.size()));
 }
 
 // 判定順と各引数の意味はヘッダの宣言を参照する
