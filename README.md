@@ -21,7 +21,7 @@ Hazkey Communityでは、標準のZenz系列に加えて、Qwen3ベースの**Ji
 
 Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロントエンド (ibus-hazkey-community) を同梱します。  
 
-本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは**v0.2.50**です。  
+本リポジトリは、[7ka-Hiira/hazkey](https://github.com/7ka-Hiira/hazkey)をベースにしたものであり、現在のバージョンは**v0.2.51**です。  
 
 > [!NOTE]  
 > **上流版 (Hazkey公式) の情報**  

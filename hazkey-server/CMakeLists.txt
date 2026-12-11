@@ -7,7 +7,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
         "To clean up, remove CMakeCache.txt and CMakeFiles/ directory.")
 endif()
 
-project(hazkey-server VERSION 0.2.50)
+project(hazkey-server VERSION 0.2.51)
 include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -181,7 +181,7 @@ if(HAZKEY_SERVER_INSTALL_LLAMA_LIBS)
     # install(CODE ...) は、インストール時に生のCMakeスクリプトを実行するため、$ENV{DESTDIR} は設定時ではなくインストール時に展開されるよう、
     # \$ENV{DESTDIR} (エスケープ付き) として参照する必要がある
     # DESTDIR接頭辞が無いと、file(COPY ... DESTINATION "/usr/...") はステージングツリーではなく、ビルドホストの/usrへ書き込む
-    # その結果、ステージング済みパッケージには主要な3ライブラリが含まれずに欠落する (leap16 RPM の自己依存関係エラー: 'libggml-base.so.0()(64bit)' unmet)
+    # その結果、ステージング済みパッケージには主要な3ライブラリが含まれずに欠落する (leap16 RPM の自己依存関係エラー: 'libggml-base.so.1()(64bit)' unmet)
     # 下記の install(DIRECTORY ...) は、自動的にDESTDIRを認識するため、この処理は不要である
     install(CODE "
         foreach(_llama_lib libggml-base.so libggml.so libllama.so)
