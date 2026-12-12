@@ -465,13 +465,14 @@ RPMパッケージまたはDEBパッケージで`/usr`にインストールし�
 
 | サブコマンド | 計測する内容 |
 |:---|:---|
-| `latency` | 候補生成1回あたりの平均所要時間と、ニューラル推論が占める割合 |
-| `long-reading` | 長い読み (30〜75文字) を一括入力した後の、変換1回の所要時間 |
-| `cpu-decode` | CPUの命令セット (SSE4.2・AVX・AVX2・AVX-512) ごとの、1回の復号の時間 |
+| `latency` | 候補生成1回あたりの平均所要時間とニューラル推論が占める割合 |
+| `long-reading` | 長い読み (30〜75文字) を一括入力した後の変換1回の所要時間 |
+| `cpu-decode` | CPUの命令セット (SSE4.2・AVX・AVX2・AVX-512) ごとの1回の復号の時間 |
+| `report` | インストール済みのパッケージで環境情報と`latency`を計測し、<br>GitHub issueへ添付可能なMarkdownを出力する。(開発へのフィードバック用) |
 
 - `latency`と`long-reading`は、CPUと利用できるVulkanのデバイス (GPU / iGPU) ごとに計測します。  
   Pythonのprotobufパッケージと`protoc`コマンドが必要です。(インストール方法は下記を参照)  
-- `cpu-decode`は、先にビルドした`hazkey-decode-bench`を使います。  
+- `cpu-decode`は、先にビルドした`hazkey-decode-bench`を使用します。  
 
 Pythonのprotobufパッケージと`protoc`コマンドは、以下のコマンドでインストールします。  
 
@@ -502,6 +503,9 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading --build-dir bui
 ninja -C build hazkey-decode-bench
 python3 hazkey-server/benchmark/zenzai_benchmark.py cpu-decode --bench build/bin/hazkey-decode-bench
 ```
+
+インストール済みのパッケージで計測し、結果を開発者へ送信する場合は、`report`を使用します。  
+使用方法は、[計測結果の報告 (report)](./docs/neural-conversion.md#計測結果の報告-report)を参照してください。  
 
 計測条件・オプション・計測結果は、`docs/neural-conversion.md`の次の節を参照してください。  
 

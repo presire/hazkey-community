@@ -3,23 +3,28 @@
 @file zenzai_benchmark.py
 @brief 候補生成の所要時間とニューラル推論 (Zenzai) の性能を計測する
 
-サブコマンドで3つの計測を使い分ける
+サブコマンドで4つの計測を使い分ける
 latency は、readings.tsvの読みを1文字ずつ入力して、候補生成1回あたりの平均所要時間とニューラル推論の割合を求める
 long-reading は、long_readings.tsvの長い読み (30〜75文字) を一括入力して、通常変換1回の所要時間を求める
 cpu-decode は、hazkey-decode-benchをCPUの命令セットごとに実行して、1回の復号の時間を求める
+report は、インストール済みの環境を自動検出してlatencyと同じ計測を行い、環境情報と結果をGitHub issueへ貼れるMarkdownのレポートにまとめる
 
-latencyとlong-readingは、ビルドしたhazkey-serverを一時ルートで別プロセスとして起動する
+latencyとlong-readingとreportは、ビルドしたhazkey-serverを一時ルートで別プロセスとして起動する
 一時ルートにはXDGの各ディレクトリを作り、稼働中のサーバ・利用者の設定・学習データには触れない
 所要時間は、サーバが[HAZKEY_PERF_EVIDENCE]の指すファイルへ書く証跡 (1行1件のJSON) から集計する
 
-使い方 : zenzai_benchmark.py {latency,long-reading,cpu-decode} [オプション] (オプションは各サブコマンドの--helpを参照)
+使い方 : zenzai_benchmark.py {latency,long-reading,cpu-decode,report} [オプション] (オプションは各サブコマンドの--helpを参照)
 終了コード : 0 = 計測成功、1 = 計測に失敗した組み合わせがある (cpu-decodeはhazkey-decode-benchが無い、または全セルが失敗)、2 = 準備の失敗 (サーバ・protobuf・モデル・読みが無い、cpu-decodeでは起こらない)
 """
 
 import argparse
+import datetime
+import getpass
 import glob
 import json
+import math
 import os
+import re
 import shutil
 import signal
 import socket
@@ -29,7 +34,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -40,6 +46,37 @@ DEFAULT_MODELS_DIR = "~/.local/share/hazkey-community/zenzai/models"  # Zenzai�
 SERVER_START_TIMEOUT_SEC = 120  # サーバのソケットが現れるまでの待ち時間
 LOADAVG_WARNING = 2.0           # 計測値が乱れる可能性を警告する負荷平均の下限
 BASELINE_LABEL = "Zenzai OFF"   # Zenzaiを使わない計測の列の見出し
+
+# report
+REPORT_MODELS = [  # 利用者の環境に存在するものだけを計測する候補モデル (表示名, ファイル名)
+    ("zenz-v3.2-small", "zenz-v3.2-small.gguf"),
+    ("zenz-v3.2-xsmall", "zenz-v3.2-xsmall.gguf"),
+    ("jinen-v2-small (Q4_K_M)", "jinen-v2-small-Q4_K_M.gguf"),
+    ("jinen-v2-small (Q5_K_M)", "jinen-v2-small-Q5_K_M.gguf"),
+    ("jinen-v2-small (Q8_0)", "jinen-v2-small-Q8_0.gguf"),
+    ("jinen-v2-small (f16)", "jinen-v2-small-f16.gguf"),
+    ("jinen-v2-xsmall (Q4_K_M)", "jinen-v2-xsmall-Q4_K_M.gguf"),
+    ("jinen-v2-xsmall (Q5_K_M)", "jinen-v2-xsmall-Q5_K_M.gguf"),
+    ("jinen-v2-xsmall (Q8_0)", "jinen-v2-xsmall-Q8_0.gguf"),
+    ("jinen-v2-xsmall (f16)", "jinen-v2-xsmall-f16.gguf"),
+    ("Nagamochi Stage2 (Q5_K_M)", "nagamochi-v1-stage2-Q5_K_M.gguf"),
+]
+REPORT_QUICK_PRIORITY = ("zenz-v3.2-small", "jinen-v2-small (Q5_K_M)", "jinen-v2-xsmall (Q5_K_M)")  # --quickで優先するモデル
+REPORT_QUICK_MODEL_LIMIT = 3        # --quickで計測するモデルの上限
+REPORT_QUICK_READINGS = 40          # --quickで使う読みの数
+REPORT_FUSION_OFF_ENV = {"GGML_VK_DISABLE_FUSION": "1"}  # Vulkanの要素演算の融合を無効にする環境変数
+REPORT_INSTALLED_DIRS = (  # パッケージがサーバを置くディレクトリ (Debian系のmultiarchはglobで探す)
+    "/usr/lib64/hazkey-community",
+    "/usr/lib/hazkey-community",
+    "/usr/lib/*/hazkey-community",
+)
+REPORT_INSTALLED_DICTIONARIES = (  # パッケージが変換辞書を置くディレクトリ
+    "/usr/share/hazkey-community/Dictionary",
+    "/usr/share/hazkey/Dictionary",
+)
+REPORT_MINUTES_PER_RUN = 3.0        # 所要時間の概算に使う、1組み合わせあたりの分数 (読み135件)
+REPORT_FULL_READINGS = 135          # 概算の基準にする読みの数
+REPORT_DEFAULT_OUTPUT = "~/hazkey-benchmark-report.md"  # レポートの既定の保存先
 
 # latency
 LATENCY_MODELS = [  # 文書の表と同じ並びの既定モデル (表示名, ファイル名)
@@ -150,7 +187,7 @@ class Server:
     sock : サーバへの接続
     """
 
-    def __init__(self, pb, server_path, lib_dir, dictionary, root):
+    def __init__(self, pb, server_path, lib_dir, dictionary, root, extra_env=None):
         """
         @brief 一時ルートを作ってサーバを起動し、ソケットへ接続する
 
@@ -160,6 +197,7 @@ class Server:
             lib_dir: llama.cppの共有ライブラリのディレクトリ
             dictionary: 変換辞書のディレクトリ
             root: 一時ルートにするディレクトリ (まだ存在しないこと)
+            extra_env: サーバへ追加で渡す環境変数の辞書、Noneの場合は追加しない
 
         Raises:
             RuntimeError: サーバが終了した、または待ち時間内にソケットへ接続できなかった場合
@@ -183,6 +221,9 @@ class Server:
             "HAZKEY_DICTIONARY": dictionary, "HAZKEY_PERF_EVIDENCE": self.perf_path,
             "LD_LIBRARY_PATH": lib_dir, "GGML_BACKEND_DIR": lib_dir,
         })
+        if extra_env:
+            # 計測条件を変えるための指定 (例 : Vulkanの融合の無効化) を、固定の設定より優先する
+            env.update(extra_env)
         with open(self.log_path, "wb") as log:
             self.proc = subprocess.Popen([server_path], env=env, stdout=log, stderr=subprocess.STDOUT,
                                          start_new_session=True)
@@ -383,7 +424,7 @@ def resolve_models(args, default_models):
     return [(label, path) for label, path in models if os.path.isfile(path)]
 
 
-def select_devices(pb, args, server_path, work_dir):
+def select_devices(pb, args, server_path, work_dir, details=None):
     """
     @brief 計測に使えるデバイスを、サーバ自身の判定 (GPUの隔離プローブを含む) から決める
 
@@ -392,6 +433,7 @@ def select_devices(pb, args, server_path, work_dir):
         args: コマンドライン引数
         server_path: hazkey-serverの実行ファイル
         work_dir: 一時ルートの親ディレクトリ
+        details: GPUの隔離プローブの結果を書き戻す辞書、Noneの場合は書き戻さない
 
     Returns:
         (計測するデバイス名のリスト、デバイス名から説明への辞書)
@@ -404,7 +446,10 @@ def select_devices(pb, args, server_path, work_dir):
     available = {device.name: device.desc for device in config.available_zenzai_backend_devices}
     print("利用できるデバイス : " + ", ".join(f"{name} ({desc})" for name, desc in available.items()),
           file=sys.stderr)
-    if config.zenzai_gpu_probe_fallback:
+    fallback = bool(config.zenzai_gpu_probe_fallback)
+    if details is not None:
+        details["fallback"] = fallback
+    if fallback:
         print("GPUのバックエンドの確認に失敗したため、このサーバはCPUだけを使います", file=sys.stderr)
         # 一覧にGPUが残っていても実際にはCPUで推論されるため、GPUの行は計測しない
         available = {name: desc for name, desc in available.items() if name == "CPU"}
@@ -557,6 +602,85 @@ def summarize(events, first_seq):
     return Summary(count, total / count, inference / total, (inference + draft) / total, inference_count)
 
 
+@dataclass
+class DetailedSummary:
+    """
+    @class DetailedSummary
+    @brief 1つの組み合わせの集計結果 (report用の分布つき)
+    """
+    count: int              # 集計した候補生成の回数
+    average_ms: float       # 候補生成1回あたりの平均所要時間 (ミリ秒)
+    p50_ms: float           # 候補生成1回あたりの所要時間の中央値 (ミリ秒)
+    p90_ms: float           # 同、90パーセンタイル (ミリ秒)
+    p99_ms: float           # 同、99パーセンタイル (ミリ秒)
+    max_ms: float           # 同、最大値 (ミリ秒)
+    inference_ratio: float  # 候補生成の合計に対するニューラル推論の合計の比 (0〜1)
+    inference_count: int    # ニューラル推論の回数の合計
+    values: list            # 候補生成1回ごとの所要時間 (ミリ秒、報告用の生値)
+
+
+def percentile(values, fraction):
+    """
+    @brief ソート済みでない数値列からパーセンタイルを線形補間で求める
+
+    Args:
+        values: 数値のリスト
+        fraction: 0〜1のパーセンタイル (0.5は中央値)
+
+    Returns:
+        パーセンタイルの値
+
+    Raises:
+        ValueError: valuesが空の場合
+    """
+    if not values:
+        raise ValueError("パーセンタイルを求める値がありません")
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * min(max(fraction, 0.0), 1.0)
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def summarize_detail(events, first_seq):
+    """
+    @brief 証跡のうち計測対象の候補生成だけを、分布つきで集計する
+
+    Args:
+        events: 証跡のJSONを辞書にしたリスト
+        first_seq: 集計を始める通番 (慣らしの要求を除くため)
+
+    Returns:
+        DetailedSummary、集計対象が無い場合はNone
+    """
+    values = []
+    total = inference = 0.0
+    inference_count = 0
+    for event in events:
+        if event.get("type") != "getCandidates" or event.get("seq", 0) < first_seq:
+            continue
+        stages = event.get("stages", {})
+        if "candidate_generation_ms" not in stages:
+            continue
+        values.append(stages["candidate_generation_ms"])
+        total += stages["candidate_generation_ms"]
+        inference += stages.get("zenzai_inference_ms", 0.0)
+        inference_count += event.get("counters", {}).get("zenzai_inference_count", 0)
+    if not values or total <= 0:
+        return None
+    return DetailedSummary(
+        count=len(values),
+        average_ms=total / len(values),
+        p50_ms=percentile(values, 0.50),
+        p90_ms=percentile(values, 0.90),
+        p99_ms=percentile(values, 0.99),
+        max_ms=max(values),
+        inference_ratio=inference / total,
+        inference_count=inference_count,
+        values=values,
+    )
+
+
 def latency_format_cell(summary, with_ratio=True):
     """
     @brief 集計結果を文書の表のセルの形式にする
@@ -653,7 +777,7 @@ def latency_type_reading(server, item, interval_sec):
     server.call(request)
 
 
-def latency_run_one(pb, args, server_path, readings, model_path, device, root):
+def latency_run_one(pb, args, server_path, readings, model_path, device, root, extra_env=None, detailed=False):
     """
     @brief 1つの組み合わせについて、サーバを起動して計測する
 
@@ -665,11 +789,13 @@ def latency_run_one(pb, args, server_path, readings, model_path, device, root):
         model_path: モデルのパス、NoneはZenzai OFF
         device: 推論に使うデバイス名
         root: この組み合わせ用の一時ルート
+        extra_env: サーバへ追加で渡す環境変数の辞書、Noneの場合は追加しない
+        detailed: 分布つきのDetailedSummaryで集計するかどうか
 
     Returns:
-        (Summary、問題の説明) の組、計測に成功した場合の説明はNone
+        (SummaryまたはDetailedSummary、問題の説明) の組、計測に成功した場合の説明はNone
     """
-    server = Server(pb, server_path, args.lib_dir, args.dictionary, root)
+    server = Server(pb, server_path, args.lib_dir, args.dictionary, root, extra_env=extra_env)
     try:
         latency_configure(server, args, model_path, device)
         interval = args.interval_ms / 1000
@@ -684,7 +810,8 @@ def latency_run_one(pb, args, server_path, readings, model_path, device, root):
         problem = check_model_loaded(server.log_path, device)
         if problem is not None:
             return None, f"{problem} (ログ : {server.log_path})"
-    summary = summarize(read_events(server.perf_path), first_seq)
+    events = read_events(server.perf_path)
+    summary = summarize_detail(events, first_seq) if detailed else summarize(events, first_seq)
     if summary is None:
         return None, "候補生成の証跡がありません"
     if model_path is not None and summary.inference_count == 0:
@@ -1318,6 +1445,1072 @@ def decode_main(args) -> int:
     return 0 if any(result.medians is not None for result in table.cells.values()) else 1
 
 
+# report : インストール済みの環境を自動検出して計測し、GitHub issueへ貼れるレポートにまとめる
+
+
+@dataclass
+class ReportRun:
+    """
+    @class ReportRun
+    @brief reportの1つの計測 (モデルとデバイスと融合の有無)
+    """
+    row: str                                    # 表の行の見出し (デバイスと融合)
+    model: str                                  # 表の列の見出し (モデル)
+    device: str                                 # 推論に使うデバイス名
+    fusion: str                                 # 融合の状態 (CPU / 融合あり / 融合OFF)
+    model_path: str                             # モデルのパス
+    extra_env: Dict[str, str] = field(default_factory=dict)  # サーバへ追加で渡す環境変数
+    summary: Optional[DetailedSummary] = None   # 集計結果、失敗した場合はNone
+    problem: Optional[str] = None               # 失敗の原因、成功した場合はNone
+    log_path: Optional[str] = None              # サーバのログのパス (失敗時のみ)
+    log_tail: Optional[List[str]] = None        # 失敗した場合のサーバのログの末尾
+    clock_before: Optional[Dict[str, float]] = None  # 計測開始前のCPUとGPUのクロック (MHz)
+    clock_after: Optional[Dict[str, float]] = None   # 計測終了後のCPUとGPUのクロック (MHz)
+
+
+def sanitize_text(text, home=None, user=None):
+    """
+    @brief 文字列からホームディレクトリ・ユーザー名・ホスト名を伏せ字にする
+
+    Args:
+        text: 伏せ字にする文字列
+        home: ホームディレクトリ、Noneの場合はos.path.expanduser("~")
+        user: ユーザー名、Noneの場合はgetpass.getuser()
+
+    Returns:
+        伏せ字にした文字列、NoneはNoneのまま
+    """
+    if text is None:
+        return None
+    result = str(text)
+    home = home or os.path.expanduser("~")
+    try:
+        user = user or getpass.getuser()
+    except (KeyError, OSError):
+        user = ""
+    host = socket.gethostname()
+    tokens = [(home, "<HOME>"), ("$HOME", "<HOME>"), (user, "<USER>")]
+    if len(host) > 3 and host.casefold() not in ("localhost", "localhost.localdomain"):
+        tokens.append((host, "<HOST>"))
+    for token, replacement in tokens:
+        if token:
+            result = result.replace(token, replacement)
+    return result
+
+
+def sanitize_data(value, home=None, user=None):
+    """
+    @brief 辞書・リスト・文字列の全要素を、ホームディレクトリとユーザー名の伏せ字にする
+
+    Args:
+        value: 伏せ字にする値
+        home: ホームディレクトリ、Noneの場合はos.path.expanduser("~")
+        user: ユーザー名、Noneの場合はgetpass.getuser()
+
+    Returns:
+        伏せ字にした値 (辞書とリストは新しいオブジェクト)
+    """
+    if isinstance(value, dict):
+        return {key: sanitize_data(item, home, user) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_data(item, home, user) for item in value]
+    if isinstance(value, str):
+        return sanitize_text(value, home, user)
+    return value
+
+
+def first_existing(paths, is_directory=False):
+    """
+    @brief 候補のパスのうち、最初に実在するものを返す
+
+    Args:
+        paths: 候補のパスのリスト
+        is_directory: Trueの場合はディレクトリを探す (既定はファイル)
+
+    Returns:
+        最初に実在したパス、見つからない場合はNone
+    """
+    check = os.path.isdir if is_directory else os.path.isfile
+    for path in paths:
+        if check(path):
+            return path
+    return None
+
+
+def report_server_candidates(args):
+    """
+    @brief reportが探すhazkey-serverの候補を優先順に返す
+
+    Args:
+        args: コマンドライン引数
+
+    Returns:
+        候補のパスのリスト (存在しないものも含む)
+    """
+    if args.server:
+        return [os.path.abspath(os.path.expanduser(args.server))]
+    candidates = []
+    if args.build_dir:
+        found = find_server(os.path.expanduser(args.build_dir))
+        if found:
+            candidates.append(os.path.abspath(found))
+    for pattern in REPORT_INSTALLED_DIRS:
+        for directory in sorted(glob.glob(pattern)) or [pattern]:
+            candidates.append(os.path.join(directory, "hazkey-community-server"))
+    return candidates
+
+
+def detect_report_server(args):
+    """
+    @brief 候補のうち実在するhazkey-serverを返す
+
+    Args:
+        args: コマンドライン引数
+
+    Returns:
+        実行ファイルのパス、見つからない場合はNone
+    """
+    return first_existing(report_server_candidates(args))
+
+
+def detect_report_dictionary(args):
+    """
+    @brief 変換辞書のディレクトリを決める
+
+    Args:
+        args: コマンドライン引数
+
+    Returns:
+        辞書のディレクトリ、見つからない場合はNone
+    """
+    if args.dictionary:
+        path = os.path.expanduser(args.dictionary)
+        return path if os.path.isdir(path) else None
+    source = os.path.join(REPO_ROOT, "hazkey-server/azooKey_dictionary_storage/Dictionary")
+    return first_existing(list(REPORT_INSTALLED_DICTIONARIES) + [source], is_directory=True)
+
+
+def flatten_lib_dir(libllama_dir, target):
+    """
+    @brief libllamaの共有ライブラリとバックエンドを、1つのディレクトリへsymlinkで集める
+
+    ServerはLD_LIBRARY_PATHとGGML_BACKEND_DIRに同じディレクトリを渡すため、平坦化してから渡す
+    インストール済みの配置はlibllama/とlibllama/backends/に分かれている
+
+    Args:
+        libllama_dir: libllama/のディレクトリ
+        target: symlinkを作るディレクトリ (無ければ作る)
+
+    Returns:
+        作ったsymlinkの数
+    """
+    os.makedirs(target, exist_ok=True)
+    links = {}
+    for directory in (libllama_dir, os.path.join(libllama_dir, "backends")):
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            source = os.path.join(directory, name)
+            if os.path.isdir(source) or not os.path.exists(source):
+                continue
+            destination = os.path.join(target, name)
+            if name not in links and not os.path.lexists(destination):
+                os.symlink(source, destination)
+                links[name] = source
+    return len(links)
+
+
+def resolve_report_lib_dir(args, server_path, work_dir):
+    """
+    @brief llama.cppの共有ライブラリのディレクトリを決める
+
+    Args:
+        args: コマンドライン引数
+        server_path: hazkey-serverの実行ファイル
+        work_dir: 一時ルートの親ディレクトリ
+
+    Returns:
+        共有ライブラリのディレクトリ、見つからない場合はNone
+    """
+    if args.lib_dir:
+        path = os.path.expanduser(args.lib_dir)
+        return path if os.path.isdir(path) else None
+    if args.build_dir:
+        build_bin = os.path.join(os.path.expanduser(args.build_dir), "bin")
+        if glob.glob(os.path.join(build_bin, "libggml*.so*")) or glob.glob(os.path.join(build_bin, "libllama.so*")):
+            return build_bin
+    server_dir = os.path.dirname(os.path.abspath(server_path))
+    if glob.glob(os.path.join(server_dir, "libggml*.so*")) or glob.glob(os.path.join(server_dir, "libllama.so*")):
+        return server_dir
+    libllama = os.path.join(server_dir, "libllama")
+    if os.path.isdir(libllama):
+        target = os.path.join(work_dir, "lib")
+        flatten_lib_dir(libllama, target)
+        return target
+    return None
+
+
+def read_vulkan_summary():
+    """
+    @brief vulkaninfo --summaryからGPUごとの項目を読む
+
+    Returns:
+        GPUごとの辞書のリスト、vulkaninfoが無いまたは失敗した場合はNone
+    """
+    if shutil.which("vulkaninfo") is None:
+        return None
+    try:
+        result = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return parse_vulkaninfo_summary(result.stdout)
+
+
+def parse_vulkaninfo_summary(text):
+    """
+    @brief vulkaninfo --summaryの出力からGPUごとの項目を抜き出す
+
+    Args:
+        text: vulkaninfo --summaryの標準出力
+
+    Returns:
+        GPUごとの辞書のリスト (gpu, deviceName, deviceID, driverName, driverInfo, apiVersion等)
+    """
+    entries = []
+    current = None
+    for line in text.splitlines():
+        header = re.match(r"^\s*(GPU\d+):\s*$", line)
+        if header:
+            current = {"gpu": header.group(1)}
+            entries.append(current)
+            continue
+        item = re.match(r"^\s*(\w+)\s*=\s*(.*?)\s*$", line)
+        if current is not None and item:
+            current[item.group(1)] = item.group(2)
+    return entries
+
+
+def read_mesa_package_version():
+    """
+    @brief VulkanドライバのパッケージからMesaの版を読む
+
+    rpmはmesa-vulkan-drivers、無ければmesa-dri-driversを、dpkgはmesa-vulkan-driversを調べる
+
+    Returns:
+        版とパッケージ名の文字列、取れない場合はNone
+    """
+    candidates = []
+    for package in ("mesa-vulkan-drivers", "mesa-dri-drivers"):
+        candidates.append((["rpm", "-q", "--queryformat", "%{VERSION}-%{RELEASE}", package], package))
+    candidates.append((["dpkg-query", "-W", "-f=${Version}", "mesa-vulkan-drivers"], "mesa-vulkan-drivers"))
+    for command, package in candidates:
+        if shutil.which(command[0]) is None:
+            continue
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        version = result.stdout.strip()
+        if result.returncode == 0 and version:
+            return f"{version} ({package})"
+    return None
+
+
+def read_os_pretty_name():
+    """
+    @brief /etc/os-releaseからOSの名前を読む
+
+    Returns:
+        PRETTY_NAMEの値、読めない場合はカーネルのシステム名
+    """
+    try:
+        with open("/etc/os-release", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"') or "不明"
+    except OSError:
+        pass
+    return os.uname().sysname
+
+
+def format_machine_model(vendor, product):
+    """
+    @brief DMIのベンダー名と製品名を結合し、汎用のプレースホルダを除く
+
+    Args:
+        vendor: sys_vendorの値
+        product: product_nameの値
+
+    Returns:
+        機種名、どちらも使えない場合は不明
+    """
+    placeholders = {
+        "", "unknown", "none", "n/a", "invalid", "not specified", "not available", "default",
+        "to be filled by o.e.m.", "system manufacturer", "system product name", "system version",
+        "default string", "o.e.m.",
+    }
+    parts = []
+    for value in (vendor, product):
+        text = " ".join((value or "").split())
+        if text and text.casefold() not in placeholders:
+            parts.append(text)
+    return " ".join(parts) if parts else "不明"
+
+
+def read_machine_model():
+    """
+    @brief sys_vendorとproduct_nameから機種名を読む
+
+    Returns:
+        機種名、読めない場合は不明
+    """
+    values = []
+    for path in ("/sys/class/dmi/id/sys_vendor", "/sys/class/dmi/id/product_name"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                values.append(f.read())
+        except OSError:
+            values.append("")
+    return format_machine_model(*values)
+
+
+def read_cpu_model():
+    """
+    @brief /proc/cpuinfoからCPUの名前と論理コア数を読む
+
+    Returns:
+        CPUの名前と論理コア数、読めない場合は論理コア数だけ
+    """
+    model = ""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("model name") and not model:
+                    model = line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    count = os.cpu_count() or 0
+    return f"{model or '不明'} ({count}論理コア)"
+
+
+def read_memory_gib():
+    """
+    @brief /proc/meminfoからメモリの総量を読む
+
+    Returns:
+        メモリの総量 (GiB、小数1桁)、読めない場合は不明
+    """
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return f"{int(line.split()[1]) / 1024 / 1024:.1f} GiB"
+    except (OSError, ValueError, IndexError):
+        pass
+    return "不明"
+
+
+def read_power_profile():
+    """
+    @brief powerprofilesctlから電力プロファイルを読む
+
+    Returns:
+        電力プロファイル、コマンドが無いまたは失敗した場合は不明
+    """
+    if shutil.which("powerprofilesctl") is None:
+        return "不明"
+    try:
+        result = subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return "不明"
+    return result.stdout.strip() or "不明"
+
+
+def read_ac_online():
+    """
+    @brief /sys/class/power_supplyからAC電源の接続状況を読む
+
+    Returns:
+        ACに接続していればTrue、バッテリー駆動ならFalse、ACの情報が無ければNone
+    """
+    for path in glob.glob("/sys/class/power_supply/*"):
+        try:
+            with open(os.path.join(path, "type"), encoding="utf-8") as f:
+                if f.read().strip() != "Mains":
+                    continue
+            with open(os.path.join(path, "online"), encoding="utf-8") as f:
+                return f.read().strip() == "1"
+        except OSError:
+            continue
+    return None
+
+
+def read_scaling_governor():
+    """
+    @brief CPUのscaling_governorを読む
+
+    Returns:
+        scaling_governorの値、読めない場合は不明
+    """
+    try:
+        with open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", encoding="utf-8") as f:
+            return f.read().strip() or "不明"
+    except OSError:
+        return "不明"
+
+
+def detect_hazkey_version(server_path):
+    """
+    @brief インストール済みパッケージからhazkeyのバージョンを調べる
+
+    Args:
+        server_path: hazkey-serverの実行ファイル
+
+    Returns:
+        バージョン、分からない場合は不明
+    """
+    queries = []
+    if shutil.which("rpm"):
+        queries.append(["rpm", "-qf", server_path, "--queryformat", "%{VERSION}"])
+        queries.extend(["rpm", "-q", "--queryformat", "%{VERSION}", name]
+                       for name in ("fcitx5-hazkey-community", "hazkey-community-server", "ibus-hazkey-community"))
+    if shutil.which("dpkg-query"):
+        queries.extend(["dpkg-query", "-W", "-f=${Version}", name]
+                       for name in ("fcitx5-hazkey-community", "hazkey-community-server", "ibus-hazkey-community"))
+    for command in queries:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    return "不明"
+
+
+def power_warnings(power_profile, ac_online, loadavg):
+    """
+    @brief 計測値が大きく変わる条件を警告の文にする
+
+    Args:
+        power_profile: 電力プロファイル
+        ac_online: ACに接続していればTrue、バッテリー駆動ならFalse、不明ならNone
+        loadavg: 負荷平均 (1分)
+
+    Returns:
+        警告の文のリスト
+    """
+    warnings = []
+    if ac_online is False:
+        warnings.append("バッテリー駆動で計測しています。AC電源に接続すると計測値が安定します")
+    if power_profile == "power-saver":
+        warnings.append("電力プロファイルがpower-saverです。性能が制限されるため、balancedまたはperformanceを推奨します")
+    if loadavg > LOADAVG_WARNING:
+        warnings.append(f"負荷平均が{loadavg:.1f}と高いです。ほかの重い処理を止めてから計測してください")
+    return warnings
+
+
+def collect_environment(server_path, devices_text, fallback):
+    """
+    @brief レポートに載せる環境情報と警告を集める
+
+    Args:
+        server_path: hazkey-serverの実行ファイル
+        devices_text: 利用できるデバイスの説明
+        fallback: GPUの隔離プローブに失敗してCPU専用になっていればTrue
+
+    Returns:
+        ((項目名, 値) のリスト、警告の文のリスト)
+    """
+    power_profile = read_power_profile()
+    ac_online = read_ac_online()
+    loadavg = os.getloadavg()[0]
+    vulkan = read_vulkan_summary()
+    infos = []
+    if vulkan:
+        infos = sorted({entry.get("driverInfo", "") for entry in vulkan if "Mesa" in entry.get("driverInfo", "")})
+    mesa = ", ".join(infos) if infos else (read_mesa_package_version() or "不明")
+    ac_text = "不明 (ACの情報なし)" if ac_online is None else ("AC接続" if ac_online else "バッテリー駆動")
+    rows = [
+        ("hazkeyのバージョン", detect_hazkey_version(server_path)),
+        ("OS", read_os_pretty_name()),
+        ("機種", read_machine_model()),
+        ("カーネル", os.uname().release),
+        ("CPU", read_cpu_model()),
+        ("メモリ", read_memory_gib()),
+        ("Python", sys.version.split()[0]),
+        ("Mesa", mesa),
+        ("電力プロファイル", power_profile),
+        ("AC電源", ac_text),
+        ("CPUのガバナー", read_scaling_governor()),
+        ("負荷平均 (1分)", f"{loadavg:.2f}"),
+        ("利用できるデバイス", devices_text),
+        ("GPUプローブのフォールバック", "あり (CPUのみで計測)" if fallback else "なし"),
+    ]
+    if vulkan is None:
+        rows.insert(6, ("Vulkan", "vulkaninfo なし"))
+    elif not vulkan:
+        rows.insert(6, ("Vulkan", "GPUの情報を取得できませんでした"))
+    else:
+        for entry in vulkan:
+            details = ", ".join(part for part in (
+                f"deviceID {entry.get('deviceID', '不明')}",
+                entry.get("driverName", ""),
+                entry.get("driverInfo", ""),
+                f"api {entry.get('apiVersion', '不明')}",
+            ) if part)
+            rows.insert(6, (f"Vulkan {entry.get('gpu', 'GPU')}",
+                            f"{entry.get('deviceName', '不明')} ({details})"))
+    warnings = power_warnings(power_profile, ac_online, loadavg)
+    if fallback:
+        warnings.append("GPUのバックエンドの確認に失敗したため、CPUのみで計測しています")
+    return rows, warnings
+
+
+def cpu_clock_stats(frequencies_khz):
+    """
+    @brief CPUの現在のクロック (kHz) の最大値と平均をMHzで求める
+
+    Args:
+        frequencies_khz: CPUごとの現在のクロック (kHz) のリスト
+
+    Returns:
+        {"cpu_max_mhz": 最大, "cpu_avg_mhz": 平均} の辞書、値が無い場合は空の辞書
+    """
+    values = [value / 1000 for value in frequencies_khz if value > 0]
+    if not values:
+        return {}
+    return {"cpu_max_mhz": max(values), "cpu_avg_mhz": sum(values) / len(values)}
+
+
+def read_cpu_clock_mhz():
+    """
+    @brief /sysのscaling_cur_freqからCPUの現在のクロックを読む
+
+    Returns:
+        cpu_clock_statsの辞書、読めない場合は空の辞書
+    """
+    frequencies = []
+    for path in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq"):
+        try:
+            with open(path, encoding="ascii") as f:
+                frequencies.append(int(f.read().strip()))
+        except (OSError, ValueError):
+            continue
+    return cpu_clock_stats(frequencies)
+
+
+def parse_pp_dpm_sclk(text):
+    """
+    @brief AMDのpp_dpm_sclkの出力から、現在選択されているGPUのクロックを読む
+
+    Args:
+        text: pp_dpm_sclkの内容
+
+    Returns:
+        現在のクロック (MHz)、見つからない場合はNone
+    """
+    for line in text.splitlines():
+        if "*" not in line:
+            continue
+        match = re.search(r"(\d+)\s*Mhz", line, re.IGNORECASE)
+        if match:
+            return float(match.group(1))
+    return None
+
+
+def read_gpu_clocks():
+    """
+    @brief /sys/class/drmからGPUの現在のクロックを読む
+
+    Returns:
+        ラベルからクロック (MHz) への辞書、読めない場合は空の辞書
+    """
+    clocks = {}
+    for path in sorted(glob.glob("/sys/class/drm/card[0-9]*/device/pp_dpm_sclk")):
+        card = path.split("/sys/class/drm/", 1)[1].split("/", 1)[0]
+        try:
+            with open(path, encoding="ascii", errors="replace") as f:
+                value = parse_pp_dpm_sclk(f.read())
+        except OSError:
+            continue
+        if value is not None:
+            clocks[f"{card} (pp_dpm_sclk)"] = value
+    for path in sorted(glob.glob("/sys/class/drm/card[0-9]*/device/gt_cur_freq_mhz")):
+        card = path.split("/sys/class/drm/", 1)[1].split("/", 1)[0]
+        try:
+            with open(path, encoding="ascii") as f:
+                value = float(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        clocks[f"{card} (gt_cur_freq_mhz)"] = value
+    return clocks
+
+
+def read_clocks():
+    """
+    @brief 計測の前後に記録するCPUとGPUのクロックを読む
+
+    Returns:
+        CPUの最大・平均とGPUの現在値の辞書 (MHz)
+    """
+    clocks = read_cpu_clock_mhz()
+    clocks.update(read_gpu_clocks())
+    return clocks
+
+
+def read_log_tail(path, line_count=20, max_chars=400):
+    """
+    @brief サーバのログの末尾を読み、長すぎる行を切り詰める
+
+    Args:
+        path: ログのパス
+        line_count: 読む行数
+        max_chars: 1行の長さの上限 (文字数)
+
+    Returns:
+        末尾の行のリスト、読めない場合は理由を1行だけ返す
+    """
+    if not path:
+        return ["(ログのパスがありません)"]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = list(deque(f, maxlen=line_count))
+    except OSError:
+        return ["(ログを読み込めませんでした)"]
+    tail = []
+    for line in lines:
+        text = line.rstrip("\n")
+        if len(text) > max_chars:
+            text = text[:max_chars] + "…"
+        tail.append(text)
+    return tail or ["(ログが空です)"]
+
+
+def extract_log_excerpts(log_paths):
+    """
+    @brief サーバのログから、Vulkanと融合とCPUバックエンドとモデルのバッファの行を抜き出す
+
+    Args:
+        log_paths: サーバのログのパスのリスト
+
+    Returns:
+        抜き出した行のリスト (同じ行は1つにまとめる)
+    """
+    selected = []
+    for path in log_paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    text = line.strip()
+                    if not text or text in selected:
+                        continue
+                    if ((" uma: " in text and " fp16: " in text) or "hazkey fusion self-test" in text
+                            or "hazkey Vulkan DMMV row tuning" in text
+                            or "loaded CPU backend" in text or "libggml-cpu-" in text
+                            or "model buffer size" in text):
+                        selected.append(text)
+        except OSError:
+            continue
+    return selected
+
+
+def resolve_report_models(args):
+    """
+    @brief reportで計測するモデルを決める
+
+    Args:
+        args: コマンドライン引数
+
+    Returns:
+        (表示名, パス) のリスト、存在するモデルだけを返す
+    """
+    if args.model:
+        return resolve_models(args, [])
+    models_dir = os.path.expanduser(args.models_dir)
+    available = [(label, os.path.join(models_dir, name)) for label, name in REPORT_MODELS]
+    available = [(label, path) for label, path in available if os.path.isfile(path)]
+    if not args.quick:
+        return available
+    priority = [entry for entry in available if entry[0] in REPORT_QUICK_PRIORITY]
+    priority.sort(key=lambda entry: REPORT_QUICK_PRIORITY.index(entry[0]))
+    rest = [entry for entry in available if entry[0] not in REPORT_QUICK_PRIORITY]
+    return (priority + rest)[:REPORT_QUICK_MODEL_LIMIT]
+
+
+def build_report_runs(models, devices, available, quick):
+    """
+    @brief 計測する組み合わせ (モデルとデバイスと融合の有無) を作る
+
+    Args:
+        models: (表示名, パス) のリスト
+        devices: 計測するデバイス名のリスト
+        available: デバイス名から説明への辞書
+        quick: --quickの場合はVulkanの融合OFFを省く
+
+    Returns:
+        ReportRunのリスト
+    """
+    runs = []
+    for device in devices:
+        label = device_label(device, available)
+        if device == "CPU":
+            variants = [("CPU", {})]
+        elif quick:
+            variants = [("融合あり", {})]
+        else:
+            variants = [("融合あり", {}), ("融合OFF", dict(REPORT_FUSION_OFF_ENV))]
+        for fusion, extra_env in variants:
+            row = label if device == "CPU" else f"{label} / {fusion}"
+            for model_label, model_path in models:
+                runs.append(ReportRun(row=row, model=model_label, device=device, fusion=fusion,
+                                      model_path=model_path, extra_env=extra_env))
+    return runs
+
+
+def estimate_report_minutes(run_count, reading_count):
+    """
+    @brief 計測にかかる時間を概算する
+
+    Args:
+        run_count: 計測する組み合わせの数
+        reading_count: 1つの組み合わせで入力する読みの数
+
+    Returns:
+        概算の分数
+    """
+    return run_count * REPORT_MINUTES_PER_RUN * max(reading_count, 1) / REPORT_FULL_READINGS
+
+
+def report_format_cell(summary):
+    """
+    @brief 集計結果をレポートの表のセルの形式にする
+
+    Args:
+        summary: DetailedSummary、Noneは計測していないことを表す
+
+    Returns:
+        p50 / 平均 / p90 [ms] と推論の割合の文字列、計測していない場合は -
+    """
+    if summary is None:
+        return "-"
+    return (f"{summary.p50_ms:.1f} / {summary.average_ms:.1f} / {summary.p90_ms:.1f}[ms]"
+            f"<br>(推論 {summary.inference_ratio * 100:.0f}[%])")
+
+
+def format_value_table(rows):
+    """
+    @brief (項目名, 値) のリストを2列のMarkdownの表にする
+
+    Args:
+        rows: (項目名, 値) のリスト
+
+    Returns:
+        Markdownの表の文字列
+    """
+    lines = ["| 項目 | 値 |", "|:---|:---|"]
+    for label, value in rows:
+        text = str(value).replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {label} | {text} |")
+    return "\n".join(lines)
+
+
+def clock_pair_text(before, after, key):
+    """
+    @brief クロックの計測前後の値を、表のセルの形式にする
+
+    Args:
+        before: 計測前のクロックの辞書
+        after: 計測後のクロックの辞書
+        key: 取り出す項目名
+
+    Returns:
+        前→後の文字列、読めない場合は取得できません
+    """
+    before_value = (before or {}).get(key)
+    after_value = (after or {}).get(key)
+    if before_value is None and after_value is None:
+        return "取得できません"
+    left = "取得できません" if before_value is None else f"{before_value:.0f}"
+    right = "取得できません" if after_value is None else f"{after_value:.0f}"
+    return f"{left} → {right}"
+
+
+def format_clock_table(runs, safe=None):
+    """
+    @brief 各計測の前後で記録したCPUとGPUのクロックを表にする
+
+    Args:
+        runs: 計測したReportRunのリスト
+        safe: セルを伏せ字にする関数、Noneの場合はそのまま
+
+    Returns:
+        Markdownの表の文字列、1つも読めない場合は取得できません
+    """
+    safe = safe or (lambda value: value)
+    if not any(run.clock_before or run.clock_after for run in runs):
+        return "取得できません"
+    gpu_keys = []
+    for run in runs:
+        for clocks in (run.clock_before, run.clock_after):
+            for key in (clocks or {}):
+                if not key.startswith("cpu_") and key not in gpu_keys:
+                    gpu_keys.append(key)
+    headers = ["計測", "CPU最大 [MHz]", "CPU平均 [MHz]"] + [safe(f"{key} [MHz]") for key in gpu_keys]
+    lines = ["| " + " | ".join(headers) + " |", "|:---|" + "---:|" * (len(headers) - 1)]
+    for run in runs:
+        cells = [safe(f"{run.row} / {run.model}"),
+                 clock_pair_text(run.clock_before, run.clock_after, "cpu_max_mhz"),
+                 clock_pair_text(run.clock_before, run.clock_after, "cpu_avg_mhz")]
+        cells.extend(clock_pair_text(run.clock_before, run.clock_after, key) for key in gpu_keys)
+        lines.append("| " + " | ".join(safe(cell).replace("|", "\\|") for cell in cells) + " |")
+    return "\n".join(lines)
+
+
+def git_short_commit():
+    """
+    @brief リポジトリの短いコミットを返す
+
+    Returns:
+        短いコミット、gitが無いまたはリポジトリでない場合はNone
+    """
+    try:
+        result = subprocess.run(["git", "-C", REPO_ROOT, "rev-parse", "--short", "HEAD"],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+
+def build_report(rows, warnings, runs, models, log_excerpts, quick, reading_count, json_path=None):
+    """
+    @brief レポートのMarkdownを組み立てる
+
+    Args:
+        rows: 環境情報の (項目名, 値) のリスト
+        warnings: 警告の文のリスト
+        runs: 計測したReportRunのリスト
+        models: 計測した (表示名, パス) のリスト
+        log_excerpts: サーバのログから抜き出した行のリスト
+        quick: --quickで計測したかどうか
+        reading_count: 使った読みの数
+        json_path: 生データの保存先、保存しない場合はNone
+
+    Returns:
+        Markdownのレポートの文字列
+    """
+    home = os.path.expanduser("~")
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):
+        user = ""
+
+    def safe(value):
+        return sanitize_text(value, home, user)
+
+    commit = git_short_commit()
+    lines = ["# hazkey Zenzai 計測レポート", ""]
+    lines.append(f"- 計測日時 : {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    lines.append("- スクリプト : zenzai_benchmark.py" + (f" (commit {commit})" if commit else ""))
+    lines.append(f"- 読み : {reading_count}件" + (" (--quick)" if quick else ""))
+    lines.append("")
+    if warnings:
+        lines.append("## 警告")
+        lines.append("")
+        for warning in warnings:
+            lines.append(f"- {safe(warning)}")
+        lines.append("")
+    lines.append("## 環境")
+    lines.append("")
+    lines.append(format_value_table([(label, safe(value)) for label, value in rows]))
+    lines.append("")
+    lines.append("## 結果")
+    lines.append("")
+    lines.append("セルは p50 / 平均 / p90 [ms] と、候補生成の時間に占める推論の割合")
+    lines.append("")
+    row_labels = []
+    for run in runs:
+        if run.row not in row_labels:
+            row_labels.append(run.row)
+    cells = {(safe(run.row), safe(run.model)): safe(report_format_cell(run.summary)) for run in runs}
+    lines.append(latency_format_table([safe(label) for label in row_labels],
+                                      [safe(label) for label, _ in models], cells))
+    lines.append("")
+    lines.append("### 計測前後のクロック")
+    lines.append("")
+    lines.append(format_clock_table(runs, safe))
+    failures = [run for run in runs if run.problem is not None]
+    if failures:
+        lines.append("")
+        lines.append("## 失敗した組み合わせ")
+        lines.append("")
+        for run in failures:
+            log = (f" (ログ : {safe(run.log_path)})"
+                   if run.log_path and run.log_path not in (run.problem or "") else "")
+            lines.append(f"- {safe(run.row)} / {safe(run.model)} : {safe(run.problem)}{log}")
+            if run.log_tail:
+                lines.append("")
+                lines.append("  ログの末尾:")
+                lines.append("")
+                lines.append("  ```")
+                lines.extend(f"  {safe(line)}" for line in run.log_tail)
+                lines.append("  ```")
+    lines.append("")
+    lines.append("## サーバログの抜粋")
+    lines.append("")
+    lines.append("```")
+    if log_excerpts:
+        lines.extend(safe(line) for line in log_excerpts)
+    else:
+        lines.append("(該当する行がありません)")
+    lines.append("```")
+    if json_path:
+        lines.append("")
+        lines.append(f"生データ : {safe(json_path)}")
+    lines.append("")
+    lines.append("このファイルの内容をそのまま GitHub issue に貼ってください。個人情報は含めていません")
+    lines.append("")
+    lines.append("分かる場合は、次の情報を issue に書き添えてください (自動では取得できません)")
+    lines.append("")
+    lines.append("- メモリの種類・速度・チャネル数 (例: DDR4-2400 デュアルチャネル、LPDDR4x-4266 オンボード)")
+    return "\n".join(lines) + "\n"
+
+
+def print_dependency_help(error):
+    """
+    @brief protocとPythonのprotobufが無い場合の案内を書く
+
+    Args:
+        error: load_protocolが送出した例外
+    """
+    print(f"計測の準備に失敗しました : {error}", file=sys.stderr)
+    print("protobufのコンパイラ (protoc) とPythonのprotobufが必要です", file=sys.stderr)
+    print("  Fedora         : sudo dnf install protobuf-compiler python3-protobuf", file=sys.stderr)
+    print("  openSUSE       : sudo zypper install protobuf-devel python3-protobuf", file=sys.stderr)
+    print("  Debian / Ubuntu: sudo apt install protobuf-compiler python3-protobuf", file=sys.stderr)
+    print("システムのpython3-protobufがprotocと版違いの場合は、仮想環境で pip install protobuf を試してください",
+          file=sys.stderr)
+
+
+def report_main(args):
+    """
+    @brief reportを実行し、GitHub issueへ貼れるMarkdownのレポートを書く
+
+    Args:
+        args: コマンドライン引数
+
+    Returns:
+        終了コード (0 = 計測成功、1 = 失敗した組み合わせがある、2 = 準備の失敗)
+    """
+    server_path = detect_report_server(args)
+    if server_path is None:
+        print("hazkey-serverが見つかりません", file=sys.stderr)
+        for candidate in report_server_candidates(args):
+            print(f"  探した場所 : {sanitize_text(candidate)}", file=sys.stderr)
+        print("インストール済みのパッケージを確認するか、--serverか--build-dirを指定してください", file=sys.stderr)
+        return 2
+    dictionary = detect_report_dictionary(args)
+    if dictionary is None:
+        print("変換辞書が見つかりません", file=sys.stderr)
+        for candidate in list(REPORT_INSTALLED_DICTIONARIES) + [
+                os.path.join(REPO_ROOT, "hazkey-server/azooKey_dictionary_storage/Dictionary")]:
+            print(f"  探した場所 : {sanitize_text(candidate)}", file=sys.stderr)
+        print("--dictionaryで辞書のディレクトリを指定してください", file=sys.stderr)
+        return 2
+    print(f"hazkey-server : {sanitize_text(server_path)}", file=sys.stderr)
+    print(f"辞書 : {sanitize_text(dictionary)}", file=sys.stderr)
+    work_dir = tempfile.mkdtemp(prefix="hzrep-")
+    # --keepのときは成功時も残し、失敗時は下でkeep_dirをtrueにして残す
+    keep_dir = bool(args.keep)
+    try:
+        lib_dir = resolve_report_lib_dir(args, server_path, work_dir)
+        if lib_dir is None:
+            print("llama.cppの共有ライブラリが見つかりません (--lib-dirで指定してください)", file=sys.stderr)
+            return 2
+        args.lib_dir = lib_dir
+        args.dictionary = dictionary
+        try:
+            pb = load_protocol(os.path.join(work_dir, "protocol"))
+        except (RuntimeError, subprocess.CalledProcessError) as error:
+            print_dependency_help(error)
+            return 2
+        readings = load_readings(args.readings)
+        limit = args.limit_readings or (REPORT_QUICK_READINGS if args.quick else 0)
+        if limit > 0:
+            readings = readings[:limit]
+        models = resolve_report_models(args)
+        if not models:
+            print("計測できるモデルがありません", file=sys.stderr)
+            print("設定GUIの[AI]タブからモデルをダウンロードするか、--modelでggufを指定してください", file=sys.stderr)
+            return 2
+
+        warn_high_load()
+        probe_details = {}
+        devices, available = select_devices(pb, args, server_path, work_dir, probe_details)
+        runs = build_report_runs(models, devices, available, args.quick)
+        print(f"計測 : {len(runs)}通り (モデル{len(models)}件 × デバイス{len(devices)}件、読み{len(readings)}件)",
+              file=sys.stderr)
+        print(f"概算 : {estimate_report_minutes(len(runs), len(readings)):.0f}分", file=sys.stderr)
+
+        failed = False
+        log_paths = []
+        for number, run in enumerate(runs, 1):
+            root = os.path.join(work_dir, f"run{number}")
+            print(f"[{number}/{len(runs)}] {run.row} / {run.model}", file=sys.stderr)
+            run.clock_before = read_clocks()
+            try:
+                summary, problem = latency_run_one(pb, args, server_path, readings, run.model_path,
+                                                   run.device, root, extra_env=run.extra_env, detailed=True)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                summary, problem = None, f"計測に失敗しました : {error}"
+            run.clock_after = read_clocks()
+            run.summary = summary
+            run.problem = problem
+            log_paths.append(os.path.join(root, "server.log"))
+            if problem is not None:
+                failed = True
+                run.log_path = os.path.join(root, "server.log")
+                run.log_tail = read_log_tail(run.log_path)
+                print(f"  失敗 : {problem}", file=sys.stderr)
+
+        devices_text = ", ".join(f"{name} ({desc})" for name, desc in available.items()) or "CPU"
+        rows, warnings = collect_environment(server_path, devices_text, bool(probe_details.get("fallback")))
+        log_excerpts = extract_log_excerpts(log_paths)
+        json_path = None
+        if args.json:
+            json_path = os.path.abspath(os.path.expanduser(args.json))
+        report = build_report(rows, warnings, runs, models, log_excerpts, args.quick, len(readings), json_path)
+        output = os.path.abspath(os.path.expanduser(args.output))
+        os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(report)
+        if json_path:
+            payload = {
+                "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                "script_commit": git_short_commit(),
+                "quick": args.quick,
+                "readings": len(readings),
+                "environment": rows,
+                "warnings": warnings,
+                "runs": [asdict(run) for run in runs],
+                "log_excerpts": log_excerpts,
+            }
+            with open(json_path, "w", encoding="utf-8") as f:
+                json.dump(sanitize_data(payload), f, ensure_ascii=False, indent=2)
+        print(report, end="")
+        print(f"レポートを書き出しました : {output}", file=sys.stderr)
+        if failed:
+            keep_dir = True
+            print(f"失敗した計測のログを残しました : {sanitize_text(work_dir)}", file=sys.stderr)
+        elif keep_dir:
+            print(f"ログと証跡を残しました : {sanitize_text(work_dir)}", file=sys.stderr)
+        return 1 if failed else 0
+    finally:
+        if not keep_dir:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
 # コマンドライン
 
 
@@ -1332,7 +2525,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         解釈した引数、サブコマンドを実行する関数をfuncに持つ
     """
     parser = argparse.ArgumentParser(description="候補生成の所要時間とニューラル推論 (Zenzai) の性能を計測する")
-    subparsers = parser.add_subparsers(dest="command", required=True, metavar="{latency,long-reading,cpu-decode}")
+    subparsers = parser.add_subparsers(dest="command", required=True,
+                                       metavar="{latency,long-reading,cpu-decode,report}")
 
     description = "候補生成1回あたりの平均所要時間とニューラル推論の割合を計測する"
     latency = subparsers.add_parser("latency", help=description, description=description)
@@ -1374,6 +2568,32 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="logitsの要求範囲 (既定: auto。再帰型モデルはlast、それ以外はallをhazkey-decode-benchが選ぶ)",
     )
     decode.set_defaults(func=decode_main)
+
+    description = "インストール済みの環境を自動検出して計測し、GitHub issueへ貼れるMarkdownのレポートを作る"
+    report = subparsers.add_parser("report", help=description, description=description)
+    report.add_argument("--build-dir", help="CMakeのビルドディレクトリ (指定時はその配下のサーバを優先)")
+    report.add_argument("--server", help="hazkey-serverの実行ファイル (既定はインストール先から探す)")
+    report.add_argument("--lib-dir", help="llama.cppの共有ライブラリの場所 (既定はサーバの隣のlibllama)")
+    report.add_argument("--dictionary", help="変換辞書のディレクトリ (既定はインストール先から探す)")
+    report.add_argument("--models-dir", default=os.path.expanduser(DEFAULT_MODELS_DIR))
+    report.add_argument("--model", action="append", default=[],
+                        help="計測するモデルのファイル (複数指定可、既定はモデルディレクトリにある既定の候補)")
+    report.add_argument("--devices", help="計測するデバイス名をカンマ区切りで指定 (既定はサーバが利用できる全デバイス)")
+    report.add_argument("--readings", default=os.path.join(HERE, "readings.tsv"))
+    report.add_argument("--limit-readings", type=int, default=0, help="使う読みの数 (0は全件、動作確認用)")
+    report.add_argument("--warmup", type=int, default=LATENCY_WARMUP)
+    report.add_argument("--interval-ms", type=float, default=LATENCY_INTERVAL_MS)
+    report.add_argument("--infer-limit", type=int, default=LATENCY_INFER_LIMIT)
+    report.add_argument("--topic", default=LATENCY_TOPIC)
+    report.add_argument("--style", default=LATENCY_STYLE)
+    report.add_argument("--preference", default=LATENCY_PREFERENCE)
+    report.add_argument("--quick", action="store_true",
+                        help="先頭40読み・最大3モデル・融合OFFの省略で短時間にする")
+    report.add_argument("--output", default=REPORT_DEFAULT_OUTPUT,
+                        help="レポートの保存先 (既定: ~/hazkey-benchmark-report.md)")
+    report.add_argument("--json", help="生データをJSONで保存するファイル")
+    report.add_argument("--keep", action="store_true", help="一時ルート (ログと証跡) を残す")
+    report.set_defaults(func=report_main)
 
     args = parser.parse_args(argv)
     if args.command == "cpu-decode" and (args.threads < 1 or args.iters < 1):

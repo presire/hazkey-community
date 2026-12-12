@@ -492,6 +492,164 @@ CPUバックエンドは、起動時にCPUの命令セットに合う実装 (SSE
 
 <br>
 
+### 計測結果の報告 (report)
+
+インストール済みのパッケージで計測して、結果を開発者へ報告するためのサブコマンドです。  
+環境情報 (CPU・GPU・Mesaのバージョン・電力の状態) とCPUと全てのVulkanデバイスの`latency`を1回で計測して、  
+Markdownのレポートを出力します。  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
+```
+
+| オプション | 内容 |
+|:---|:---|
+| `--quick` | 短時間版<br>(先頭40読み・最大3モデル・融合OFFの計測を省略) |
+| `--output FILE` | レポートの保存先<br>(デフォルト：`~/hazkey-benchmark-report.md`) |
+| `--json FILE` | 生の計測値を保存 |
+| `--model FILE` | 計測するモデル (複数指定可)<br><br>省略時は下記の候補のうち、<br>`~/.local/share/hazkey-community/zenzai/models`にあるもの |
+| `--devices CPU,Vulkan0` | 計測するデバイス<br>(カンマ区切り。省略時はCPUと全てのVulkanデバイス) |
+| `--keep` | 計測に使用した一時ディレクトリ (サーバのログと証跡) を残す |
+
+<br>
+
+- ソースツリー (`hazkey-server/benchmark/`と`protocol/`) が必要です。  
+  サーバ・ライブラリ・辞書は、インストール済みのパッケージから自動で検出します。  
+  
+  Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
+  (インストール方法は、[README.md](../README.md#ベンチマーク)を参照)  
+- 所要時間は、計測するモデルとデバイスの数で決まります。  
+  `--quick`は、CPUと全てのVulkanデバイスで最大3モデルを40読みずつ計測します。  
+  `--quick`なしは、全てのモデルを135読みずつ、Vulkanは融合OFFも計測します。  
+  
+  | 計測機 | 構成 | 所要時間 |
+  |:---|:---|:---|
+  | Ryzen 9 9900X (iGPUとRX 550) | `--quick` (3デバイス×3モデル = 9通り) | 約3分40秒 |
+  | Core i7-8550U (UHD 620) | `--quick` (2デバイス×3モデル = 6通り) | 約3分45秒 |
+  | Ryzen 9 9900X (iGPUとRX 550) | `--quick`なし (5モデル・25通り) | 約20分 |
+  
+  GPUが遅い機種ほど、1通りあたりの時間が延びます。  
+  `--quick`なしでモデルが多い環境では、30分を超える場合があります。  
+  
+  実行中は、標準エラーに進捗 (`[3/9]`等) が表示されます。  
+- 計測の前に、設定画面の[AI]タブでモデルを1つ以上ダウンロードしてください。  
+  `--model`を省略した場合の候補は、  
+  `zenz-v3.2-small`・`zenz-v3.2-xsmall`・`jinen-v2-small` / `jinen-v2-xsmall` (Q4_K_M・Q5_K_M・Q8_0・f16)・`Nagamochi Stage2 (Q5_K_M)`です。  
+  
+  これら以外のモデルは、`--model`で指定します。  
+- Vulkanのデバイスは、融合あり (既定) と融合OFF (`GGML_VK_DISABLE_FUSION=1`) の両方を計測します。  
+  `--quick`を付けると、融合OFFの計測を省略します。  
+- AC電源に接続し、電力プロファイルを`balanced`または`performance`にして、他の重い処理を止めてから実行してください。  
+  バッテリー駆動・`power-saver`・高負荷・GPUのバックエンドの確認に失敗してCPUのみになった場合は、レポートの冒頭に警告が出ます。  
+- レポートには、次の情報が含まれます。  
+  - 環境 (hazkeyのバージョン・OS・機種・カーネル・CPU・メモリ容量・GPUの名称とdeviceID・Mesaのバージョン・電力の状態)  
+  - モデルとデバイスごとの所要時間 (p50・平均・p90) と、推論が占める割合  
+  - 計測前後のCPU / GPUのクロック  
+  - サーバのログの抜粋 (Vulkanのデバイス情報・融合の自己検査・CPUバックエンド・Intel Gen9の行数調整の判定・モデルのバッファ)  
+- 環境の各項目は、次の判断に使用します。  
+  
+  | 項目 | 用途 |
+  |:---|:---|
+  | CPUの型番 | CPUバックエンドの基準<br>末尾の記号 (U・H等) で電力枠の目安が分かる |
+  | GPUの名称とdeviceID | Vulkanの高速化の対象か<br>(Intel Gen9の行数調整などは、deviceIDの許可リストで判定) |
+  | Mesaのバージョン | ドライバの違いによる差の切り分け |
+  | 電力プロファイル・ガバナー・AC電源・クロック | 計測値が性能を出せる状態で得られたか |
+  | メモリ容量 | 参考 (容量そのものの影響は小さい) |
+  | 機種 | 結果が極端に遅い時の補助<br>電力設計・冷却・メモリの実装 (オンボードか差し替え式か) を仕様から調べるために使用する |
+  
+  筐体の種類やマザーボードの詳細な項目は、個別には取得しません。  
+  自作PCでは、`機種`にマザーボードのベンダー名と型番が入る場合があります。  
+- GPUのdeviceIDとAPIのバージョンは、`vulkaninfo`コマンド (`vulkan-tools`パッケージ) で取得します。  
+  無い場合、環境表のVulkanの行は「vulkaninfo なし」になりますが、計測は動き、GPUの名称などはサーバのログの抜粋に載ります。  
+  Mesaのバージョンも`vulkaninfo`から取得し、無い場合はパッケージ (`mesa-vulkan-drivers`) から取得します。  
+  このパッケージが無いディストリビューション (openSUSEなど) では、Mesaは「不明」になります。  
+- 計測に失敗した組み合わせは、レポートの「失敗した組み合わせ」の節に、原因とサーバのログの末尾20行が載ります。  
+  サーバのログを含む一時ディレクトリ (`/tmp/hzrep-*`) は、失敗があったとき、または`--keep`を指定したときに削除せずに残し、標準エラーにそのパスを表示します。  
+- レポートでは、ホームディレクトリのパス・ユーザー名・ホスト名を、`<HOME>`・`<USER>`・`<HOST>`へ置き換えます。  
+  機種は`/sys/class/dmi/id/`の`sys_vendor`と`product_name`だけを読み、シリアル番号などは読みません。  
+  レポートの内容は、GitHubのissueへ貼り付けてください。  
+  貼り付ける前に、失敗したログの末尾やパスに、公開したくない情報が含まれていないか確認してください。  
+- メモリの種類・速度・チャネル数 (例: DDR4-2400のデュアルチャネル) は、一般ユーザの権限では取得できません。  
+  分かる場合は、issueへ書き添えてください。  
+  iGPUはメモリ帯域の影響を強く受けるため、シングルチャネルかデュアルチャネルかは重要です。  
+
+<br>
+
+レポートの例を次に示します。  
+
+> [!NOTE]
+> `--devices CPU --limit-readings 5 --model zenz-v3.2-small.gguf`で計測した例です。  
+> 通常は、モデル名に`.gguf`が付かず、読みは`--quick`で40件になります。  
+> Vulkanのデバイスとモデルごとの列・行も増えます。  
+> 
+> Hazkey Communityのバージョンは、サーバをパッケージから検出できないと「不明」になります。  
+
+<br>
+
+````markdown
+# hazkey Zenzai 計測レポート
+
+- 計測日時 : 2026-12-12 20:10
+- スクリプト : zenzai_benchmark.py (commit e5f6c56)
+- 読み : 5件 (--quick)
+
+## 環境
+
+| 項目 | 値 |
+|:---|:---|
+| Hazkey Communityのバージョン | 不明 |
+| OS | SUSE Linux Enterprise Server 16.0 |
+| 機種 | Micro-Star International Co., Ltd. MS-7E51 |
+| カーネル | 6.12.0-160000.42-default |
+| CPU | AMD Ryzen 9 9900X 12-Core Processor (24論理コア) |
+| メモリ | 60.2 GiB |
+| Vulkan GPU0 | AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (deviceID 0x13c0, radv, Mesa 24.3.3, api 1.3.296) |
+| Python | 3.13.16 |
+| Mesa | Mesa 24.3.3 |
+| 電力プロファイル | balanced |
+| AC電源 | 不明 (ACの情報なし) |
+| CPUのガバナー | powersave |
+| 負荷平均 (1分) | 0.67 |
+| 利用できるデバイス | Vulkan0 (AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)), CPU (AMD Ryzen 9 9900X 12-Core Processor) |
+| GPUプローブのフォールバック | なし |
+
+## 結果
+
+各セルは、p50 / 平均 / p90 [ms]と候補生成の時間に占める推論の割合です。  
+
+| 構成 | zenz-v3.2-small.gguf |
+|:---|---:|
+| CPU | 3.4 / 4.2 / 9.1[ms]<br>(推論 41[%]) |
+
+### 計測前後のクロック
+
+| 計測 | CPU最大 [MHz] | CPU平均 [MHz] |
+|:---|---:|---:|
+| CPU / zenz-v3.2-small.gguf | 614 → 614 | 614 → 614 |
+
+## サーバログの抜粋
+
+```
+ggml_vulkan: 0 = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (radv) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 65536 | int dot: 1 | matrix cores: none
+load_backend: loaded CPU backend from /tmp/hzrep-XXXXXXXX/lib/libggml-cpu-zen4.so
+load_tensors:   CPU_Mapped model buffer size =    70.26 MiB
+```
+
+<ins>このファイルの内容を、GitHub Issueに添付してください。</ins>  
+<ins>個人情報は一切含めておりません。</ins>  
+
+ユーザ自身が分かる場合は、次の情報をGitHub Issueに書き添えていただければ幸いです。  
+(自動取得不可)  
+
+- メモリの種類・速度・チャネル数 (例: DDR4-2400デュアルチャネル、LPDDR4x-4266オンボード)  
+````
+
+- 計測前後のクロックの表は、計測中にCPU / GPUのクロックが上がっていたかを確認するためのものです。  
+  `scaling_cur_freq`等は瞬時値のため、計測の前後に待機状態へ戻っていると低い値になります。  
+  電力プロファイルとガバナーの設定と合わせて読んでください。  
+
+<br>
+
 ### GPU / iGPUの対応状況
 
 llama.cppのVulkanバックエンドは、Vulkan 1.2に加えて、16ビットストレージ (`storageBuffer16BitAccess`) を必要とします。  
