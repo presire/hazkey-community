@@ -39,12 +39,37 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 > [!IMPORTANT]  
 > **ソフトウェア設計書**  
 > 
-> ・[変換フロー設計書](./specifications/Conversion_Flow/%5B変換フロー設計書%5DHazkey_Community.xlsx):   
->   サーバの要求処理、変換候補の生成、Zenzaiの評価、候補の確定・学習までの処理の流れ  
-> ・[ファイルフォーマット定義書](./specifications/File_Format_Definition/%5Bファイルフォーマット定義書%5DHazkey_Community.xlsx):  
->   設定ファイル・ユーザ辞書・IPC電文・辞書・学習データの形式  
-> ・[機能概要書](./specifications/xxx/%5B機能概要書%5DHazkey_Community.xlsx):  
->   作成中... (機能概要、画面遷移、データフローダイアグラム (DFD)、状態遷移、モックアップ、画面処理定義、項目一覧)  
+> - [通信インターフェース定義書](./specifications/Communication_Interface/%5B通信インターフェース定義書%5DHazkey_Community.xlsx):  
+>   - IPC (Unixドメインソケット) の接続仕様  
+>   - 要求/応答電文・シーケンス  
+>   - ニューラル変換モデルの取得 (HTTPS)  
+>   - Fcitx 5アドオンAPI  
+>   - IBusエンジン接続 (D-Bus)  
+>   - プロセス起動の仕様  
+> - [ファイルフォーマット定義書](./specifications/File_Format_Definition/%5Bファイルフォーマット定義書%5DHazkey_Community.xlsx):  
+>   - 設定ファイル  
+>   - ユーザ辞書  
+>   - 入力表 / キーマップ  
+>   - IPC電文  
+>   - 辞書  
+>   - 学習データ  
+>   - 訂正履歴  
+>   - ニューラル変換モデル  
+>   - Fcitx 5 / IBus連携ファイルの形式  
+> - [変換フロー設計書](./specifications/Conversion_Flow/%5B変換フロー設計書%5DHazkey_Community.xlsx):   
+>   - サーバの要求処理  
+>   - 変換候補の生成  
+>   - ニューラル変換の評価  
+>   - 候補の確定  
+>   - 学習までの処理の流れ  
+> - [機能概要書](./specifications/xxx/%5B機能概要書%5DHazkey_Community.xlsx):  
+>   作成中...  
+>   - 機能概要  
+>   - 画面遷移  
+>   - データフローダイアグラム (DFD)  
+>   - モックアップ  
+>   - 画面処理定義  
+>   - 項目一覧  
 
 <br>
 
