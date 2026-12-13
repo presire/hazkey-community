@@ -36,6 +36,10 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertEqual(normalized.numSuggestions, 3)
         XCTAssertEqual(normalized.numCandidatesPerPage, 9)
         XCTAssertEqual(normalized.zenzaiInferLimit, 10)
+        XCTAssertTrue(normalized.hasZenzaiGpuKeepalive)
+        XCTAssertFalse(normalized.zenzaiGpuKeepalive)
+        XCTAssertTrue(normalized.hasZenzaiGpuKeepaliveSeconds)
+        XCTAssertEqual(normalized.zenzaiGpuKeepaliveSeconds, 3)
     }
 
     /// 半角かな候補のconverterオプションは明示的なプロファイル設定を保持する
@@ -72,9 +76,15 @@ final class ConfigValidationTests: XCTestCase {
         unknownEnum.autoConvertMode = .UNRECOGNIZED(99)
         var invalidNumber = HazkeyServerConfig.genDefaultConfig()
         invalidNumber.zenzaiInferLimit = 101
+        var zeroKeepaliveSeconds = HazkeyServerConfig.genDefaultConfig()
+        zeroKeepaliveSeconds.zenzaiGpuKeepaliveSeconds = 0
+        var tooLongKeepaliveSeconds = HazkeyServerConfig.genDefaultConfig()
+        tooLongKeepaliveSeconds.zenzaiGpuKeepaliveSeconds = 61
 
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(unknownEnum))
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(invalidNumber))
+        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(zeroKeepaliveSeconds))
+        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(tooLongKeepaliveSeconds))
     }
 
     /// UIの両端を含む数値の上下限を保持し、空のSetConfigリストは拒否する
@@ -84,17 +94,21 @@ final class ConfigValidationTests: XCTestCase {
         minimum.autoConvertMinChars = 1
         minimum.numCandidatesPerPage = 1
         minimum.zenzaiInferLimit = 1
+        minimum.zenzaiGpuKeepaliveSeconds = 1
         var maximum = HazkeyServerConfig.genDefaultConfig()
         maximum.numSuggestions = 10
         maximum.autoConvertMinChars = 10
         maximum.numCandidatesPerPage = 10
         maximum.zenzaiInferLimit = 100
+        maximum.zenzaiGpuKeepaliveSeconds = 60
 
         let normalized = try HazkeyServerConfig.normalizeProfiles([minimum, maximum])
 
         XCTAssertEqual(normalized.count, 2)
         XCTAssertEqual(try XCTUnwrap(normalized.first).numSuggestions, 1)
+        XCTAssertEqual(try XCTUnwrap(normalized.first).zenzaiGpuKeepaliveSeconds, 1)
         XCTAssertEqual(try XCTUnwrap(normalized.last).zenzaiInferLimit, 100)
+        XCTAssertEqual(try XCTUnwrap(normalized.last).zenzaiGpuKeepaliveSeconds, 60)
         XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfiles([]))
     }
 
@@ -431,6 +445,35 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertTrue(normalizedMissing.hasZenzaiCpuTiledMatmul)
         XCTAssertFalse(normalizedMissing.zenzaiCpuTiledMatmulEffective)
         XCTAssertTrue(normalizedEnabled.zenzaiCpuTiledMatmulEffective)
+    }
+
+    /// GPUのスリープ防止を無効にしても明示的な間隔は保持される
+    ///
+    /// 間隔を消すとGPUを選び直したときに利用者の設定が失われるため、無効のままでも保存する
+    func testNormalizeProfileKeepsExplicitGpuKeepaliveSecondsWhileDisabled() throws {
+        var profile = HazkeyServerConfig.genDefaultConfig()
+        profile.zenzaiGpuKeepalive = false
+        profile.zenzaiGpuKeepaliveSeconds = 30
+
+        let normalized = try HazkeyServerConfig.normalizeProfile(profile)
+
+        XCTAssertFalse(normalized.zenzaiGpuKeepaliveEffective)
+        XCTAssertEqual(normalized.zenzaiGpuKeepaliveSeconds, 30)
+        XCTAssertEqual(normalized.zenzaiGpuKeepaliveSecondsEffective, 30)
+    }
+
+    /// 正規化前の範囲外のスリープ防止の間隔はllama.cppへ渡す前に既定の3秒へ丸める
+    func testZenzaiGpuKeepaliveSecondsEffectiveFallsBackToDefault() {
+        var profile = Hazkey_Config_Profile()
+        profile.zenzaiGpuKeepaliveSeconds = 61
+
+        XCTAssertEqual(profile.zenzaiGpuKeepaliveSecondsEffective, 3)
+
+        profile.zenzaiGpuKeepaliveSeconds = 0
+        XCTAssertEqual(profile.zenzaiGpuKeepaliveSecondsEffective, 3)
+
+        profile.clearZenzaiGpuKeepaliveSeconds()
+        XCTAssertEqual(profile.zenzaiGpuKeepaliveSecondsEffective, 3)
     }
 
     /// アラインメント区切りの明示的な有効化は保存と読み直しの往復後も保持される

@@ -264,6 +264,18 @@ message Profile {
     // - Note: デフォルトはOFF。有効時はAVX2のCPUで32列以上、それ以外のCPUで16列以上の一括推論に使用する
     // - Note: GPU (Vulkan)、ARM64、AVXの無いCPUでは効果が無い
     optional bool zenzai_cpu_tiled_matmul = 137;
+
+    // ニューラル変換に使用するGPU (Vulkan) をスリープさせないかどうか
+    //
+    // - Note: デフォルトはOFF。デバイスにVulkanのGPUを選択している時のみ有効
+    // - Note: 環境変数GGML_VK_KEEPALIVE (正の値) を設定している場合は、この設定に関わらず常に有効
+    optional bool zenzai_gpu_keepalive = 138;
+
+    // GPUをスリープさせないために叩く間隔 (秒)
+    //
+    // - Note: デフォルトは3秒。範囲は1〜60秒
+    // - Note: GPUがスリープするまでの時間 (例: Radeon RX 550では5秒) より短くする
+    optional int32 zenzai_gpu_keepalive_seconds = 139;
 }
 
 // リクエスト用メッセージ

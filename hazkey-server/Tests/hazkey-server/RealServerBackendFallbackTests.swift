@@ -325,6 +325,14 @@ final class RealServerBackendFallbackTests: XCTestCase {
             "after setConfig zenzaiBackendDeviceName="
                 + "\(String(describing: applied.profiles.first?.zenzaiBackendDeviceName))")
         XCTAssertTrue(
+            applied.profiles.first?.zenzaiGpuKeepalive ?? false,
+            "after setConfig zenzaiGpuKeepalive="
+                + "\(String(describing: applied.profiles.first?.zenzaiGpuKeepalive))")
+        XCTAssertFalse(
+            appliedLog.contains("keepalive 3s on"),
+            "the log added after setConfig enables keepalive; tail:\n"
+                + session.serverLogTail(lines: 40))
+        XCTAssertTrue(
             applied.zenzaiGpuProbeFallback,
             "after setConfig zenzaiGpuProbeFallback=\(applied.zenzaiGpuProbeFallback) "
                 + "availableZenzaiBackendDevices=\(appliedNames)")
@@ -428,6 +436,8 @@ final class RealServerBackendFallbackTests: XCTestCase {
         profile.useRichSuggestion = false
         profile.zenzaiEnable = true
         profile.zenzaiBackendDeviceName = device
+        // GPUのスリープ防止を有効にしても、CPUへの縮退が変わらないことを確かめる
+        profile.zenzaiGpuKeepalive = true
         profile.zenzaiRightContext = false
         profile.zenzaiAlignmentSeparator = false
         profile.useTypoCorrection = false

@@ -399,6 +399,8 @@ struct CheckboxDefaults {
     static constexpr bool ZENZAI_ALIGNMENT_SEPARATOR = false;
     /** @brief ZenzaiのCPU一括行列積 (tiled) を使用しない既定値 */
     static constexpr bool ZENZAI_CPU_TILED_MATMUL = false;
+    /** @brief ZenzaiのGPUスリープ防止を使用しない既定値 */
+    static constexpr bool ZENZAI_GPU_KEEPALIVE = false;
     /** @brief Zenzaiのカスタム重みを使用しない既定値 */
     static constexpr bool USE_ZENZAI_CUSTOM_WEIGHT = false;
     /** @brief 半角カタカナ変換を使用しない既定値 */
@@ -446,6 +448,8 @@ struct SpinboxDefaults {
     static constexpr int NUM_CANDIDATES_PER_PAGE = 10;
     /** @brief Zenzai推論制限の既定値 */
     static constexpr int ZENZAI_INFERENCE_LIMIT = 100;
+    /** @brief ZenzaiのGPUスリープ防止を叩く間隔 (秒) の既定値 */
+    static constexpr int ZENZAI_GPU_KEEPALIVE_SECONDS = 3;
 };
 }  // namespace ConfigDefs
 

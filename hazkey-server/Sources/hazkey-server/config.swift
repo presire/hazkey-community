@@ -541,6 +541,8 @@ class HazkeyServerConfig {
         newConf.zenzaiRightContext = false
         newConf.zenzaiAlignmentSeparator = false
         newConf.zenzaiCpuTiledMatmul = false
+        newConf.zenzaiGpuKeepalive = false
+        newConf.zenzaiGpuKeepaliveSeconds = 3
         newConf.specialConversionMode = Hazkey_Config_Profile.SpecialConversionMode.with {
             $0.commaSeparatedNumber = true
             $0.mailDomain = true
@@ -698,6 +700,9 @@ class HazkeyServerConfig {
         }
 
         configRevision &+= 1
+
+        // ニューラル変換を無効にした場合も次の推論を待たずに解除する
+        applyGPUKeepalive()
     }
 
     /// config.jsonを保存する
@@ -899,12 +904,14 @@ class HazkeyServerConfig {
     /// - 拡張絵文字
     /// - [use_address_dictionary]
     /// - [use_engineering_dictionary]
+    /// - GPUのスリープ防止 ([zenzai_gpu_keepalive] と [zenzai_gpu_keepalive_seconds])
     ///
     /// 範囲検査を以下に示す
     /// - 候補提案数
     /// - 自動変換最小文字数
     /// - 候補表示件数が1〜10
     /// - 推論上限が1〜100である
+    /// - スリープ防止の間隔が1〜60秒である
     ///
     /// - Parameter profile: 検証対象のプロファイル
     /// - Returns: 正規化済みプロファイルを返す
@@ -985,12 +992,21 @@ class HazkeyServerConfig {
         if !normalized.hasZenzaiCpuTiledMatmul {
             normalized.zenzaiCpuTiledMatmul = defaults.zenzaiCpuTiledMatmul
         }
+        if !normalized.hasZenzaiGpuKeepalive {
+            normalized.zenzaiGpuKeepalive = defaults.zenzaiGpuKeepalive
+        }
+        // 明示した間隔はCPU選択時や無効時も保持する (次にGPUを選んだときに使う)
+        if !normalized.hasZenzaiGpuKeepaliveSeconds {
+            normalized.zenzaiGpuKeepaliveSeconds = defaults.zenzaiGpuKeepaliveSeconds
+        }
 
         try validateEnums(normalized)
         try validateRange(normalized.numSuggestions, field: "numSuggestions", range: 1...10)
         try validateRange(normalized.autoConvertMinChars, field: "autoConvertMinChars", range: 1...10)
         try validateRange(normalized.numCandidatesPerPage, field: "numCandidatesPerPage", range: 1...10)
         try validateRange(normalized.zenzaiInferLimit, field: "zenzaiInferLimit", range: 1...100)
+        try validateRange(
+            normalized.zenzaiGpuKeepaliveSeconds, field: "zenzaiGpuKeepaliveSeconds", range: 1...60)
         return normalized
     }
 
@@ -1648,6 +1664,7 @@ class HazkeyServerConfig {
         zenzaiModelPath = resolveActiveZenzaiModelPath()
         self.zenzaiAvailable = (ggmlBackendDevices.count > 0) && (zenzaiModelPath != nil)
         applyCPUTiledMatmul()
+        applyGPUKeepalive()
     }
 
     /// CPUの一括行列積 (tiled) の設定をllama.cppへ反映する
@@ -1663,6 +1680,32 @@ class HazkeyServerConfig {
         let enabled = currentProfile.zenzaiCpuTiledMatmulEffective
         let applied = setGGMLCPUTiledMatmul(enabled)
         hazkeyLog("[hazkey] CPU tiled matmul: enabled=\(enabled), applied=\(applied)")
+    }
+
+    /// GPUのスリープ防止の設定をllama.cppへ反映する
+    ///
+    /// 利用者の設定[zenzai_gpu_keepalive]と[zenzai_gpu_keepalive_seconds]の実効値を渡す
+    ///
+    /// - Note: 対象は選択中のデバイスがVulkanのときだけとし、それ以外では解除する
+    /// - Note: 環境変数[GGML_VK_KEEPALIVE]が指定されている場合はllama.cpp側が優先する
+    private func applyGPUKeepalive() {
+        guard !ggmlBackendDevices.isEmpty else {
+            return
+        }
+        let configuredName = currentProfile.zenzaiBackendDeviceName
+        let selectedName = configuredName.isEmpty ? "CPU" : configuredName
+        let targetsVulkan = ggmlBackendDevices.contains {
+            $0.name == selectedName && $0.name.hasPrefix("Vulkan")
+        }
+        let canApply =
+            zenzaiAvailable && currentProfile.zenzaiEnable
+            && currentProfile.zenzaiGpuKeepaliveEffective
+        guard canApply && targetsVulkan else {
+            setGGMLVulkanKeepalive(device: "", seconds: 0)
+            return
+        }
+        setGGMLVulkanKeepalive(
+            device: selectedName, seconds: currentProfile.zenzaiGpuKeepaliveSecondsEffective)
     }
 }
 
@@ -1733,6 +1776,25 @@ extension Hazkey_Config_Profile {
     /// 旧設定または項目欠落時は既定の無効として扱う
     var zenzaiCpuTiledMatmulEffective: Bool {
         hasZenzaiCpuTiledMatmul ? zenzaiCpuTiledMatmul : false
+    }
+
+    /// GPUのスリープ防止設定[zenzai_gpu_keepalive]の実効値である
+    ///
+    /// 旧設定または項目欠落時は既定の無効として扱う
+    var zenzaiGpuKeepaliveEffective: Bool {
+        hasZenzaiGpuKeepalive ? zenzaiGpuKeepalive : false
+    }
+
+    /// GPUのスリープ防止の間隔[zenzai_gpu_keepalive_seconds]の実効値である
+    ///
+    /// 値があり1〜60秒の範囲内ならその値とし、それ以外は既定の3秒とする
+    ///
+    /// - Note: 正規化前のプロファイルでも、範囲外の値をllama.cppへ渡さない
+    var zenzaiGpuKeepaliveSecondsEffective: Int32 {
+        guard hasZenzaiGpuKeepaliveSeconds, (1...60).contains(zenzaiGpuKeepaliveSeconds) else {
+            return 3
+        }
+        return zenzaiGpuKeepaliveSeconds
     }
 
     /// テンキーの入力設定[keypad_input_mode]の実効値である

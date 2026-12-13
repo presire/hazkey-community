@@ -294,6 +294,7 @@ QString MainWindow::uiStateKey() const {
     state.insert("autoConvertMinChars", ui_->autoConvertMinChars->value());
     state.insert("numCandidatesPerPage", ui_->numCandidatesPerPage->value());
     state.insert("zenzaiInferenceLimit", ui_->zenzaiInferenceLimit->value());
+    state.insert("zenzaiGpuKeepaliveSeconds", ui_->zenzaiGpuKeepaliveSeconds->value());
     state.insert("useHistory", ui_->useHistory->isChecked());
     state.insert("stopStoreNewHistory", ui_->stopStoreNewHistory->isChecked());
     state.insert("useProfileIndependentHistory", ui_->useProfileIndependentHistory->isChecked());
@@ -304,6 +305,7 @@ QString MainWindow::uiStateKey() const {
     state.insert("zenzaiRightContext", ui_->zenzaiRightContext->isChecked());
     state.insert("zenzaiAlignmentSeparator", ui_->zenzaiAlignmentSeparator->isChecked());
     state.insert("zenzaiCpuTiledMatmul", ui_->zenzaiCpuTiledMatmul->isChecked());
+    state.insert("zenzaiGpuKeepalive", ui_->zenzaiGpuKeepalive->isChecked());
     state.insert("useZenzaiCustomWeight", ui_->useZenzaiCustomWeight->isChecked());
     state.insert("useUserDict", ui_->useUserDict->isChecked());
     state.insert("halfwidthKatakanaConversion", ui_->halfwidthKatakanaConversion->isChecked());
@@ -462,7 +464,10 @@ void MainWindow::connectSignals() {
             [this](int) { recomputeDirtyState(); });
     connect(ui_->zenzaiBackendDevice,
             QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int) { recomputeDirtyState(); });
+            [this](int) {
+                updateGpuKeepaliveUi();
+                recomputeDirtyState();
+            });
 
     connect(ui_->numSuggestion,
             QOverload<int>::of(&QSpinBox::valueChanged), this,
@@ -474,6 +479,9 @@ void MainWindow::connectSignals() {
             QOverload<int>::of(&QSpinBox::valueChanged), this,
             [this](int) { recomputeDirtyState(); });
     connect(ui_->zenzaiInferenceLimit,
+            QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { recomputeDirtyState(); });
+    connect(ui_->zenzaiGpuKeepaliveSeconds,
             QOverload<int>::of(&QSpinBox::valueChanged), this,
             [this](int) { recomputeDirtyState(); });
 
@@ -498,6 +506,11 @@ void MainWindow::connectSignals() {
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->zenzaiCpuTiledMatmul, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
+    connect(ui_->zenzaiGpuKeepalive, &QCheckBox::toggled, this,
+            [this](bool) {
+                updateGpuKeepaliveUi();
+                recomputeDirtyState();
+            });
     connect(ui_->halfwidthKatakanaConversion, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->extendedEmojiConversion, &QCheckBox::toggled, this,
@@ -757,6 +770,8 @@ void MainWindow::updateZenzaiAvailabilityUi() {
             BannerKind::Warning);
         ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
     }
+
+    updateGpuKeepaliveUi();
 }
 
 void MainWindow::updateConditioningUi() {
@@ -853,6 +868,35 @@ void MainWindow::updateRightContextUi() {
     ui_->zenzaiAlignmentSeparatorLabel->setToolTip(separatorTip);
 }
 
+void MainWindow::updateGpuKeepaliveUi() {
+    // AIタブ全体の有効状態とは独立に、実行時情報から可否を決め直す
+    const bool zenzaiUsable =
+        currentConfig_.available_zenzai_backend_devices_size() > 0 &&
+        currentConfig_.zenzai_model_available() &&
+        !currentConfig_.zenzai_gpu_probe_fallback();
+
+    // 選択中のデバイスが最新の一覧にあるVulkanのGPUの時だけスリープ防止を有効にする
+    const QString deviceName = ui_->zenzaiBackendDevice->currentData().toString();
+    bool vulkanDeviceSelected = false;
+    for (int i = 0; i < currentConfig_.available_zenzai_backend_devices_size();
+         ++i) {
+        const QString candidate = QString::fromStdString(
+            currentConfig_.available_zenzai_backend_devices(i).name());
+        if (candidate == deviceName && candidate.startsWith("Vulkan")) {
+            vulkanDeviceSelected = true;
+            break;
+        }
+    }
+
+    const bool keepaliveUsable = zenzaiUsable && vulkanDeviceSelected;
+    const bool secondsUsable = keepaliveUsable && ui_->zenzaiGpuKeepalive->isChecked();
+
+    ui_->zenzaiGpuKeepalive->setEnabled(keepaliveUsable);
+    ui_->zenzaiGpuKeepaliveLabel->setEnabled(keepaliveUsable);
+    ui_->zenzaiGpuKeepaliveSeconds->setEnabled(secondsUsable);
+    ui_->zenzaiGpuKeepaliveSecondsLabel->setEnabled(secondsUsable);
+}
+
 bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     if (fetchConfig) {
         // 取得は作業スレッドで行い、サーバが応答しない間も画面の再描画を止めない
@@ -927,6 +971,14 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     SET_SPINBOX(ui_->zenzaiInferenceLimit,
                 currentProfile_->zenzai_infer_limit(),
                 ConfigDefs::SpinboxDefaults::ZENZAI_INFERENCE_LIMIT);
+    // 未設定と範囲外は既定値へ戻す (上限超過はQSpinBoxが丸める)
+    const int gpuKeepaliveSeconds =
+        currentProfile_->has_zenzai_gpu_keepalive_seconds() &&
+                currentProfile_->zenzai_gpu_keepalive_seconds() > 0
+            ? currentProfile_->zenzai_gpu_keepalive_seconds()
+            : ConfigDefs::SpinboxDefaults::ZENZAI_GPU_KEEPALIVE_SECONDS;
+    SET_SPINBOX(ui_->zenzaiGpuKeepaliveSeconds, gpuKeepaliveSeconds,
+                ConfigDefs::SpinboxDefaults::ZENZAI_GPU_KEEPALIVE_SECONDS);
 
     SET_CHECKBOX(ui_->useHistory, currentProfile_->use_input_history(),
                  ConfigDefs::CheckboxDefaults::USE_HISTORY);
@@ -954,6 +1006,9 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     SET_CHECKBOX(ui_->zenzaiCpuTiledMatmul,
                  currentProfile_->zenzai_cpu_tiled_matmul(),
                  ConfigDefs::CheckboxDefaults::ZENZAI_CPU_TILED_MATMUL);
+    SET_CHECKBOX(ui_->zenzaiGpuKeepalive,
+                 currentProfile_->zenzai_gpu_keepalive(),
+                 ConfigDefs::CheckboxDefaults::ZENZAI_GPU_KEEPALIVE);
     SET_CHECKBOX(ui_->useZenzaiCustomWeight,
                  currentProfile_->use_zenzai_custom_weight(),
                  ConfigDefs::CheckboxDefaults::USE_ZENZAI_CUSTOM_WEIGHT);
@@ -1123,6 +1178,8 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     // Advancedタブの設定をBasicタブへ同期する
     syncAdvancedToBasic();
 
+    updateGpuKeepaliveUi();
+
     setConfigLoading(false);
 
     // サーバからの新規取得で保存済み基準値を確立する
@@ -1160,6 +1217,8 @@ bool MainWindow::saveCurrentConfig() {
         GET_SPINBOX_INT(ui_->numCandidatesPerPage));
     currentProfile_->set_zenzai_infer_limit(
         GET_SPINBOX_INT(ui_->zenzaiInferenceLimit));
+    currentProfile_->set_zenzai_gpu_keepalive_seconds(
+        GET_SPINBOX_INT(ui_->zenzaiGpuKeepaliveSeconds));
 
     currentProfile_->set_use_input_history(GET_CHECKBOX_BOOL(ui_->useHistory));
     currentProfile_->set_stop_store_new_history(
@@ -1179,6 +1238,8 @@ bool MainWindow::saveCurrentConfig() {
         GET_CHECKBOX_BOOL(ui_->zenzaiAlignmentSeparator));
     currentProfile_->set_zenzai_cpu_tiled_matmul(
         GET_CHECKBOX_BOOL(ui_->zenzaiCpuTiledMatmul));
+    currentProfile_->set_zenzai_gpu_keepalive(
+        GET_CHECKBOX_BOOL(ui_->zenzaiGpuKeepalive));
     currentProfile_->set_use_zenzai_custom_weight(
         GET_CHECKBOX_BOOL(ui_->useZenzaiCustomWeight));
     currentProfile_->set_use_user_dictionary(GET_CHECKBOX_BOOL(ui_->useUserDict));
@@ -2506,6 +2567,8 @@ void MainWindow::onDownloadZenzaiModel() {
                 runtimeConfig.zenzai_model_path());
             currentConfig_.mutable_available_zenzai_backend_devices()->CopyFrom(
                 runtimeConfig.available_zenzai_backend_devices());
+            currentConfig_.set_zenzai_gpu_probe_fallback(
+                runtimeConfig.zenzai_gpu_probe_fallback());
             updateZenzaiAvailabilityUi();
         }
         zenzaiDownloadedSnapshot_.clear();

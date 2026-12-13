@@ -8,8 +8,8 @@
 
 | 依存 | リポジトリ・ブランチ | commit | 備考 |
 |---|---|---|---|
-| llama.cpp (サブモジュール`hazkey-server/llama.cpp`) | presire/llama.cpp、ブランチhazkey | 297f5c1 | 2026-12に上流94c8dd33をマージ。共有ライブラリのsonameは.so.1 (`libllama.so.1`など) |
-| コンバータ | presire/AzooKeyKanaKanjiConverter、ブランチhazkey | b603d7f | 同梱ヘッダを297f5c1へ再同期し、CPUのtiled行列積の切替setGGMLCPUTiledMatmul(\_:)を追加。固定先は`hazkey-server/Package.resolved` |
+| llama.cpp (サブモジュール`hazkey-server/llama.cpp`) | presire/llama.cpp、ブランチhazkey | e5fd9d0 | 2026-12に上流94c8dd33をマージ (297f5c1) し、VulkanのGPUのスリープ防止を実行時に切り替える変更を追加。共有ライブラリのsonameは.so.1 (`libllama.so.1`など) |
+| コンバータ | presire/AzooKeyKanaKanjiConverter、ブランチhazkey | 5e126ad | 同梱の`llama.h`を再同期し、VulkanのGPUのスリープ防止の切替setGGMLVulkanKeepalive(device:seconds:)を追加。固定先は`hazkey-server/Package.resolved` |
 
 - コンバータフォークの公開先は<https://github.com/presire/AzooKeyKanaKanjiConverter>です。  
 - `hazkey-server/Package.swift`がこのURLのブランチhazkeyを直接解決します。ローカルの`/tmp`クローンはビルドにも解決にも不要です。  
@@ -113,6 +113,7 @@ C APIはヘッダのABIの境界でもあります。
 | 2bd54a6 | 00842b94 | ヘッダをリフレッシュ (gguf.hを追加)。e4fba90で最小のコンパイル修正 |
 | 07eb1bc | 27d0bacc | CPUスレッドプールのヘルパーを公開するために拡張 |
 | b603d7f | 297f5c1 | 2026-12の再同期。上の7ヘッダに加え、`ggml-cpp.h`と`ggml-metal.h`も新しい版へそろえた (`module.modulemap`は変更なし) |
+| 32a6501 | 28dad9a | `llama.h`に`llama_vulkan_set_keepalive`を追加 (GPUのスリープ防止。`ZenzContext.swift`のトップレベル関数`setGGMLVulkanKeepalive(device:seconds:)`が呼ぶ) |
 
 注意点は次のとおりです。  
 

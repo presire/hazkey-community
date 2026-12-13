@@ -671,6 +671,32 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `zenzaiCpuTiledMatmul`. Subsequent reads from it will return its default value.
   mutating func clearZenzaiCpuTiledMatmul() {_uniqueStorage()._zenzaiCpuTiledMatmul = nil}
 
+  /// ニューラル変換に使うGPU (Vulkan) をスリープさせないかどうか
+  ///
+  /// - Note: デフォルトはOFF。デバイスにVulkanのGPUを選択しているときだけ有効
+  /// - Note: 環境変数GGML_VK_KEEPALIVE (正の値) を設定している場合は、この設定に関わらず常に有効
+  var zenzaiGpuKeepalive: Bool {
+    get {_storage._zenzaiGpuKeepalive ?? false}
+    set {_uniqueStorage()._zenzaiGpuKeepalive = newValue}
+  }
+  /// Returns true if `zenzaiGpuKeepalive` has been explicitly set.
+  var hasZenzaiGpuKeepalive: Bool {_storage._zenzaiGpuKeepalive != nil}
+  /// Clears the value of `zenzaiGpuKeepalive`. Subsequent reads from it will return its default value.
+  mutating func clearZenzaiGpuKeepalive() {_uniqueStorage()._zenzaiGpuKeepalive = nil}
+
+  /// GPUをスリープさせないために叩く間隔 (秒)
+  ///
+  /// - Note: デフォルトは3秒。範囲は1〜60秒
+  /// - Note: GPUがスリープするまでの時間 (多くのGPUで5秒) より短くする
+  var zenzaiGpuKeepaliveSeconds: Int32 {
+    get {_storage._zenzaiGpuKeepaliveSeconds ?? 0}
+    set {_uniqueStorage()._zenzaiGpuKeepaliveSeconds = newValue}
+  }
+  /// Returns true if `zenzaiGpuKeepaliveSeconds` has been explicitly set.
+  var hasZenzaiGpuKeepaliveSeconds: Bool {_storage._zenzaiGpuKeepaliveSeconds != nil}
+  /// Clears the value of `zenzaiGpuKeepaliveSeconds`. Subsequent reads from it will return its default value.
+  mutating func clearZenzaiGpuKeepaliveSeconds() {_uniqueStorage()._zenzaiGpuKeepaliveSeconds = nil}
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// ライブ変換 (入力中に変換結果を表示する機能) の動作
@@ -1569,7 +1595,7 @@ nonisolated extension Hazkey_Config_BackendDevice: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Profile"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0\u{3}zenzai_cpu_tiled_matmul\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0\u{3}zenzai_cpu_tiled_matmul\0\u{3}zenzai_gpu_keepalive\0\u{3}zenzai_gpu_keepalive_seconds\0")
 
   fileprivate class _StorageClass {
     var _serverVersion: String? = nil
@@ -1623,6 +1649,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
     var _keypadInputMode: Hazkey_Config_Profile.KeypadInputMode? = nil
     var _undoCommitHotkey: String? = nil
     var _zenzaiCpuTiledMatmul: Bool? = nil
+    var _zenzaiGpuKeepalive: Bool? = nil
+    var _zenzaiGpuKeepaliveSeconds: Int32? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1684,6 +1712,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       _keypadInputMode = source._keypadInputMode
       _undoCommitHotkey = source._undoCommitHotkey
       _zenzaiCpuTiledMatmul = source._zenzaiCpuTiledMatmul
+      _zenzaiGpuKeepalive = source._zenzaiGpuKeepalive
+      _zenzaiGpuKeepaliveSeconds = source._zenzaiGpuKeepaliveSeconds
     }
   }
 
@@ -1753,6 +1783,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         case 135: try { try decoder.decodeSingularEnumField(value: &_storage._keypadInputMode) }()
         case 136: try { try decoder.decodeSingularStringField(value: &_storage._undoCommitHotkey) }()
         case 137: try { try decoder.decodeSingularBoolField(value: &_storage._zenzaiCpuTiledMatmul) }()
+        case 138: try { try decoder.decodeSingularBoolField(value: &_storage._zenzaiGpuKeepalive) }()
+        case 139: try { try decoder.decodeSingularInt32Field(value: &_storage._zenzaiGpuKeepaliveSeconds) }()
         default: break
         }
       }
@@ -1918,6 +1950,12 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       try { if let v = _storage._zenzaiCpuTiledMatmul {
         try visitor.visitSingularBoolField(value: v, fieldNumber: 137)
       } }()
+      try { if let v = _storage._zenzaiGpuKeepalive {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 138)
+      } }()
+      try { if let v = _storage._zenzaiGpuKeepaliveSeconds {
+        try visitor.visitSingularInt32Field(value: v, fieldNumber: 139)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1978,6 +2016,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         if _storage._keypadInputMode != rhs_storage._keypadInputMode {return false}
         if _storage._undoCommitHotkey != rhs_storage._undoCommitHotkey {return false}
         if _storage._zenzaiCpuTiledMatmul != rhs_storage._zenzaiCpuTiledMatmul {return false}
+        if _storage._zenzaiGpuKeepalive != rhs_storage._zenzaiGpuKeepalive {return false}
+        if _storage._zenzaiGpuKeepaliveSeconds != rhs_storage._zenzaiGpuKeepaliveSeconds {return false}
         return true
       }
       if !storagesAreEqual {return false}

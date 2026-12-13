@@ -192,6 +192,36 @@ final class BackendProbeTests: XCTestCase {
         XCTAssertTrue(setGGMLCPUTiledMatmul(false))
     }
 
+    /// スリープ防止はVulkanデバイスのときだけ受け付け、環境変数が優先される
+    ///
+    /// 対象は[.so]の静的変数でプロセス内の後続テストへ漏れるため、終了時に解除する
+    /// 環境変数[GGML_VK_KEEPALIVE]が正の場合はllama.cpp側が優先するため、設定できなくてよい
+    /// Vulkanデバイスが無い環境では、負の秒数だけを検証する
+    func testSetGGMLVulkanKeepaliveRequiresVulkanDevice() throws {
+        try requireGGMLBackendDirectory()
+        defer { setGGMLVulkanKeepalive(device: "", seconds: 0) }
+        XCTAssertFalse(
+            setGGMLVulkanKeepalive(device: "", seconds: -1),
+            "負の秒数は設定できないはず")
+
+        let environmentValue = getenv("GGML_VK_KEEPALIVE").map { String(cString: $0) } ?? ""
+        let devices = getZenzaiDevices()
+        let vulkanName = devices.first(where: { $0.name.hasPrefix("Vulkan") })?.name
+        if strtol(environmentValue, nil, 10) > 0 {
+            XCTAssertFalse(setGGMLVulkanKeepalive(device: "", seconds: 0))
+            if let vulkanName {
+                XCTAssertFalse(setGGMLVulkanKeepalive(device: vulkanName, seconds: 3))
+            }
+            return
+        }
+
+        guard let vulkanName else {
+            return
+        }
+        XCTAssertTrue(setGGMLVulkanKeepalive(device: vulkanName, seconds: 3))
+        XCTAssertTrue(setGGMLVulkanKeepalive(device: "", seconds: 0))
+    }
+
     // MARK: GPUフォールバックの有効判定
 
     func testGPUFallbackActiveTable() {

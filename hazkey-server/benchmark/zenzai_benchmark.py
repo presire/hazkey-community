@@ -382,7 +382,8 @@ def find_server(build_dir):
     Returns:
         実行ファイルのパス、見つからない場合はNone
     """
-    pattern = os.path.join(build_dir, "hazkey-server/swift-build/out/Products/Release-*/hazkey-server")
+    # ディレクトリ名の[]をglobの文字クラスとして解釈させない
+    pattern = os.path.join(glob.escape(build_dir), "hazkey-server/swift-build/out/Products/Release-*/hazkey-server")
     matches = sorted(glob.glob(pattern))
     return matches[0] if matches else None
 
@@ -1637,10 +1638,12 @@ def resolve_report_lib_dir(args, server_path, work_dir):
         return path if os.path.isdir(path) else None
     if args.build_dir:
         build_bin = os.path.join(os.path.expanduser(args.build_dir), "bin")
-        if glob.glob(os.path.join(build_bin, "libggml*.so*")) or glob.glob(os.path.join(build_bin, "libllama.so*")):
+        escaped = glob.escape(build_bin)
+        if glob.glob(os.path.join(escaped, "libggml*.so*")) or glob.glob(os.path.join(escaped, "libllama.so*")):
             return build_bin
     server_dir = os.path.dirname(os.path.abspath(server_path))
-    if glob.glob(os.path.join(server_dir, "libggml*.so*")) or glob.glob(os.path.join(server_dir, "libllama.so*")):
+    escaped = glob.escape(server_dir)
+    if glob.glob(os.path.join(escaped, "libggml*.so*")) or glob.glob(os.path.join(escaped, "libllama.so*")):
         return server_dir
     libllama = os.path.join(server_dir, "libllama")
     if os.path.isdir(libllama):

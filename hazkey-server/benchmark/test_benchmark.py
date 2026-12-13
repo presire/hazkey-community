@@ -255,6 +255,23 @@ class ReportTests(unittest.TestCase):
                              ["libggml-cpu-haswell.so", "libggml.so.0", "libllama.so.1"])
             self.assertTrue(all(os.path.islink(os.path.join(target, name)) for name in os.listdir(target)))
 
+    def test_find_server_accepts_brackets_in_build_dir(self):
+        """
+        @brief ビルドディレクトリのパスに[]があっても、サーバの実行ファイルと共有ライブラリを見つける
+        """
+        with tempfile.TemporaryDirectory() as base:
+            build_dir = os.path.join(base, "[開発]x", "build")
+            products = os.path.join(build_dir, "hazkey-server/swift-build/out/Products/Release-linux-x86_64")
+            os.makedirs(products)
+            server = os.path.join(products, "hazkey-server")
+            open(server, "w", encoding="utf-8").close()
+            self.assertEqual(zenzai_benchmark.find_server(build_dir), server)
+            build_bin = os.path.join(build_dir, "bin")
+            os.makedirs(build_bin)
+            open(os.path.join(build_bin, "libllama.so.1"), "w", encoding="utf-8").close()
+            args = zenzai_benchmark.argparse.Namespace(lib_dir=None, build_dir=build_dir)
+            self.assertEqual(zenzai_benchmark.resolve_report_lib_dir(args, server, base), build_bin)
+
     def test_first_existing_skips_missing_candidates(self):
         """
         @brief 候補の順に調べ、存在しないものを飛ばして最初の実在するものを返す

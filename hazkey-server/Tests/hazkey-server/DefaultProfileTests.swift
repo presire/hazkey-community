@@ -39,6 +39,7 @@ final class DefaultProfileTests: XCTestCase {
             ("zenzaiRightContext", profile.hasZenzaiRightContext, profile.zenzaiRightContext),
             ("zenzaiAlignmentSeparator", profile.hasZenzaiAlignmentSeparator, profile.zenzaiAlignmentSeparator),
             ("zenzaiCpuTiledMatmul", profile.hasZenzaiCpuTiledMatmul, profile.zenzaiCpuTiledMatmul),
+            ("zenzaiGpuKeepalive", profile.hasZenzaiGpuKeepalive, profile.zenzaiGpuKeepalive),
             ("usePostalCodeConversion", profile.hasUsePostalCodeConversion, profile.usePostalCodeConversion),
             ("specialConversionMode.symbol", profile.specialConversionMode.hasSymbol, profile.specialConversionMode.symbol),
         ]
@@ -52,8 +53,14 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertFalse(profile.zenzaiRightContextEffective)
         XCTAssertFalse(profile.zenzaiAlignmentSeparatorEffective)
         XCTAssertFalse(profile.zenzaiCpuTiledMatmulEffective)
+        XCTAssertFalse(profile.zenzaiGpuKeepaliveEffective)
         XCTAssertFalse(profile.usePostalCodeConversionEffective)
         XCTAssertFalse(profile.symbolConversionEffective)
+
+        // 期待: スリープ防止の間隔は既定で3秒になる
+        XCTAssertTrue(profile.hasZenzaiGpuKeepaliveSeconds)
+        XCTAssertEqual(profile.zenzaiGpuKeepaliveSeconds, 3)
+        XCTAssertEqual(profile.zenzaiGpuKeepaliveSecondsEffective, 3)
 
         // 期待: 候補選択の数字キーは選択して確定する
         XCTAssertTrue(profile.hasCandidateDigitKeyAction)

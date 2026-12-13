@@ -338,6 +338,15 @@ class MainWindow : public QWidget {
      *          UI状態の読み取り専用でdirtyには触れない
      */
     void updateRightContextUi();
+    /**
+     * @brief GPUスリープ防止の可否に合わせてチェックボックス・ラベル・間隔の有効状態を更新する
+     *
+     * @details 警告バナーやAIタブ全体の有効状態とは独立に、毎回currentConfig_の実行時情報から判定し直す
+     *          バックエンドにVulkanのGPUを選択している時のみチェックボックスを有効にし、さらにONの時のみ間隔を有効にする
+     *          無効表示は表示だけで、チェック状態と間隔の値は保持する
+     *          UI状態の読み取り専用でdirtyには触れない
+     */
+    void updateGpuKeepaliveUi();
     /** @brief ディスク状態とダウンロード状態からモデル管理ダイアログのボタンを復元する */
     void refreshZenzaiDialogButtonStates();
     /** @brief ダイアログ用のダウンロード済みモデル検査結果をディスクから再作成する */
