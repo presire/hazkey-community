@@ -253,7 +253,15 @@ jobs:
           rm -rf build workdir packages
           mkdir -p workdir packages
 
-          sed -i "s/Qt::Orientation::/Qt::/g" hazkey-settings/mainwindow.ui
+          # mainwindow.uiに、古いuicが正しく扱えない書き方が無いか検査する (test.ymlにも同じ検査がある)
+          # Qt::Orientation::Verticalは、Qt 6.6.1以前で横向きのスペーサーになる
+          # QIcon::ThemeIcon::は、Qt 6.7.0以前でアイコンが表示されない
+          # Qt 6.7以降のDesignerで保存すると、この書き方に戻る
+          test -f hazkey-settings/mainwindow.ui
+          if grep -nE 'Qt::Orientation::|QIcon::ThemeIcon::' hazkey-settings/mainwindow.ui; then
+            echo "::error file=hazkey-settings/mainwindow.ui::Replace Qt::Orientation:: with Qt:: and QIcon::ThemeIcon::* with XDG icon names (e.g. go-up)"
+            exit 1
+          fi
 
           # ルート専用のサーバビルド (learninghistorydialog_test -> build_hazkey_server) に依存するターゲットを正しく解決するため、
           # リポジトリルートから1度だけ設定する

@@ -16,7 +16,8 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets LinguistTools Network)
+# mainwindow.uiのclearButtonEnabled等、Qt 6.4以降の機能を使用する
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets LinguistTools Network)
 find_package(Protobuf REQUIRED)
 
 # pkg-config経由でprotobuf-liteをリンクする (hazkey-frontend-commonと同様)
@@ -88,12 +89,15 @@ qt_add_resources(hazkey-settings "translations"
 if(Protobuf_VERSION VERSION_GREATER_EQUAL "3.15")
     # 3.15以降: 安定したproto3 optionalサポート
     message(STATUS "Using standard protobuf_generate (protobuf ${Protobuf_VERSION})")
+    # APPEND_PATHを付けて、生成ファイルをビルドディレクトリ直下に配置する
+    # 付けない場合、CMake 3.28では生成ファイルの場所を誤り、ビルドに失敗する
     protobuf_generate(
         TARGET hazkey-settings
         LANGUAGE cpp
         PROTOS ${PROTO_FILES}
         IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
         PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
+        APPEND_PATH
     )
 elseif(Protobuf_VERSION VERSION_GREATER_EQUAL "3.12")
     # 3.12〜3.14: フラグを付けてビルドする。PROTOC_OPTIONSは使用できない
@@ -174,6 +178,7 @@ function(hazkey_enable_protobuf target)
             PROTOS ${PROTO_FILES}
             IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
             PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
+            APPEND_PATH
         )
     else()
         target_sources(${target} PRIVATE ${PROTO_SRCS} ${PROTO_HDRS})

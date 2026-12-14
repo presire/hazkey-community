@@ -141,12 +141,17 @@ jobs:
           git config --global --add safe.directory \
             "$(pwd)/hazkey-server/llama.cpp"
 
-      - name: Workaround Qt::Orientation namespace
-        # CIコンテナ内の一部のQt6 バージョンは、mainwindow.ui内の完全修飾enum構文"Qt::Orientation::Horizontal"を受け付けない
-        # build.ymlでも同じsedを適用する
+      - name: Check UI files for Qt 6.4 uic compatibility
+        # mainwindow.uiに、古いuicが正しく扱えない書き方が無いか検査する (build.ymlにも同じ検査がある)
+        # Qt::Orientation::Verticalは、Qt 6.6.1以前で横向きのスペーサーになる
+        # QIcon::ThemeIcon::は、Qt 6.7.0以前でアイコンが表示されない
+        # Qt 6.7以降のDesignerで保存すると、この書き方に戻る
         run: |
-          sed -i 's/Qt::Orientation::/Qt::/g' \
-            hazkey-settings/mainwindow.ui
+          test -f hazkey-settings/mainwindow.ui
+          if grep -nE 'Qt::Orientation::|QIcon::ThemeIcon::' hazkey-settings/mainwindow.ui; then
+            echo "::error file=hazkey-settings/mainwindow.ui::Replace Qt::Orientation:: with Qt:: and QIcon::ThemeIcon::* with XDG icon names (e.g. go-up)"
+            exit 1
+          fi
 
       - name: Install GCC 14 (arm64)
         if: matrix.dpkg_arch == 'arm64'

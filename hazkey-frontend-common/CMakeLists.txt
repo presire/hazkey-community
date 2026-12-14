@@ -50,12 +50,15 @@ target_compile_definitions(hazkey-frontend-common PUBLIC
 if(Protobuf_VERSION VERSION_GREATER_EQUAL "3.15")
     # protobuf 3.15以降は標準のproto3 optional生成を使用する
     message(STATUS "Using standard protobuf_generate (protobuf ${Protobuf_VERSION})")
+    # APPEND_PATHを付けて、生成ファイルをビルドディレクトリ直下に配置する
+    # 付けない場合、CMake 3.28では生成ファイルの場所を誤り、ビルドに失敗する
     protobuf_generate(
         TARGET hazkey-frontend-common
         LANGUAGE cpp
         PROTOS ${PROTO_FILES}
         IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
         PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}
+        APPEND_PATH
     )
 elseif(Protobuf_VERSION VERSION_GREATER_EQUAL "3.12")
     # protobuf 3.12〜3.14はフラグ付きでprotocを直接実行する

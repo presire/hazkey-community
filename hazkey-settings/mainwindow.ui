@@ -117,7 +117,7 @@
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -405,7 +405,7 @@ Clear the field to disable it.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -512,7 +512,7 @@ Number keys on the numeric keypad are included.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -612,7 +612,7 @@ Unavailable while direct input is enabled.</string>
            <item>
             <spacer name="interfaceTabBottomSpacer">
              <property name="orientation">
-              <enum>Qt::Orientation::Vertical</enum>
+              <enum>Qt::Vertical</enum>
              </property>
              <property name="sizeHint" stdset="0">
               <size>
@@ -722,7 +722,7 @@ Unavailable while direct input is enabled.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -860,7 +860,7 @@ Unavailable while direct input is enabled.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -986,7 +986,7 @@ Unavailable while direct input is enabled.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -1064,7 +1064,7 @@ Not shown in suggestions or live conversion, and not learned.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -1103,7 +1103,7 @@ The text being typed is not changed automatically.</string>
            <item>
             <spacer name="conversionTabBottomSpacer">
              <property name="orientation">
-              <enum>Qt::Orientation::Vertical</enum>
+              <enum>Qt::Vertical</enum>
              </property>
              <property name="sizeHint" stdset="0">
               <size>
@@ -1130,7 +1130,7 @@ The text being typed is not changed automatically.</string>
               <item>
                <spacer name="horizontalSpacer">
                 <property name="orientation">
-                 <enum>Qt::Orientation::Horizontal</enum>
+                 <enum>Qt::Horizontal</enum>
                 </property>
                 <property name="sizeHint" stdset="0">
                  <size>
@@ -1231,7 +1231,7 @@ The text being typed is not changed automatically.</string>
                     </sizepolicy>
                    </property>
                    <property name="orientation">
-                    <enum>Qt::Orientation::Horizontal</enum>
+                    <enum>Qt::Horizontal</enum>
                    </property>
                   </widget>
                  </item>
@@ -1426,7 +1426,7 @@ The text being typed is not changed automatically.</string>
                <item>
                 <spacer name="inputTableSimpleModeBottomSpacer">
                  <property name="orientation">
-                  <enum>Qt::Orientation::Vertical</enum>
+                  <enum>Qt::Vertical</enum>
                  </property>
                  <property name="sizeHint" stdset="0">
                   <size>
@@ -1494,7 +1494,7 @@ The text being typed is not changed automatically.</string>
                    <item>
                     <spacer name="keymapManageTopSpacer">
                      <property name="orientation">
-                      <enum>Qt::Orientation::Vertical</enum>
+                      <enum>Qt::Vertical</enum>
                      </property>
                      <property name="sizeHint" stdset="0">
                       <size>
@@ -1516,7 +1516,7 @@ The text being typed is not changed automatically.</string>
                       <string>Move Up</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoUp"/>
+                      <iconset theme="go-up"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1535,7 +1535,7 @@ The text being typed is not changed automatically.</string>
                       <string>Move Down</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoDown"/>
+                      <iconset theme="go-down"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1545,7 +1545,7 @@ The text being typed is not changed automatically.</string>
                    <item>
                     <widget class="Line" name="keymapManageSeparator">
                      <property name="orientation">
-                      <enum>Qt::Orientation::Horizontal</enum>
+                      <enum>Qt::Horizontal</enum>
                      </property>
                     </widget>
                    </item>
@@ -1561,7 +1561,7 @@ The text being typed is not changed automatically.</string>
                       <string>Enable</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoPrevious"/>
+                      <iconset theme="go-previous"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1580,7 +1580,7 @@ The text being typed is not changed automatically.</string>
                       <string>Disable</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoNext"/>
+                      <iconset theme="go-next"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1590,7 +1590,7 @@ The text being typed is not changed automatically.</string>
                    <item>
                     <spacer name="keymapManageBottomSpacer">
                      <property name="orientation">
-                      <enum>Qt::Orientation::Vertical</enum>
+                      <enum>Qt::Vertical</enum>
                      </property>
                      <property name="sizeHint" stdset="0">
                       <size>
@@ -1719,7 +1719,7 @@ The text being typed is not changed automatically.</string>
                    <item>
                     <spacer name="tableManageTopSpacer">
                      <property name="orientation">
-                      <enum>Qt::Orientation::Vertical</enum>
+                      <enum>Qt::Vertical</enum>
                      </property>
                      <property name="sizeHint" stdset="0">
                       <size>
@@ -1741,7 +1741,7 @@ The text being typed is not changed automatically.</string>
                       <string>Move Up</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoUp"/>
+                      <iconset theme="go-up"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1760,7 +1760,7 @@ The text being typed is not changed automatically.</string>
                       <string>Move Down</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoDown"/>
+                      <iconset theme="go-down"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1770,7 +1770,7 @@ The text being typed is not changed automatically.</string>
                    <item>
                     <widget class="Line" name="tableManageSeparator">
                      <property name="orientation">
-                      <enum>Qt::Orientation::Horizontal</enum>
+                      <enum>Qt::Horizontal</enum>
                      </property>
                     </widget>
                    </item>
@@ -1786,7 +1786,7 @@ The text being typed is not changed automatically.</string>
                       <string>Enable</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoPrevious"/>
+                      <iconset theme="go-previous"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1805,7 +1805,7 @@ The text being typed is not changed automatically.</string>
                       <string>Disable</string>
                      </property>
                      <property name="icon">
-                      <iconset theme="QIcon::ThemeIcon::GoNext"/>
+                      <iconset theme="go-next"/>
                      </property>
                      <property name="toolButtonStyle">
                       <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -1815,7 +1815,7 @@ The text being typed is not changed automatically.</string>
                    <item>
                     <spacer name="tableManageBottomSpacer">
                      <property name="orientation">
-                      <enum>Qt::Orientation::Vertical</enum>
+                      <enum>Qt::Vertical</enum>
                      </property>
                      <property name="sizeHint" stdset="0">
                       <size>
@@ -1903,7 +1903,7 @@ The text being typed is not changed automatically.</string>
                <item>
                 <spacer name="advancedTabBottomSpacer">
                  <property name="orientation">
-                  <enum>Qt::Orientation::Vertical</enum>
+                  <enum>Qt::Vertical</enum>
                  </property>
                  <property name="sizeHint" stdset="0">
                   <size>
@@ -1996,7 +1996,7 @@ The text being typed is not changed automatically.</string>
                <item>
                 <spacer name="userDictActionSpacer">
                  <property name="orientation">
-                  <enum>Qt::Orientation::Vertical</enum>
+                  <enum>Qt::Vertical</enum>
                  </property>
                  <property name="sizeHint" stdset="0">
                   <size>
@@ -2035,7 +2035,7 @@ The text being typed is not changed automatically.</string>
                   <string>New</string>
                  </property>
                  <property name="icon">
-                  <iconset theme="QIcon::ThemeIcon::ListAdd"/>
+                  <iconset theme="list-add"/>
                  </property>
                 </widget>
                </item>
@@ -2048,7 +2048,7 @@ The text being typed is not changed automatically.</string>
                   <string>Delete</string>
                  </property>
                  <property name="icon">
-                  <iconset theme="QIcon::ThemeIcon::EditDelete"/>
+                  <iconset theme="edit-delete"/>
                  </property>
                 </widget>
                </item>
@@ -2130,7 +2130,7 @@ The text being typed is not changed automatically.</string>
                 </sizepolicy>
                </property>
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
               </widget>
              </item>
@@ -2411,7 +2411,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
            <item>
             <spacer name="aiTabBottomSpacer">
              <property name="orientation">
-              <enum>Qt::Orientation::Vertical</enum>
+              <enum>Qt::Vertical</enum>
              </property>
              <property name="sizeHint" stdset="0">
               <size>
@@ -2467,7 +2467,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
              <item>
               <spacer name="aboutHazkeyTitleLeftSpacer">
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
                <property name="sizeHint" stdset="0">
                 <size>
@@ -2498,7 +2498,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
                <item>
                 <spacer name="aboutHazkeyTitleLogoBottomSpacer">
                  <property name="orientation">
-                  <enum>Qt::Orientation::Vertical</enum>
+                  <enum>Qt::Vertical</enum>
                  </property>
                  <property name="sizeType">
                   <enum>QSizePolicy::Policy::Fixed</enum>
@@ -2562,7 +2562,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
                  <item>
                   <spacer name="aboutHazkeyTitleEditionRowRightSpacer">
                    <property name="orientation">
-                    <enum>Qt::Orientation::Horizontal</enum>
+                    <enum>Qt::Horizontal</enum>
                    </property>
                    <property name="sizeType">
                     <enum>QSizePolicy::Policy::Expanding</enum>
@@ -2582,7 +2582,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
              <item>
               <spacer name="aboutHazkeyTitleRightSpacer">
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
                <property name="sizeHint" stdset="0">
                 <size>
@@ -2641,7 +2641,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
              <item>
               <spacer name="aboutCommunityLinksLeftSpacer">
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
                <property name="sizeHint" stdset="0">
                 <size>
@@ -2693,7 +2693,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
              <item>
               <spacer name="aboutCommunityLinksRightSpacer">
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
                <property name="sizeHint" stdset="0">
                 <size>
@@ -2710,7 +2710,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
              <item>
               <spacer name="aboutUpstreamLeftSpacer">
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
                <property name="sizeHint" stdset="0">
                 <size>
@@ -2768,7 +2768,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
                   <item>
                    <spacer name="aboutUpstreamLogoBottomSpacer">
                     <property name="orientation">
-                     <enum>Qt::Orientation::Vertical</enum>
+                     <enum>Qt::Vertical</enum>
                     </property>
                     <property name="sizeHint" stdset="0">
                      <size>
@@ -2855,7 +2855,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
                     <item>
                      <spacer name="aboutUpstreamLinksRightSpacer">
                       <property name="orientation">
-                       <enum>Qt::Orientation::Horizontal</enum>
+                       <enum>Qt::Horizontal</enum>
                       </property>
                       <property name="sizeHint" stdset="0">
                        <size>
@@ -2875,7 +2875,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
              <item>
               <spacer name="aboutUpstreamRightSpacer">
                <property name="orientation">
-                <enum>Qt::Orientation::Horizontal</enum>
+                <enum>Qt::Horizontal</enum>
                </property>
                <property name="sizeHint" stdset="0">
                 <size>
@@ -2923,7 +2923,7 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
            <item>
             <spacer name="aboutHazkeyTabBottomSpacer">
              <property name="orientation">
-              <enum>Qt::Orientation::Vertical</enum>
+              <enum>Qt::Vertical</enum>
              </property>
              <property name="sizeHint" stdset="0">
               <size>
