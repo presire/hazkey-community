@@ -11,13 +11,16 @@
 
 <br>
 
-Hazkey Communityは、Linuxデスクトップ向けのインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/)と[IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
+Hazkey Communityは、  
+Linuxデスクトップ向けのインプットメソッドフレームワーク[Fcitx 5](https://fcitx-im.org/)と[IBus](https://github.com/ibus/ibus)で動作する日本語インプットメソッドです。  
+
 変換エンジンには、[AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)の[カスタマイズ版](https://github.com/presire/AzooKeyKanaKanjiConverter) (hazkeyブランチ) を採用しています。  
 また、[llama.cpp](https://github.com/ggml-org/llama.cpp)の[カスタマイズ版](https://github.com/presire/llama.cpp) (hazkeyブランチ) を使用したニューラル変換を利用できます。  
 
 ニューラル変換は、GPU (Vulkan) とCPUのどちらでも動作します。  
 
-Hazkey Communityでは、標準のZenz系列に加えて、Qwen3ベースの**Jinen v2**モデルおよびRWKV-7ベースの**Nagamochi**モデル (実験的) に対応しています。  
+Hazkey Communityでは、標準のZenz系列に加えて、  
+Qwen3ベースの**Jinen v2**モデルおよびRWKV-7ベースの**Nagamochi**モデル (実験的) に対応しています。  
 
 Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロントエンド (ibus-hazkey-community) を同梱します。  
 
@@ -30,16 +33,10 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 
 <br>
 
-> [!TIP]  
-> IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
-> バイナリパッケージは両フロントエンド向けを頒布します。  
-
-<br>
-
 > [!IMPORTANT]  
 > **ソフトウェア設計書**  
 > 
-> - [通信インターフェース定義書](./specifications/Communication_Interface/%5B通信インターフェース定義書%5DHazkey_Community.xlsx):  
+> - [通信I/F定義書](./specifications/Communication_Interface/%5B通信IF定義書%5DHazkey_Community.xlsx):  
 >   - IPC (Unixドメインソケット) の接続仕様  
 >   - 要求/応答電文・シーケンス  
 >   - ニューラル変換モデルの取得 (HTTPS)  
@@ -59,7 +56,9 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 > - [変換フロー設計書](./specifications/Conversion_Flow/%5B変換フロー設計書%5DHazkey_Community.xlsx):   
 >   - サーバの要求処理  
 >   - 変換候補の生成  
+>   - 変換エンジン (AzooKeyKanaKanjiConverterカスタマイズ版) の内部処理  
 >   - ニューラル変換の評価  
+>   - 推論ランタイム (llama.cppカスタマイズ版) によるニューラル推論  
 >   - 候補の確定  
 >   - 学習までの処理の流れ  
 > - [機能概要書](./specifications/xxx/%5B機能概要書%5DHazkey_Community.xlsx):  
@@ -77,9 +76,9 @@ Fcitx 5フロントエンド (fcitx5-hazkey-community) およびIBusフロント
 
 | ディストリビューション | 動作確認・サポート | CIビルド・パッケージ頒布 |
 |:---|:---:|:---:|
-| **Fedora 44** | **対象** | **対象** |
+| **Fedora 44** | **対象**<br>2027年6月2日まで | **対象**<br>2027年6月2日まで |
 | **Fedora 45** | **対象** | **対象** |
-| **openSUSE Leap 16.0** | **対象** | **対象** |
+| **openSUSE Leap 16.0** | **対象**<br>2027年10月31日まで | **対象**<br>2027年10月31日まで |
 | **openSUSE Leap 16.1** | **対象** | **対象** |
 | **openSUSE Tumbleweed** | **対象** | **対象** |
 | **SUSE Linux Enterprise 16** | **対象** | 対象外 |
@@ -415,7 +414,7 @@ Hazkey Communityは、インストール先、実行ファイル名、ユーザ�
 ## IBusフロントエンド
 
 Fcitx 5と同じhazkey-community-serverを利用するIBusフロントエンド (ibus-hazkey-community) です。  
-GitHub Releasesのibus-hazkey-communityパッケージ (DEB / RPM) で導入できます。(上記「クイックスタート」参照)  
+GitHub Releasesのibus-hazkey-communityパッケージ (RPM / DEB) で導入できます。(上記「クイックスタート」参照)  
 
 Fcitx 5とIBusは同時に有効化して使用できます。  
 
@@ -465,7 +464,7 @@ Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita)氏が公開する
 SELinuxが有効な環境で、Hazkey Communityを`/usr`以外 (`/usr/local`、`/opt`、ホームディレクトリ等) にインストールする場合は、　　
 同梱のSELinuxポリシーモジュールを利用できます。  
 
-RPMパッケージまたはDEBパッケージで`/usr`にインストールした場合は、通常は不要です。  
+RPM / DEBパッケージで`/usr`にインストールした場合は、通常は不要です。  
 
 概要・必要なパッケージ・ビルド手順は、[docs/selinux.md](./docs/selinux.md)を参照してください。  
 
@@ -474,6 +473,12 @@ RPMパッケージまたはDEBパッケージで`/usr`にインストールし�
 ## ソースコードからのビルド
 
 ソースコードからビルドするための依存関係・Swiftのインストール・ビルド手順・ビルドオプションは、[docs/build.md](./docs/build.md)を参照してください。  
+
+<br>
+
+> [!TIP]  
+> IBus版をソースコードからビルドする場合は、CMakeで`-DENABLE_IBUS=ON`オプションが必要です。(デフォルト：OFF)  
+> RPM / DEBパッケージは両フロントエンド向けを頒布しています。  
 
 <br>
 
