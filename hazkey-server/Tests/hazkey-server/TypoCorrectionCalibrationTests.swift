@@ -119,22 +119,28 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
     ///   - text: 候補を要求する組成テキスト
     ///   - converter: 候補生成に使う変換器
     ///   - options: 変換要求オプション
-    ///   - allowsTriggerlessVowelTransposition: トリガーが無い時に母音の入れ替わりを試すか
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか
+    ///   - allowsTriggerlessVowelTransposition: トリガーが無い時に母音の入れ替わりと [ん] の抜けを試すか
     ///   - isSuggest: サジェストの条件 (母音の入れ替わりは末尾の1箇所、ペナルティは [TypoCorrector.typoEditPenalty]) で評価するか
+    ///   - kind: 指定した場合は、この種別の訂正案だけから選ぶ
     /// - Returns: 最良の訂正候補とその編集数 候補がなければ nil
     private func bestCorrection(
         _ text: ComposingText,
         converter: KanaKanjiConverter,
         options: ConvertRequestOptions,
+        allowsTrailingRomaji: Bool = false,
         allowsTriggerlessVowelTransposition: Bool = false,
-        isSuggest: Bool = false
+        isSuggest: Bool = false,
+        kind: TypoCorrector.EditKind? = nil
     ) -> (candidate: Candidate, editCount: Int, kind: TypoCorrector.EditKind)? {
         let variants = TypoCorrector.variants(
-            of: text, triggers: TypoCorrector.triggers(in: text.convertTarget),
+            of: text,
+            triggers: TypoCorrector.triggers(in: text.convertTarget, allowsTrailingRomaji: allowsTrailingRomaji),
+            allowsTrailingRomaji: allowsTrailingRomaji,
             allowsTriggerlessVowelTransposition: allowsTriggerlessVowelTransposition, isSuggest: isSuggest)
         var best: (candidate: Candidate, editCount: Int, kind: TypoCorrector.EditKind)?
         var bestScore: Double?
-        for variant in variants {
+        for variant in variants where kind == nil || variant.edit.kind == kind {
             guard let candidate = self.bestExact(
                 variant.composingText, converter: converter, options: options)
             else { continue }
@@ -327,6 +333,150 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
                     variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
                     editCount: corrected.editCount, kind: corrected.kind, isSuggest: true),
                 positives.contains(input), input)
+        }
+    }
+
+    /// 較正用の一時領域と変換器を用意して検証処理を実行する
+    ///
+    /// - Parameter body: 変換器と変換要求オプションを受け取る検証処理
+    /// - Throws: 辞書が未チェックアウトの場合は XCTSkip を送出する
+    private func withCalibrationConverter(
+        _ body: (KanaKanjiConverter, ConvertRequestOptions) throws -> Void
+    ) throws {
+        guard FileManager.default.isReadableFile(
+            atPath: Self.dictionaryURL.appendingPathComponent("louds/charID.chid").path)
+        else { throw XCTSkip("azooKey_dictionary_storage is not checked out") }
+
+        let memory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "typo-calibration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: memory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: memory) }
+
+        let (converter, options) = makeConverter(memory: memory)
+        try body(converter, options)
+    }
+
+    /// 母音キーと残留子音キーの入れ替わりの較正が、誤字の訂正をペナルティを上回って提示することを検証する
+    ///
+    /// 文中の残留英字はサジェスト、末尾の残留英字は通常変換の条件で訂正が提示されることを確かめる
+    ///
+    /// - Throws: 辞書が未チェックアウトの場合は XCTSkip を送出する
+    func testVowelConsonantSwapPenaltySeparatesTyposFromValidWords() throws {
+        try withCalibrationConverter { converter, options in
+            // 実測のスコア差 (訂正案 − 元の読み): saukra +32.75、waatshi +31.50、desuak +30.95
+            let positives: [(input: String, expected: String, allowsTrailingRomaji: Bool)] = [
+                ("saukra", "桜", false),
+                ("waatshi", "私", false),
+                ("desuak", "ですか", true),
+            ]
+            for fixture in positives {
+                let text = compose(fixture.input)
+                let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), fixture.input)
+                let isSuggest = !fixture.allowsTrailingRomaji
+                let corrected = try XCTUnwrap(
+                    bestCorrection(
+                        text, converter: converter, options: options,
+                        allowsTrailingRomaji: fixture.allowsTrailingRomaji, isSuggest: isSuggest),
+                    fixture.input)
+                XCTAssertEqual(corrected.candidate.text, fixture.expected, fixture.input)
+                XCTAssertEqual(corrected.kind, .adjacentSwap, fixture.input)
+                XCTAssertTrue(
+                    TypoCorrector.shouldOffer(
+                        variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                        editCount: corrected.editCount, kind: corrected.kind, isSuggest: isSuggest),
+                    fixture.input)
+            }
+        }
+    }
+
+    /// な行の前の [ん] の抜けのペナルティが、誤字と正しい語を分離することを検証する
+    ///
+    /// トリガー無しの通常変換で誤字の入力は訂正が提示され、正しい語の入力はペナルティにより抑制されることを確かめる
+    ///
+    /// - Throws: 辞書が未チェックアウトの場合は XCTSkip を送出する
+    func testMissingNBeforeNaRowPenaltySeparatesTyposFromValidWords() throws {
+        try withCalibrationConverter { converter, options in
+            // 実測のスコア差 (訂正案 − 元の読み): goanaishimasu +16.10、konichiha +15.75、zanen +12.79
+            // 正しい語の入力: kona +6.08、mina +2.84、konaida -12.09
+            let positives: [(input: String, expected: String)] = [
+                ("goanaishimasu", "ご案内します"),
+                ("konichiha", "こんにちは"),
+                ("zanen", "残念"),
+            ]
+            for fixture in positives {
+                let text = compose(fixture.input)
+                XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget, allowsTrailingRomaji: true).isEmpty, fixture.input)
+                let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), fixture.input)
+                let corrected = try XCTUnwrap(
+                    bestCorrection(
+                        text, converter: converter, options: options,
+                        allowsTrailingRomaji: true, allowsTriggerlessVowelTransposition: true),
+                    fixture.input)
+                XCTAssertEqual(corrected.candidate.text, fixture.expected, fixture.input)
+                XCTAssertEqual(corrected.kind, .missingNBeforeNaRow, fixture.input)
+                XCTAssertTrue(
+                    TypoCorrector.shouldOffer(
+                        variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                        editCount: corrected.editCount, kind: corrected.kind),
+                    fixture.input)
+            }
+
+            let negatives = ["kona", "mina", "konaida"]
+            for input in negatives {
+                let text = compose(input)
+                XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget, allowsTrailingRomaji: true).isEmpty, input)
+                let corrected = try XCTUnwrap(
+                    bestCorrection(
+                        text, converter: converter, options: options,
+                        allowsTrailingRomaji: true, allowsTriggerlessVowelTransposition: true,
+                        kind: .missingNBeforeNaRow),
+                    input)
+                let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), input)
+                XCTAssertFalse(
+                    TypoCorrector.shouldOffer(
+                        variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                        editCount: corrected.editCount, kind: corrected.kind),
+                    input)
+            }
+        }
+    }
+
+    /// 拗音にならない小書きかなのペナルティが、誤字と陰性例を分離することを検証する
+    ///
+    /// [x] [l] による誤字の入力は訂正が提示され、スコア差が小さい入力は抑制されることを確かめる
+    ///
+    /// - Throws: 辞書が未チェックアウトの場合は XCTSkip を送出する
+    func testSmallKanaKeyPenaltySeparatesTyposFromNegativeWords() throws {
+        try withCalibrationConverter { converter, options in
+            // 実測のスコア差 (訂正案 − 元の読み): arigatougoxaimasu +40.88、kanlei +30.82、tolei +27.54
+            // 陰性例: kaxi +7.48 (ペナルティ12未満)
+            let positives: [(input: String, expected: String)] = [
+                ("arigatougoxaimasu", "ありがとうございます"),
+                ("kanlei", "関係"),
+                ("tolei", "時計"),
+            ]
+            for fixture in positives {
+                let text = compose(fixture.input)
+                let baseline = try XCTUnwrap(bestExact(text, converter: converter, options: options), fixture.input)
+                let corrected = try XCTUnwrap(bestCorrection(text, converter: converter, options: options), fixture.input)
+                XCTAssertEqual(corrected.candidate.text, fixture.expected, fixture.input)
+                XCTAssertEqual(corrected.kind, .smallKanaKey, fixture.input)
+                XCTAssertTrue(
+                    TypoCorrector.shouldOffer(
+                        variantValue: Double(corrected.candidate.value), baselineValue: Double(baseline.value),
+                        editCount: corrected.editCount, kind: corrected.kind),
+                    fixture.input)
+            }
+
+            let kaxi = compose("kaxi")
+            let kaxiBaseline = try XCTUnwrap(bestExact(kaxi, converter: converter, options: options), "kaxi")
+            let kaxiCorrected = try XCTUnwrap(bestCorrection(kaxi, converter: converter, options: options), "kaxi")
+            XCTAssertEqual(kaxiCorrected.kind, .smallKanaKey, "kaxi")
+            XCTAssertFalse(
+                TypoCorrector.shouldOffer(
+                    variantValue: Double(kaxiCorrected.candidate.value), baselineValue: Double(kaxiBaseline.value),
+                    editCount: kaxiCorrected.editCount, kind: kaxiCorrected.kind),
+                "kaxi")
         }
     }
 }

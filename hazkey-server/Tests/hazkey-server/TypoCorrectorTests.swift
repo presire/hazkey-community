@@ -286,7 +286,9 @@ final class TypoCorrectorTests: XCTestCase {
         let found = TypoCorrector.variants(
             of: compose("yorosikuonegiasimasu"), triggers: [], allowsTriggerlessVowelTransposition: true)
         XCTAssertEqual(found.first?.reading, "よろしくおねがいします")
-        XCTAssertTrue(found.allSatisfy { $0.edit.kind == .vowelTransposition && $0.editCount == 1 })
+        XCTAssertEqual(found.first?.edit.kind, .vowelTransposition)
+        let transpositions = found.filter { $0.edit.kind == .vowelTransposition }
+        XCTAssertTrue(transpositions.allSatisfy { $0.editCount == 1 })
         XCTAssertEqual(transpositionReadings(of: "gosasyuukudasia").first, "ごさしゅうください")
     }
 
@@ -410,6 +412,117 @@ final class TypoCorrectorTests: XCTestCase {
         XCTAssertTrue(variants(of: direct).isEmpty)
     }
 
+    // MARK: - 母音と子音の入れ替わり
+
+    /// 残留ローマ字の手前の母音キーを入れ替えてかなを復元することを検証する
+    ///
+    /// 後ろが [x] の [masuax] では入れ替えず、[okshii] では残留英字の削除と同じ枠を共有して隣接キー置換が押し出されない
+    ///
+    /// 末尾の残留英字は、別のトリガー ([っあ]) があってもサジェストでは入れ替えない
+    func testAdjacentSwapRestoresSwappedVowelAndSharesStraySlot() {
+        let swapped = variants(of: compose("desuak"), allowsTrailingRomaji: true)
+        XCTAssertTrue(
+            swapped.contains { $0.reading == "ですか" && $0.edit.kind == .adjacentSwap })
+
+        let excluded = variants(of: compose("masuax"), allowsTrailingRomaji: true)
+        XCTAssertFalse(excluded.contains { $0.edit.kind == .adjacentSwap })
+
+        let shared = variants(of: compose("okshii"))
+        XCTAssertTrue(shared.contains { $0.reading == "こしい" && $0.edit.kind == .adjacentSwap })
+        XCTAssertTrue(shared.contains { $0.reading == "おいしい" && $0.edit.kind == .adjacentKey })
+
+        let suggestedTrailing = variants(of: compose("maxtuak", separator: false))
+        XCTAssertFalse(suggestedTrailing.contains { $0.reading == "まっか" })
+        let convertedTrailing = variants(of: compose("maxtuak"), allowsTrailingRomaji: true)
+        XCTAssertTrue(convertedTrailing.contains { $0.reading == "まっか" && $0.edit.kind == .adjacentSwap })
+    }
+
+    // MARK: - な行の前の「ん」の抜け
+
+    /// な行のかなの前に抜けた [ん] を補う訂正案を通常変換だけで返すことを検証する
+    ///
+    /// サジェストでは [ん] の抜けを試さない
+    func testMissingNBeforeNaRowRestoresNBeforeNaRow() {
+        let found = TypoCorrector.variants(
+            of: compose("konichiha"), triggers: [], allowsTriggerlessVowelTransposition: true)
+        XCTAssertTrue(
+            found.contains { $0.reading == "こんにちは" && $0.edit.kind == .missingNBeforeNaRow })
+
+        let suggested = TypoCorrector.variants(
+            of: compose("konichiha"), triggers: [], allowsTriggerlessVowelTransposition: true,
+            isSuggest: true)
+        XCTAssertFalse(suggested.contains { $0.edit.kind == .missingNBeforeNaRow })
+    }
+
+    /// な行の前の [ん] 補完が直前が [っ] の箇所を飛ばし、上限で打ち切ることを検証する
+    func testMissingNBeforeNaRowSkipsExcludedSitesAndCapsSites() {
+        let excluded = TypoCorrector.variants(
+            of: compose("axtuna"), triggers: [], allowsTriggerlessVowelTransposition: true)
+        XCTAssertFalse(excluded.contains { $0.edit.kind == .missingNBeforeNaRow })
+
+        let capped = TypoCorrector.variants(
+            of: compose("kananinanone"), triggers: [], allowsTriggerlessVowelTransposition: true)
+        XCTAssertEqual(
+            capped.filter { $0.edit.kind == .missingNBeforeNaRow }.count,
+            TypoCorrector.maxMissingNBeforeNaRowSites)
+    }
+
+    // MARK: - 拗音にならない小書きかな
+
+    /// 拗音にならない小書きかなのキーを隣の子音キーへ置き換える訂正案を検証する
+    ///
+    /// サジェストでも返し、外来音の [texi] [fuxairu] と同母音の [jaxane] は対象外とする
+    func testSmallKanaKeyRestoresSmallKanaVowelAndSkipsForeignSounds() {
+        let found = TypoCorrector.variants(
+            of: compose("goxaimasu"), triggers: [], allowsTriggerlessVowelTransposition: true)
+        XCTAssertEqual(found.first?.reading, "ございます")
+        XCTAssertEqual(found.first?.edit.kind, .smallKanaKey)
+
+        let suggested = TypoCorrector.variants(
+            of: compose("goxaimasu"), triggers: [], allowsTriggerlessVowelTransposition: true,
+            isSuggest: true)
+        XCTAssertTrue(
+            suggested.contains { $0.reading == "ございます" && $0.edit.kind == .smallKanaKey })
+
+        let afterSingleN = TypoCorrector.variants(
+            of: compose("kanlei"), triggers: [], allowsTriggerlessVowelTransposition: true)
+        XCTAssertTrue(
+            afterSingleN.contains { $0.reading == "かんけい" && $0.edit.kind == .smallKanaKey })
+
+        for romaji in ["texi", "fuxairu", "jaxane"] {
+            let excluded = TypoCorrector.variants(
+                of: compose(romaji), triggers: [], allowsTriggerlessVowelTransposition: true)
+            XCTAssertFalse(excluded.contains { $0.edit.kind == .smallKanaKey }, romaji)
+        }
+    }
+
+    /// 小書きかなの置き換えの箇所数の上限と、トリガーがある読みでの残り枠の扱いを検証する
+    ///
+    /// 通常変換は [maxVariants] 箇所、サジェストは末尾に最も近い1箇所だけを試す
+    func testSmallKanaKeyCapsSitesAndFillsRemainingSlots() {
+        func sites(isSuggest: Bool) -> Set<Int> {
+            Set(TypoCorrector.variants(
+                of: compose("goxaigoxaigoxaigoxai", separator: !isSuggest), triggers: [], isSuggest: isSuggest
+            ).filter { $0.edit.kind == .smallKanaKey }.map(\.edit.position))
+        }
+        XCTAssertEqual(sites(isSuggest: false).count, TypoCorrector.maxVariants)
+        XCTAssertEqual(sites(isSuggest: true).count, 1)
+
+        let withTrigger = variants(of: compose("goxaimaxtua"))
+        XCTAssertTrue(withTrigger.contains { $0.edit.kind == .adjacentSwap })
+        XCTAssertTrue(withTrigger.contains { $0.reading == "ございまっあ" && $0.edit.kind == .smallKanaKey })
+
+        func sitesWithTrigger(isSuggest: Bool) -> Set<Int> {
+            let text = compose("goxaigoxaimotttoda", separator: !isSuggest)
+            return Set(TypoCorrector.variants(
+                of: text, triggers: TypoCorrector.triggers(in: text.convertTarget), isSuggest: isSuggest
+            ).filter { $0.edit.kind == .smallKanaKey }.map(\.edit.position))
+        }
+        // っっ のトリガーが1枠を使い、通常変換は残り2枠、サジェストは1箇所だけ
+        XCTAssertEqual(sitesWithTrigger(isSuggest: false).count, 2)
+        XCTAssertEqual(sitesWithTrigger(isSuggest: true).count, 1)
+    }
+
     // MARK: - 表示条件
 
     /// 表示条件が編集数に応じたペナルティを減算して判定されることを検証する
@@ -431,6 +544,9 @@ final class TypoCorrectorTests: XCTestCase {
         XCTAssertFalse(
             TypoCorrector.shouldOffer(
                 variantValue: -10, baselineValue: -10 - transposition + 0.5, editCount: 1, kind: .vowelTransposition))
+
+        XCTAssertEqual(TypoCorrector.penalty(editCount: 1, kind: .missingNBeforeNaRow), penalty)
+        XCTAssertEqual(TypoCorrector.penalty(editCount: 1, kind: .smallKanaKey), penalty)
     }
 
     /// 完全な訂正が提示される場合はトリガーが残る部分的な訂正が除かれることを検証する

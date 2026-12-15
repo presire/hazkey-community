@@ -14,42 +14,55 @@ enum TypoCorrector {
         /// 読みにそのまま残ったローマ字を削除する
         case strayRomaji
         /// 隣接する打鍵を入れ替える
+        ///
+        /// 単独で1文字のかなになった母音キーと、その直後に残った子音キーの入れ替え ([masuak] → ますか) も含む
         case adjacentSwap
         /// 抜けた母音を補完する
         case missingVowel
         /// 連続した同一のかなの並びを、まとめて1文字ずつへ縮約する
         ///
-        /// [repeatedKey] が同一キーの連打だけを対象にするのに対し、こちらは
-        /// [xya] の連続や [xtu] の連続のように、別々のキーから生じた同一かなの並びも含めて縮約する
+        /// [repeatedKey]が同一キーの連打だけを対象にするのに対し、こちらは
+        /// [xya]の連続や[xtu]の連続のように、別々のキーから生じた同一かなの並びも含めて縮約する
         case collapsedRepeats
         /// 母音キーを、QWERTY配列で隣り合う子音キーへ打ち間違えた場合に、その子音を母音へ戻す
         ///
-        /// 例: ありがとう の [o] を右隣の [p] と打ち間違えた [arigatpu] では、
-        /// 残留した [p] を同じ位置の母音 [o] へ置き換える
+        /// 例: ありがとう の[o]を右隣の[p]と打ち間違えた[arigatpu]では、残留した[p]を同じ位置の母音[o]へ置き換える
         case adjacentKey
-        /// や行の直前に置くべき撥音 [ん] を打ち忘れ、[にゃ] を [に] と [や] に分けて入力した場合に、[ん] を補う
+        /// や行の直前に置くべき撥音[ん]を打ち忘れ、[にゃ]を[に]と[や]に分けて入力した場合に、[ん]を補う
         ///
-        /// 例: 金曜日 を意図した [kinyoubi] (きにょうび) では、[に] の直前へ [ん] を挿入する
+        /// 例: 金曜日 を意図した[kinyoubi] (きにょうび) では、[に]の直前へ[ん]を挿入する
         case missingN
         /// ローマ字入力で、子音の直後に続く2つの母音キーの順序を入れ替えて打った場合に、順序を戻す
         ///
-        /// 例: [onegiasimasu] (おねぎあします) では [gia] を [gai] へ戻して おねがいします とする
+        /// 例: [onegiasimasu] (おねぎあします) では、[gia]を[gai]へ戻して おねがいします とする
         ///
         /// 打ち間違えても正しいかなになるためトリガーが無く、トリガーが無いローマ字入力でだけ試す
         ///
-        /// サジェストでは、読みの末尾に最も近い1箇所だけを試す
+        /// サジェストでは、読みの末尾に最も近い1箇所のみを試す
         case vowelTransposition
+        /// な行のかなの直前に置くべき撥音[ん]を打ち忘れた場合に、[ん]を補う
+        ///
+        /// 例: [konichiha] (こにちは) では、[に]の直前へ[ん]を挿入して こんにちは とする
+        ///
+        /// 打ち間違えても正しいかなになるためトリガーが無く、トリガーが無いローマ字入力の通常変換でだけ試す
+        case missingNBeforeNaRow
+        /// 小書きの母音を作る[x] [l]のキーを、QWERTY配列で隣り合う子音キーと打ち間違えた場合に、隣のキーへ戻す
+        ///
+        /// 例: [goxaimasu] (ごぁいます) では、[x]を[z]へ戻して ございます とする
+        case smallKanaKey
     }
 
     /// 1回の訂正の内容を表す
     struct Edit: Equatable {
         /// 訂正の対象となる入力位置
         ///
-        /// repeatedKey では削除した先頭の入力位置、missingVowel では母音を挿入した入力位置
+        /// repeatedKeyでは削除した先頭の入力位置、missingVowelでは母音を挿入した入力位置
         ///
-        /// strayRomaji では削除した文字の入力位置、adjacentSwap と vowelTransposition では入れ替える左側の入力位置
+        /// strayRomajiでは削除した文字の入力位置、adjacentSwapとvowelTranspositionでは入れ替える左側の入力位置
         ///
-        /// collapsedRepeats では影響範囲を特定せず 0 を使う (縮約は入力の複数箇所へまたがるため)
+        /// collapsedRepeatsでは影響範囲を特定せず、0を使用する (縮約は入力の複数箇所へまたがるため)
+        ///
+        /// missingNBeforeNaRowでは[ん]を挿入する前の[n]の入力位置、smallKanaKeyでは置き換えた[x] [l]の入力位置
         let position: Int
         /// 訂正の種別
         let kind: EditKind
@@ -69,6 +82,8 @@ enum TypoCorrector {
             case .adjacentKey: max(0, position - 1)..<(position + 1)
             case .missingN: max(0, position - 1)..<position
             case .vowelTransposition: max(0, position - 1)..<(position + 2)
+            case .missingNBeforeNaRow: position..<(position + 2)
+            case .smallKanaKey: position..<(position + 2)
             }
         }
     }
@@ -81,7 +96,7 @@ enum TypoCorrector {
         let reading: String
         /// この訂正案を生成した編集
         let edit: Edit
-        /// この訂正案に含まれる編集の数 (既定は1)
+        /// この訂正案に含まれる編集の数 (デフォルトは1)
         var editCount: Int = 1
     }
 
@@ -123,6 +138,43 @@ enum TypoCorrector {
         "q": ["a"], "w": ["a", "e"], "s": ["a", "e"], "z": ["a"], "r": ["e"], "d": ["e"],
         "y": ["u"], "h": ["u"], "j": ["u", "i"], "k": ["i", "o"], "l": ["o"], "p": ["o"],
     ]
+    /// 小書きの母音を作る [x] [l] のキーから、QWERTY配列で隣り合う子音キーへの対応表 ([EditKind.smallKanaKey])
+    ///
+    /// 置き換えても読みの文字数が変わらない子音キーだけを値にする
+    /// [c] はローマ字入力でほぼ使わず、[x] → [c] の案が正しい訂正と競り合うため除く ([かぅ] は [かく]、[いぉいで] は [いこいで] が上回る)
+    static let smallKanaAdjacentKeys: [Character: [Character]] = [
+        "x": ["z", "s", "d"], "l": ["k", "p"],
+    ]
+    /// 小書きの母音を正しく使う外来音などの並び ([EditKind.smallKanaKey] の対象外)
+    ///
+    /// ローマ字表 ([romajiTable]) が作る並びを元にする
+    ///
+    /// [と] [ど] に続く [ぁ] [ぃ] [ぇ] [ぉ] は、[とぇい] → 時計 などの誤字が多いため対象に残す
+    ///
+    /// 直前のかなと同じ母音の小書き ([かぁ] [じゃぁ] のような強調) も対象外とする
+    static let foreignSoundSmallKana: Set<String> = [
+        "うぁ", "うぃ", "うぇ", "うぉ", "ゔぁ", "ゔぃ", "ゔぇ", "ゔぉ", "いぇ",
+        "きぇ", "ぎぇ", "くぁ", "くぃ", "くぇ", "くぉ", "ぐぁ", "ぐぃ", "ぐぇ", "ぐぉ",
+        "しぇ", "じぃ", "じぇ", "すぁ", "すぃ", "すぇ", "すぉ", "ずぃ",
+        "ちぃ", "ちぇ", "ぢぃ", "ぢぇ", "つぁ", "つぃ", "つぇ", "つぉ", "てぃ", "でぃ", "とぅ", "どぅ",
+        "にぃ", "にぇ", "ひぃ", "ひぇ", "びぃ", "びぇ", "ぴぃ", "ぴぇ", "ふぁ", "ふぃ", "ふぇ", "ふぉ",
+        "みぃ", "みぇ", "りぃ", "りぇ",
+    ]
+    /// かなと、その母音の対応表 (小書きの強調の判定に使う)
+    private static let kanaVowels: [Character: Character] = {
+        let rows: [(Character, String)] = [
+            ("a", "あかがさざただなはばぱまやらわぁゃゎゕ"),
+            ("i", "いきぎしじちぢにひびぴみりぃゐ"),
+            ("u", "うくぐすずつづぬふぶぷむゆるぅゅゔ"),
+            ("e", "えけげせぜてでねへべぺめれぇゑゖ"),
+            ("o", "おこごそぞとどのほぼぽもよろをぉょ"),
+        ]
+        var table: [Character: Character] = [:]
+        for (vowel, kana) in rows {
+            for character in kana { table[character] = vowel }
+        }
+        return table
+    }()
     /// 主変換がこの時間 (ミリ秒) を超えたら打鍵時の訂正を省略し、訂正案の評価もこの時間で打ち切る
     static let typoTimeBudget = 50
 
@@ -148,6 +200,10 @@ enum TypoCorrector {
     ///
     /// 読みの末尾 (カーソル) に近い箇所から採るため、長い読みの前半にある入れ替わりは試さない場合がある
     static let maxTriggerlessTranspositionSites = 4
+    /// な行の前の [ん] の抜けを試す箇所の上限
+    ///
+    /// な行のかなは助詞などで頻出し、正しい読みでも訂正案が生じるため、母音の入れ替わりとは別の少ない上限にする
+    static let maxMissingNBeforeNaRowSites = 2
     /// サジェストで母音の入れ替わりを試す読みの最小文字数
     ///
     /// 2文字の入力途中の読み (くあ→買う 等) は意図を判断する材料が少なく、正しい語の打鍵途中でも訂正案が高いスコアになるため試さない
@@ -169,7 +225,7 @@ enum TypoCorrector {
     ///
     /// - Parameters:
     ///   - reading: 検査するひらがな読み
-    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーにするか (既定はfalseで、打鍵中の未入力ローマ字を対象外にする)
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーにするか (デフォルトはfalseで、打鍵中の未入力ローマ字を対象外にする)
     /// - Returns: 見つかったトリガーの一覧 (読みの位置順)
     static func triggers(in reading: String, allowsTrailingRomaji: Bool = false) -> [Trigger] {
         let chars = Array(reading)
@@ -213,6 +269,8 @@ enum TypoCorrector {
     ///
     /// E3: 編集可能な隣接2要素を、既に確定したかなを壊さない場合にだけ入れ替える
     ///
+    /// 後ろが残留英字の場合は、前が単独で1文字のかなになった母音キーの時だけ入れ替える ([masuak] → ますか)
+    ///
     /// E4: 残留ローマ字の連続の末尾に、抜けた母音を [aiueo] の5通り挿入する
     ///
     /// E5: 残留ローマ字の子音を、QWERTY配列で隣り合う母音 ([adjacentVowelKeys]) へ置き換える
@@ -229,23 +287,31 @@ enum TypoCorrector {
     ///
     /// 母音補完 (E4) と、同じ位置で試す複数の母音キー (E5) は、それぞれ1箇所とみなす
     ///
+    /// 残留英字の削除 (E2) を採用した位置の、母音キーとの入れ替え (E3) は、その削除と同じ1箇所とみなす
+    ///
     /// 連打縮約が2箇所に分かれる場合は、互いに重ならない2箇所を同時に縮約した案も作る
     ///
     /// 小書きかなと促音の縮約は [xya] や [xtu] のように別々のローマ字キーへまたがることがあるため、対応する入力範囲を特定して縮約する
     ///
-    /// トリガーが無い場合は、allowsTriggerlessVowelTransposition が真の時に限り、母音の入れ替わり ([EditKind.vowelTransposition]) の案だけを返す
+    /// E7: 小書きの母音を作る [x] [l] を、隣り合う子音キーへ置き換える ([EditKind.smallKanaKey])
     ///
-    /// サジェスト (isSuggest が真) では、打鍵ごとの追加の変換を1回に抑えるため、読みの末尾に最も近い1箇所だけを試す
+    /// 小書きの母音は外来音などで正しく使われるため、読みのトリガーにはせず、入力のキーから直接探す
+    ///
+    /// トリガーがある場合は、残りの枠で E7 を加える
+    ///
+    /// トリガーが無い場合は E7 の案を返し、案が無く allowsTriggerlessVowelTransposition が真の時に限り、母音の入れ替わり ([EditKind.vowelTransposition]) と、通常変換ではな行の前の [ん] の抜け ([EditKind.missingNBeforeNaRow]) の案を返す
+    ///
+    /// サジェスト (isSuggest が真) では、打鍵ごとの追加の変換を抑えるため、母音の入れ替わりと E7 は読みの末尾に最も近い1箇所だけを試す
     ///
     /// - Parameters:
     ///   - text: 訂正の対象となる組成テキスト
     ///   - triggers: [triggers(in:allowsTrailingRomaji:)] で検出したトリガー
-    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか (既定はfalse)
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか (デフォルトはfalse)
     ///   - frozenAsciiInputStyle: 文節境界の分割で凍結 ([InputTableID.empty]) された残留 ASCII 英字をローマ字変換へ昇格させる入力スタイル (かな入力モード等ではnil)
-    ///   - allowsTriggerlessVowelTransposition: トリガーが無い時に母音の入れ替わりを試すか (既定はfalse。ローマ字入力だけで真にする)
-    ///   - isSuggest: サジェストのための訂正案か (既定はfalse。真なら母音の入れ替わりは末尾に最も近い1箇所だけを試す)
+    ///   - allowsTriggerlessVowelTransposition: トリガーが無い時に母音の入れ替わりと [ん] の抜けを試すか (デフォルトはfalse。ローマ字入力だけで真にする)
+    ///   - isSuggest: サジェストのための訂正案か (デフォルトはfalse。真なら母音の入れ替わりと E7 は末尾に最も近い1箇所だけを試し、[ん] の抜けは試さない)
     /// - Returns: 生成した訂正案の一覧 (編集の種類と位置の順)
-    /// - Note: 読みの長さが [maxReadingLength] を超える場合は空を返す。トリガーが無い場合も、母音の入れ替わりを試さなければ空を返す
+    /// - Note: 読みの長さが [maxReadingLength] を超える場合は空を返す。トリガーが無い場合は、E7 の案が無く、母音の入れ替わりも試さなければ空を返す
     static func variants(
         of text: ComposingText,
         triggers: [Trigger],
@@ -256,9 +322,19 @@ enum TypoCorrector {
     ) -> [Variant] {
         guard text.convertTarget.count <= maxReadingLength else { return [] }
         guard !triggers.isEmpty else {
+            let smallKanaKeyVariants = smallKanaKeyVariants(
+                of: text, maxSites: isSuggest ? 1 : maxVariants, allowsTrailingRomaji: allowsTrailingRomaji)
+            guard smallKanaKeyVariants.isEmpty else { return smallKanaKeyVariants }
             guard allowsTriggerlessVowelTransposition else { return [] }
-            return vowelTranspositionVariants(
+            var results = vowelTranspositionVariants(
                 of: text, allowsTrailingRomaji: allowsTrailingRomaji, isSuggest: isSuggest)
+            if !isSuggest {
+                for variant in missingNBeforeNaRowVariants(of: text, allowsTrailingRomaji: allowsTrailingRomaji)
+                where !results.contains(where: { $0.reading == variant.reading }) {
+                    results.append(variant)
+                }
+            }
+            return results
         }
         let original = text.input
         let originalTriggers = triggers
@@ -286,6 +362,8 @@ enum TypoCorrector {
             }
             runStart = runEnd
         }
+        let mapping = text.inputIndexToSurfaceIndexMap()
+        let boundaries = mapping.keys.sorted()
         // E2: 読みにそのまま現れた、マップ済みの ASCII 英字を削除する
         let readingChars = Array(text.convertTarget)
         var strayIndices: [Int] = []
@@ -303,15 +381,23 @@ enum TypoCorrector {
         }
         // E3: 編集可能な文字入力の隣接2要素だけを入れ替える (凍結要素はローマ字打鍵ではないため対象外)
         // 残留英字を直前のキーの前へ移すと、既に確定したかなを壊してしまうため
+        // ただし、前が単独で1文字のかなになった母音キーなら、壊れるのはその1文字だけのため入れ替える ([masuak] → ますか)
+        // 残留英字はトリガーに含まれるものに限る (サジェストでは別のトリガーがあっても末尾の残留英字を入れ替えない)
         if original.count > 1 {
             for i in 0..<(original.count - 1) where editable(original[i]) && editable(original[i + 1])
                 && original[i].inputStyle != .mapped(id: .empty)
                 && original[i + 1].inputStyle != .mapped(id: .empty)
             {
-                guard !strayIndices.contains(i + 1),
-                      original[i].piece != original[i + 1].piece,
-                      effectiveInputCharacter(original[i]) != nil,
-                      effectiveInputCharacter(original[i + 1]) != nil else { continue }
+                guard original[i].piece != original[i + 1].piece,
+                      let left = effectiveInputCharacter(original[i]),
+                      let right = effectiveInputCharacter(original[i + 1]) else { continue }
+                if strayIndices.contains(i + 1) {
+                    guard !strayIndices.contains(i), "aiueo".contains(left), right != "x", right != "l",
+                        let surfaceIndex = mapping[i], mapping[i + 1] == surfaceIndex + 1,
+                        surfaceIndex < readingChars.count, isKana(readingChars[surfaceIndex]),
+                        originalTriggers.contains(where: { $0.range.contains(surfaceIndex + 1) })
+                    else { continue }
+                }
                 var edited = original
                 edited.swapAt(i, i + 1)
                 proposals.append((Edit(position: i, kind: .adjacentSwap), edited))
@@ -378,8 +464,6 @@ enum TypoCorrector {
                 proposals.append((Edit(position: site, kind: .adjacentKey), edited))
             }
         }
-        let mapping = text.inputIndexToSurfaceIndexMap()
-        let boundaries = mapping.keys.sorted()
         // E6: 撥音 [ん] を伴わない [にゃ] [にゅ] [にょ] の直前へ [ん] を挿入する
         // 入力側で [n][y][a/u/o] の並びを探し、[ん] を挿入した読みが期待値と完全に一致する場合だけ採用する
         // 文節境界の分割で [に][ゃ/ゅ/ょ] が凍結された場合も、対応する凍結要素2つを [ん][や/ゆ/よ] へ置き換える
@@ -461,12 +545,15 @@ enum TypoCorrector {
         }
         var vowelSites: Set<Int> = []
         var adjacentKeySites: Set<Int> = []
+        var straySites: Set<Int> = []
         var collapsedRunEnds: Set<Int> = []
         var runCorrections: [RunCorrection] = []
         for (edit, elements) in proposals {
             let joinsVowelSite = edit.kind == .missingVowel && vowelSites.contains(edit.position)
             let joinsAdjacentKeySite = edit.kind == .adjacentKey && adjacentKeySites.contains(edit.position)
-            guard joinsVowelSite || joinsAdjacentKeySite || slotCount < maxVariants else { continue }
+            let joinsStraySite = edit.kind == .adjacentSwap && straySites.contains(edit.position + 1)
+            let joinsSite = joinsVowelSite || joinsAdjacentKeySite || joinsStraySite
+            guard joinsSite || slotCount < maxVariants else { continue }
             if edit.kind == .repeatedKey, collapsedRunEnds.contains(edit.position + edit.count) { continue }
             var candidate = ComposingText()
             candidate.insertAtCursorPosition(elements)
@@ -476,7 +563,8 @@ enum TypoCorrector {
             if edit.kind == .repeatedKey { collapsedRunEnds.insert(edit.position + edit.count) }
             guard !results.contains(where: { $0.reading == candidate.convertTarget }) else { continue }
             results.append(Variant(composingText: candidate, reading: candidate.convertTarget, edit: edit))
-            if !joinsVowelSite && !joinsAdjacentKeySite { slotCount += 1 }
+            if !joinsSite { slotCount += 1 }
+            if edit.kind == .strayRomaji { straySites.insert(edit.position) }
             if edit.kind == .missingVowel { vowelSites.insert(edit.position) }
             if edit.kind == .adjacentKey { adjacentKeySites.insert(edit.position) }
             if edit.kind == .repeatedKey {
@@ -537,6 +625,17 @@ enum TypoCorrector {
                 slotCount += 1
             }
         }
+        // E7: 小書きの母音を作る [x] [l] を、隣り合う子音キーへ置き換える (同じ位置の複数のキーは1箇所とみなす)
+        if slotCount < maxVariants {
+            var sites: Set<Int> = []
+            for variant in smallKanaKeyVariants(
+                of: text, maxSites: isSuggest ? 1 : maxVariants - slotCount, allowsTrailingRomaji: allowsTrailingRomaji)
+            where !results.contains(where: { $0.reading == variant.reading }) {
+                results.append(variant)
+                sites.insert(variant.edit.position)
+            }
+            slotCount += sites.count
+        }
         return results
     }
 
@@ -566,13 +665,7 @@ enum TypoCorrector {
         guard original.count >= 3 else { return [] }
         let originalReading = text.convertTarget
         if isSuggest && originalReading.count < minSuggestTranspositionReadingLength { return [] }
-        func romajiKey(_ index: Int) -> Character? {
-            let element = original[index]
-            guard editable(element), element.inputStyle != .mapped(id: .empty),
-                let character = effectiveInputCharacter(element), character.isASCII, character.isLetter
-            else { return nil }
-            return Character(character.lowercased())
-        }
+        func romajiKey(_ index: Int) -> Character? { Self.romajiKey(of: original[index]) }
         let vowels: Set<Character> = ["a", "i", "u", "e", "o"]
         var results: [Variant] = []
         var scannedSuggestSite = false
@@ -599,6 +692,121 @@ enum TypoCorrector {
                 composingText: candidate, reading: reading, edit: Edit(position: i, kind: .vowelTransposition)))
         }
         return results
+    }
+
+    /// な行のかなの直前に [ん] を補った訂正案を作る (な行の前の [ん] の抜け)
+    ///
+    /// [n] と母音キーの2打鍵で単独のな行のかなになった箇所を対象にし、その前へ [n] を2つ挿入する
+    ///
+    /// 直前の打鍵が [n] [x] の箇所と、直前の読みがかなでない箇所、[ん] [っ] [ー] の箇所は除く
+    ///
+    /// 読みが元の読みへ [ん] を1文字挿入したものと一致しない案、読みに ASCII 英字かトリガーが現れる案は採用しない
+    ///
+    /// 読みの末尾に近い箇所から最大 [maxMissingNBeforeNaRowSites] 件を返す
+    ///
+    /// - Parameters:
+    ///   - text: 訂正の対象となる組成テキスト
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか
+    /// - Returns: 生成した訂正案の一覧 (読みの末尾に近い順)
+    private static func missingNBeforeNaRowVariants(
+        of text: ComposingText, allowsTrailingRomaji: Bool
+    ) -> [Variant] {
+        let original = text.input
+        guard original.count >= 3 else { return [] }
+        let readingChars = Array(text.convertTarget)
+        let mapping = text.inputIndexToSurfaceIndexMap()
+        var results: [Variant] = []
+        for i in stride(from: original.count - 2, through: 1, by: -1) {
+            guard results.count < maxMissingNBeforeNaRowSites else { break }
+            guard romajiKey(of: original[i]) == "n", let vowel = romajiKey(of: original[i + 1]), "aiueo".contains(vowel),
+                let previous = romajiKey(of: original[i - 1]), previous != "n", previous != "x",
+                let surfaceIndex = mapping[i], mapping[i + 2] == surfaceIndex + 1,
+                surfaceIndex >= 1, surfaceIndex < readingChars.count, "なにぬねの".contains(readingChars[surfaceIndex]),
+                isKana(readingChars[surfaceIndex - 1]), !"んっー".contains(readingChars[surfaceIndex - 1])
+            else { continue }
+            var elements = original
+            elements.insert(contentsOf: [original[i], original[i]], at: i)
+            var candidate = ComposingText()
+            candidate.insertAtCursorPosition(elements)
+            var expected = readingChars
+            expected.insert("ん", at: surfaceIndex)
+            let reading = candidate.convertTarget
+            guard reading == String(expected),
+                triggers(in: reading, allowsTrailingRomaji: allowsTrailingRomaji).isEmpty
+            else { continue }
+            results.append(Variant(
+                composingText: candidate, reading: reading, edit: Edit(position: i, kind: .missingNBeforeNaRow)))
+        }
+        return results
+    }
+
+    /// 小書きの母音を作る [x] [l] を、隣り合う子音キーへ置き換えた訂正案を作る (拗音にならない小書きかな)
+    ///
+    /// 編集可能で凍結されていない [x] [l] と母音キーの並びで、読みの小書きの母音 (ぁぃぅぇぉ) になった箇所を対象にする
+    ///
+    /// 直前の読みがかなでない箇所 (読みの先頭を含む)、直前のかなと同じ母音の箇所、[foreignSoundSmallKana] の並びは除く
+    ///
+    /// 読みの長さが変わる案、小書きの母音以外の文字が変わる案、トリガーが増える案は採用しない
+    ///
+    /// 同じ位置で試す複数のキーは1箇所とみなし、読みの末尾に近い箇所から最大 maxSites 箇所の案を返す
+    ///
+    /// - Parameters:
+    ///   - text: 訂正の対象となる組成テキスト
+    ///   - maxSites: 試す箇所の上限
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか
+    /// - Returns: 生成した訂正案の一覧 (読みの末尾に近い順)
+    private static func smallKanaKeyVariants(
+        of text: ComposingText, maxSites: Int, allowsTrailingRomaji: Bool
+    ) -> [Variant] {
+        let original = text.input
+        guard original.count >= 2, maxSites > 0 else { return [] }
+        let originalReading = Array(text.convertTarget)
+        let originalTriggerCount = triggers(in: text.convertTarget, allowsTrailingRomaji: allowsTrailingRomaji).count
+        var results: [Variant] = []
+        var siteCount = 0
+        for i in stride(from: original.count - 2, through: 0, by: -1) {
+            guard siteCount < maxSites else { break }
+            guard let key = romajiKey(of: original[i]), let replacements = smallKanaAdjacentKeys[key],
+                let vowel = romajiKey(of: original[i + 1]), "aiueo".contains(vowel)
+            else { continue }
+            var foundSite = false
+            for replacement in replacements {
+                var elements = original
+                elements[i] = ComposingText.InputElement(
+                    piece: .character(replacement), inputStyle: original[i].inputStyle)
+                var candidate = ComposingText()
+                candidate.insertAtCursorPosition(elements)
+                let reading = Array(candidate.convertTarget)
+                guard reading.count == originalReading.count else { continue }
+                let changed = reading.indices.filter { reading[$0] != originalReading[$0] }
+                guard changed.count == 1, let index = changed.first, index >= 1,
+                    "ぁぃぅぇぉ".contains(originalReading[index]), isKana(originalReading[index - 1]),
+                    kanaVowels[originalReading[index - 1]] != kanaVowels[originalReading[index]],
+                    !foreignSoundSmallKana.contains(String(originalReading[(index - 1)...index])),
+                    isKana(reading[index]),
+                    triggers(in: candidate.convertTarget, allowsTrailingRomaji: allowsTrailingRomaji).count
+                        <= originalTriggerCount,
+                    !results.contains(where: { $0.reading == candidate.convertTarget })
+                else { continue }
+                results.append(Variant(
+                    composingText: candidate, reading: candidate.convertTarget,
+                    edit: Edit(position: i, kind: .smallKanaKey)))
+                foundSite = true
+            }
+            if foundSite { siteCount += 1 }
+        }
+        return results
+    }
+
+    /// 編集可能で凍結されていない打鍵の ASCII 英字を、小文字にして返す
+    ///
+    /// - Parameter element: 検査する入力要素
+    /// - Returns: 小文字にした英字 (編集できない、凍結された、英字でない打鍵はnil)
+    private static func romajiKey(of element: ComposingText.InputElement) -> Character? {
+        guard editable(element), element.inputStyle != .mapped(id: .empty),
+            let character = effectiveInputCharacter(element), character.isASCII, character.isLetter
+        else { return nil }
+        return Character(character.lowercased())
     }
 
     /// 読みに連続した同一かなの並びがあれば、それらをまとめて1文字ずつへ縮約した訂正案を作る
@@ -677,7 +885,7 @@ enum TypoCorrector {
     ///
     /// - Parameters:
     ///   - items: 選別する要素の配列
-    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか (既定はfalse)
+    ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか (デフォルトはfalse)
     ///   - reading: 各要素の訂正後の読みを取り出す関数
     /// - Returns: 完全な訂正が無ければ全件、あればトリガーが残らない要素だけの配列
     static func preferringComplete<T>(
@@ -714,7 +922,7 @@ enum TypoCorrector {
     /// - Parameters:
     ///   - editCount: 訂正案に含まれる編集の数
     ///   - kind: 訂正案を生成した編集の種別
-    ///   - isSuggest: サジェストのための訂正案か (既定はfalse)
+    ///   - isSuggest: サジェストのための訂正案か (デフォルトはfalse)
     /// - Returns: 最初の1編集は [typoEditPenalty] (サジェスト以外の母音の入れ替わりは [triggerlessTranspositionPenalty])、2編集目以降は1編集あたり [additionalEditPenalty] を加算した値 (0以下は0)
     /// - Note: サジェストの母音の入れ替わりに軽いペナルティを使わないのは、入力途中の正しい語 (会議を試合 の打鍵途中の かいぎをしあ 等) でも訂正案のスコア差が +11 程度まで上がるため
     static func penalty(editCount: Int, kind: EditKind, isSuggest: Bool = false) -> Double {
@@ -731,7 +939,7 @@ enum TypoCorrector {
     ///   - baselineValue: 元の読みの基準スコア
     ///   - editCount: 訂正案に含まれる編集の数
     ///   - kind: 訂正案を生成した編集の種別
-    ///   - isSuggest: サジェストのための訂正案か (既定はfalse)
+    ///   - isSuggest: サジェストのための訂正案か (デフォルトはfalse)
     /// - Returns: ペナルティを引いた訂正案の値が基準以上ならtrue
     static func shouldOffer(
         variantValue: Double, baselineValue: Double, editCount: Int, kind: EditKind, isSuggest: Bool = false
@@ -744,14 +952,14 @@ enum TypoCorrector {
     /// - Parameters:
     ///   - candidates: 変換結果の候補列
     ///   - readingLength: 覆うべき読みの長さ
-    /// - Returns: ルビ文字数が readingLength に一致する最初の候補 (見つからなければnil)
+    /// - Returns: ルビ文字数が readingLengthに一致する最初の候補 (見つからなければnil)
     static func bestExactMatch(in candidates: [Candidate], readingLength: Int) -> Candidate? {
         candidates.first { $0.rubyCount == readingLength }
     }
 
     /// 訂正案の評価に使う変換オプションを作る
     ///
-    /// 訂正の比較を安定させるため、N_best を1にし、日本語予測・特殊候補プロバイダ・ニューラル変換・従来の誤字訂正を無効化する
+    /// 訂正の比較を安定させるため、N_bestを1にし、日本語予測・特殊候補プロバイダ・ニューラル変換・従来の誤字訂正を無効化する
     ///
     /// - Parameter options: 元の変換オプション
     /// - Returns: 訂正案の評価専用に調整した変換オプション
@@ -779,7 +987,7 @@ enum TypoCorrector {
     /// - Parameters:
     ///   - input: 検査する入力要素列
     ///   - index: 検査する入力位置
-    /// - Returns: 編集可能で、実効文字が [adjacentVowelKeys] に載る ASCII 英字ならtrue
+    /// - Returns: 編集可能で、実効文字が[adjacentVowelKeys]に載るASCII英字ならtrue
     private static func isAdjacentKeySite(
         _ input: [ComposingText.InputElement], at index: Int
     ) -> Bool {
@@ -834,7 +1042,7 @@ enum TypoCorrector {
     ///   - triggers: 元の読みのトリガー
     ///   - edit: 加えた編集
     ///   - allowsTrailingRomaji: 読み末尾の残留ローマ字もトリガーとみなすか
-    /// - Returns: 編集前の範囲にトリガーがあり、編集後の同じ範囲に ASCII 英字もトリガーも残らない場合にtrue
+    /// - Returns: 編集前の範囲にトリガーがあり、編集後の同じ範囲にASCII英字もトリガーも残らない場合にtrue
     private static func removesOverlappingTrigger(
         original: ComposingText, edited: ComposingText, triggers: [Trigger], edit: Edit,
         allowsTrailingRomaji: Bool
@@ -848,8 +1056,8 @@ enum TypoCorrector {
         let localSpan: Range<Int>
         switch edit.kind {
         case .repeatedKey:
-            // 縮約の影響は前後の共通部分の境界に現れるため、共通接頭辞と共通接尾辞の
-            // 境界を±1文字の文脈付きで局所判定する (反復文字で両者が重なる場合も安全側に広げる)
+            // 縮約の影響は前後の共通部分の境界に現れるため、
+            // 共通接頭辞と共通接尾辞の境界を±1文字の文脈付きで局所判定する (反復文字で両者が重なる場合も安全側に広げる)
             let originalChars = Array(original.convertTarget)
             let editedCount = editedChars.count
             var commonPrefix = 0
@@ -867,7 +1075,7 @@ enum TypoCorrector {
             let suffixStart = editedCount - commonSuffix
             localSpan = max(0, min(commonPrefix, suffixStart) - 1)..<min(editedCount, max(commonPrefix, suffixStart) + 1)
         case .strayRomaji, .adjacentSwap, .missingVowel, .collapsedRepeats, .adjacentKey, .missingN,
-            .vowelTransposition:
+            .vowelTransposition, .missingNBeforeNaRow, .smallKanaKey:
             let editedRange: Range<Int> =
                 switch edit.kind {
                 case .strayRomaji: edit.position..<edit.position
@@ -877,6 +1085,8 @@ enum TypoCorrector {
                 case .adjacentKey: edit.position..<(edit.position + 1)
                 case .missingN: (edit.position - 1)..<(edit.position + 1)
                 case .vowelTransposition: edit.position..<(edit.position + 2)
+                case .missingNBeforeNaRow: edit.position..<(edit.position + 4)
+                case .smallKanaKey: edit.position..<(edit.position + 2)
                 case .repeatedKey: edit.position..<edit.position  // 上の分岐で処理済み
                 }
             let localStart = max(0, editedRange.lowerBound - 1)
