@@ -6,11 +6,6 @@ import Foundation
 ///
 /// 状態を持たない列挙型であり全てのメンバは静的である
 enum KanaNumberProvider {
-    /// ゼロを意味するかな読みの集合
-    ///
-    /// 変換ロジックでは使用せず、テストのアサーション専用である
-    static let zeroReadings: Set<String> = ["れい", "ぜろ", "ゼロ"]
-
     /// テキストがASCII数字列かどうかを判定する
     ///
     /// 空文字は対象外であり全文字がASCII数字のときのみ真になる

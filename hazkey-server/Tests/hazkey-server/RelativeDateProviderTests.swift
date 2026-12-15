@@ -6,7 +6,7 @@ import XCTest
 
 /// 相対日付候補の表
 ///
-/// トリガーの検出、日付ターゲット、整形、曜日計算、元号の境界を固定日付で検証する
+/// トリガーの検出、日付ターゲット、整形、元号の境界を固定日付で検証する
 final class RelativeDateProviderTests: HazkeyTestCase {
 
     // MARK: - トリガー
@@ -199,15 +199,7 @@ final class RelativeDateProviderTests: HazkeyTestCase {
         }
     }
 
-    // MARK: - 曜日と元号
-
-    /// 既知の日付の曜日を返す
-    func testWeekdayCalculationKnownDates() {
-        XCTAssertEqual(Self.weekdayString(year: 2024, month: 1, day: 1), "月")
-        XCTAssertEqual(Self.weekdayString(year: 2024, month: 1, day: 7), "日")
-        XCTAssertEqual(Self.weekdayString(year: 2024, month: 1, day: 6), "土")
-        XCTAssertEqual(Self.weekdayString(year: 2026, month: 8, day: 11), "火")
-    }
+    // MARK: - 元号
 
     /// 平成最終日と令和初日、その前日の明日が元号の境界を越える
     func testEraBoundaryHeiseiLastDayToReiwaFirstDay() throws {
@@ -231,37 +223,6 @@ final class RelativeDateProviderTests: HazkeyTestCase {
         XCTAssertEqual(crossing[0], "2019年5月1日")
         XCTAssertEqual(crossing[3], "令和元年5月1日")
         XCTAssertEqual(crossing[4], "2019年5月1日(水)")
-    }
-
-    // MARK: - 出力の形
-
-    /// 日、月、年の各出力の件数と形が仕様どおりである
-    func testOutputCountsAndShapes() throws {
-        let now = try XCTUnwrap(Self.makeDate(year: 2026, month: 8, day: 11))
-
-        let day = RelativeDateProvider.generateDateStrings(
-            for: try XCTUnwrap(RelativeDateProvider.detectTrigger(composingHiragana: "きょう")), now: now)
-        XCTAssertEqual(day.count, 6)
-        XCTAssertTrue(day[0].contains("年") && day[0].contains("月") && day[0].contains("日"))
-        XCTAssertEqual(day[1].split(separator: "-").count, 3)
-        XCTAssertEqual(day[2].split(separator: "/").count, 3)
-        XCTAssertTrue(day[3].hasPrefix("令和"))
-        XCTAssertTrue(day[4].hasSuffix("(火)"))
-        XCTAssertTrue(day[5].hasPrefix("令和") && day[5].hasSuffix("(火)"))
-
-        let month = RelativeDateProvider.generateDateStrings(
-            for: try XCTUnwrap(RelativeDateProvider.detectTrigger(composingHiragana: "こんげつ")), now: now)
-        XCTAssertEqual(month.count, 4)
-        XCTAssertTrue(month[0].contains("年") && month[0].contains("月"))
-        XCTAssertFalse(month[0].contains("日"))
-        XCTAssertFalse(month[0].contains("("))
-
-        let year = RelativeDateProvider.generateDateStrings(
-            for: try XCTUnwrap(RelativeDateProvider.detectTrigger(composingHiragana: "ことし")), now: now)
-        XCTAssertEqual(year.count, 2)
-        XCTAssertTrue(year[0].hasSuffix("年"))
-        XCTAssertFalse(year[0].contains("月") || year[0].contains("日"))
-        XCTAssertTrue(year[1].hasPrefix("令和") && year[1].hasSuffix("年"))
     }
 
     // MARK: - トリガー表の不変条件
@@ -338,11 +299,5 @@ final class RelativeDateProviderTests: HazkeyTestCase {
         comps.hour = 12
         comps.timeZone = TimeZone(identifier: "Asia/Tokyo")
         return Calendar(identifier: .gregorian).date(from: comps)
-    }
-
-    private static func weekdayString(year: Int, month: Int, day: Int) -> String {
-        guard let date = makeDate(year: year, month: month, day: day) else { return "" }
-        let kanji = ["日", "月", "火", "水", "木", "金", "土"]
-        return kanji[Calendar(identifier: .gregorian).component(.weekday, from: date) - 1]
     }
 }

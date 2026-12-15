@@ -107,15 +107,6 @@ bool downloadExceedsSizeLimit(qint64 receivedBytes, qint64 declaredTotalBytes,
     return receivedBytes > limit || declaredTotalBytes > limit;
 }
 
-ModelDownloadValidation validateModelDownload(
-    const QByteArray& downloadedData, qint64 expectedBytes,
-    const QString& expectedSha256) {
-    const QString calculatedSha256 = QString::fromLatin1(
-        QCryptographicHash::hash(downloadedData, QCryptographicHash::Sha256).toHex());
-    return validateSizeAndHash(downloadedData.size(), expectedBytes,
-                               calculatedSha256, expectedSha256);
-}
-
 ModelDownloadValidation validateStreamedModelDownload(
     qint64 receivedBytes, qint64 expectedBytes,
     const QString& actualSha256Hex, const QString& expectedSha256) {
@@ -327,54 +318,3 @@ StreamedModelFinalization finalizeStreamedModelDownload(
     return result;
 }
 
-bool finalizeModelDownload(const QString& modelPath, const QByteArray& downloadedData,
-                           ModelDownloadValidation validation,
-                           QString* errorMessage) {
-    const QString parentDirectory = QFileInfo(modelPath).absolutePath();
-    const QString finalName = QFileInfo(modelPath).fileName();
-    const QString temporaryName = finalName + QStringLiteral(".tmp");
-    if (validation != ModelDownloadValidation::Accepted) {
-        QFile::remove(modelPath + QStringLiteral(".tmp"));
-        return false;
-    }
-
-    const ScopedDescriptor directory(openVerifiedModelDirectory(parentDirectory, errorMessage));
-    if (directory.get() < 0) {
-        return false;
-    }
-
-    const ScopedDescriptor file(
-        createPrivateTemporaryFile(directory.get(), temporaryName, errorMessage));
-    if (file.get() < 0) {
-        return false;
-    }
-
-    qint64 written = 0;
-    while (written < downloadedData.size()) {
-        const ssize_t count =
-            ::write(file.get(), downloadedData.constData() + written,
-                    static_cast<size_t>(downloadedData.size() - written));
-        if (count < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            setErrorMessage(errorMessage,
-                            QStringLiteral("Failed to write temporary model file: %1")
-                                .arg(errnoText()));
-            ::unlinkat(directory.get(), QFile::encodeName(temporaryName).constData(), 0);
-            return false;
-        }
-        written += count;
-    }
-
-    // 呼び出し側が受入判定済みの本文と、ディスク上の内容が一致することを再確認して確定する
-    const QString expectedSha256 = QString::fromLatin1(
-        QCryptographicHash::hash(downloadedData, QCryptographicHash::Sha256).toHex());
-    const StreamedModelFinalization finalization = finalizeStreamedModelDownload(
-        directory.get(), temporaryName, finalName, file.get(), downloadedData.size(),
-        expectedSha256);
-    if (!finalization.committed) {
-        setErrorMessage(errorMessage, finalization.errorMessage);
-    }
-    return finalization.committed;
-}

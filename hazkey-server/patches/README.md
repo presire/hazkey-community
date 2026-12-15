@@ -166,7 +166,7 @@ cmake -S /tmp/opencode/spirv-headers-src -B /tmp/opencode/spirv-headers-build -D
 4. 次の確認を再実行します。  
    - フォーク側のtraited (`swift build --traits Zenzai`) とuntraited (`swift build`) のコンパイル  
    - hazkey-serverの全スイート (`swift test --traits ZenzaiSupport`)  
-   - 実モデルのオプトイン試験 (ZenzaiAlignmentCharacterizationTests、ZenzaiRichLogitsReuseParityTests、ZenzaiRichLogitsReuseVulkanParityTests)  
+   - 実モデルのオプトイン試験 (ZenzaiRichLogitsReuseParityTests、ZenzaiRichLogitsReuseVulkanParityTests)  
    - 実環境のチェックアウトへは、直接変更を適用しません。  
 5. フォークのブランチhazkeyの更新は、すべて<https://github.com/presire/AzooKeyKanaKanjiConverter>へプッシュします。`hazkey-server/Package.swift`の依存を変えたときは、結果のtip SHAも記録します。  
 

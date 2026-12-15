@@ -122,18 +122,10 @@ class ZenzaiModelManagementTest : public QObject {
     void testDeleteModelInvalidatesCache();
     /** @brief 旧世代判定が管理ディレクトリ内のカタログ名ファイルだけを対象にし、内容を一切読まないことを検証する */
     void testManagedLegacyGenerationDetectionNeverReadsContent();
-    /** @brief 条件付け対応フラグとその判定フォールバックを検証する */
-    void testConditioningSupport_data();
-    /** @brief 条件付け対応の判定表を検証する */
-    void testConditioningSupport();
-    /** @brief 右文脈対応フラグとその判定フォールバックを検証する */
-    void testRightContextSupport_data();
-    /** @brief 右文脈対応の判定表を検証する */
-    void testRightContextSupport();
-    /** @brief アラインメント区切り対応の判定フォールバック (判別不能は非対応) を検証する */
-    void testAlignmentSeparatorSupport_data();
-    /** @brief アラインメント区切り対応の判定表を検証する */
-    void testAlignmentSeparatorSupport();
+    /** @brief 条件付け・右文脈・アラインメント区切りの対応判定入力を用意する */
+    void testModelCapabilitySupport_data();
+    /** @brief 条件付け・右文脈・アラインメント区切りの判定表と系列フラグを検証する */
+    void testModelCapabilitySupport();
     /** @brief Nagamochi 2系列のフラグ・URL・SHA256・サイズを固定値で検証する */
     void testNagamochiCatalog();
     /** @brief GGUFヘッダのgeneral.architectureを合成ファイルで検証する */
@@ -468,33 +460,79 @@ void ZenzaiModelManagementTest::testManagedLegacyGenerationDetectionNeverReadsCo
     QCOMPARE(ZenzaiModelManager::sha256ActualComputeCount(), 0);
 }
 
-void ZenzaiModelManagementTest::testConditioningSupport_data() {
+void ZenzaiModelManagementTest::testModelCapabilitySupport_data() {
     QTest::addColumn<QString>("key");
-    QTest::addColumn<bool>("expected");
+    QTest::addColumn<bool>("supportsConditioning");
+    QTest::addColumn<bool>("supportsRightContext");
+    QTest::addColumn<bool>("supportsAlignmentSeparator");
 
-    QTest::newRow("zenz v3.2") << QString("zenz-v3.2-small") << true;
-    QTest::newRow("zenz v3.1") << QString("zenz-v3.1-small") << true;
-    QTest::newRow("jinen small variant") << QString("jinen-v2-small-Q4_K_M") << false;
-    QTest::newRow("jinen xsmall variant") << QString("jinen-v2-xsmall-f16") << false;
-    QTest::newRow("jinen path") << QString("/path/to/jinen-v2-small-Q4_K_M.gguf") << false;
-    QTest::newRow("unknown custom weight") << QString("my-custom-model") << true;
-    QTest::newRow("empty key") << QString() << true;
+    QTest::newRow("zenz v3.2") << QString("zenz-v3.2-small") << true << true << true;
+    QTest::newRow("zenz v3.2 xsmall") << QString("zenz-v3.2-xsmall") << true << true << true;
+    QTest::newRow("zenz v3.1") << QString("zenz-v3.1-small") << true << false << false;
+    QTest::newRow("jinen small variant") << QString("jinen-v2-small-Q4_K_M") << false << false
+                                         << false;
+    QTest::newRow("jinen small variant Q5_K_M") << QString("jinen-v2-small-Q5_K_M") << false
+                                                << false << false;
+    QTest::newRow("jinen xsmall variant") << QString("jinen-v2-xsmall-f16") << false << false
+                                          << false;
+    QTest::newRow("jinen xsmall variant Q4_K_M") << QString("jinen-v2-xsmall-Q4_K_M") << false
+                                                 << false << false;
+    QTest::newRow("jinen path") << QString("/path/to/jinen-v2-small-Q4_K_M.gguf") << false
+                                << false << false;
+    QTest::newRow("unknown custom weight") << QString("my-custom-model") << true << true
+                                           << false;
+    QTest::newRow("unknown custom weight short") << QString("my-custom") << true << true
+                                                 << false;
+    QTest::newRow("unknown custom weight with extension")
+        << QString("my-custom-model.gguf") << true << true << false;
+    QTest::newRow("v3.2 file name") << QString("/x/y/ZENZ-V3.2-Foo.gguf") << true << true
+                                    << true;
+    QTest::newRow("v3.2 plain file name") << QString("zenz-v3.2-small.gguf") << true << true
+                                          << true;
+    QTest::newRow("v3.1 file name") << QString("/x/y/zenz-v3.1-foo.gguf") << true << false
+                                    << false;
+    QTest::newRow("v3 file name") << QString("zenz-v3-small.gguf") << true << false << false;
+    QTest::newRow("v2 file name") << QString("zenz-v2-small.gguf") << true << false << false;
+    QTest::newRow("v4 file name") << QString("zenz-v4.0-small.gguf") << true << true << true;
+    QTest::newRow("legacy symlink name") << QString("zenzai.gguf") << true << true << false;
+    QTest::newRow("upper case file name") << QString("ZENZ-V3.2-SMALL.GGUF") << true << true
+                                          << true;
+    QTest::newRow("empty key") << QString() << true << true << false;
 }
 
-void ZenzaiModelManagementTest::testConditioningSupport() {
+void ZenzaiModelManagementTest::testModelCapabilitySupport() {
     QFETCH(QString, key);
-    QFETCH(bool, expected);
-    QCOMPARE(zenzaiModelSupportsConditioning(key), expected);
+    QFETCH(bool, supportsConditioning);
+    QFETCH(bool, supportsRightContext);
+    QFETCH(bool, supportsAlignmentSeparator);
 
-    // カタログのフラグと系列検索は系列キー・バリアントキーの両方で一致する
-    for (const auto& [familyKey, supports] :
-         {std::pair<QString, bool>("zenz-v3.2-small", true),
-          std::pair<QString, bool>("zenz-v3.1-small", true),
-          std::pair<QString, bool>("jinen-v2-small", false),
-          std::pair<QString, bool>("jinen-v2-xsmall", false)}) {
-        const ZenzaiModelFamily* family = findZenzaiFamilyByKey(familyKey);
-        QVERIFY2(family != nullptr, qPrintable(familyKey));
-        QCOMPARE(family->supportsConditioning, supports);
+    QCOMPARE(zenzaiModelSupportsConditioning(key), supportsConditioning);
+    QCOMPARE(zenzaiModelSupportsRightContext(key), supportsRightContext);
+    QCOMPARE(zenzaiModelSupportsAlignmentSeparator(key), supportsAlignmentSeparator);
+
+    // カタログのフラグは系列キー・バリアントキーの両方で一致する
+    struct FamilyFlags {
+        const char* familyKey;
+        bool supportsConditioning;
+        bool supportsRightContext;
+        bool supportsAlignmentSeparator;
+    };
+    static const FamilyFlags expectedFamilies[] = {
+        {"zenz-v3.2-small", true, true, true},
+        {"zenz-v3.2-xsmall", true, true, true},
+        {"zenz-v3.1-small", true, false, false},
+        {"jinen-v2-small", false, false, false},
+        {"jinen-v2-xsmall", false, false, false},
+        {"nagamochi-v1-stage1", true, true, true},
+        {"nagamochi-v1-stage2", true, true, true},
+    };
+    for (const FamilyFlags& expected : expectedFamilies) {
+        const ZenzaiModelFamily* family =
+            findZenzaiFamilyByKey(QString::fromLatin1(expected.familyKey));
+        QVERIFY2(family != nullptr, expected.familyKey);
+        QCOMPARE(family->supportsConditioning, expected.supportsConditioning);
+        QCOMPARE(family->supportsRightContext, expected.supportsRightContext);
+        QCOMPARE(family->supportsAlignmentSeparator, expected.supportsAlignmentSeparator);
     }
     const ZenzaiModelFamily* jinenVariant = findZenzaiFamilyByKey("jinen-v2-xsmall-Q5_K_M");
     QVERIFY(jinenVariant != nullptr);
@@ -506,89 +544,6 @@ void ZenzaiModelManagementTest::testConditioningSupport() {
     QVERIFY(isJinenModelPath("/models/jinen-v2-xsmall-Q5_K_M.gguf"));
     QVERIFY(!isJinenModelPath("zenz-v3.2-small.gguf"));
     QVERIFY(!isJinenModelPath(QString()));
-}
-
-void ZenzaiModelManagementTest::testRightContextSupport_data() {
-    QTest::addColumn<QString>("key");
-    QTest::addColumn<bool>("expected");
-
-    QTest::newRow("zenz v3.2") << QString("zenz-v3.2-small") << true;
-    QTest::newRow("zenz v3.2 xsmall") << QString("zenz-v3.2-xsmall") << true;
-    QTest::newRow("zenz v3.1") << QString("zenz-v3.1-small") << false;
-    QTest::newRow("jinen small variant") << QString("jinen-v2-small-Q5_K_M") << false;
-    QTest::newRow("jinen xsmall variant") << QString("jinen-v2-xsmall-Q4_K_M") << false;
-    QTest::newRow("unknown custom weight") << QString("my-custom") << true;
-    QTest::newRow("v3.2 file name") << QString("/x/y/ZENZ-V3.2-Foo.gguf") << true;
-    QTest::newRow("v3.1 file name") << QString("/x/y/zenz-v3.1-foo.gguf") << false;
-    QTest::newRow("v3 file name") << QString("zenz-v3-small.gguf") << false;
-    QTest::newRow("v2 file name") << QString("zenz-v2-small.gguf") << false;
-    QTest::newRow("v4 file name") << QString("zenz-v4.0-small.gguf") << true;
-    QTest::newRow("jinen path") << QString("/path/to/jinen-v2-small-Q4_K_M.gguf") << false;
-    QTest::newRow("legacy symlink name") << QString("zenzai.gguf") << true;
-    QTest::newRow("upper case file name") << QString("ZENZ-V3.2-SMALL.GGUF") << true;
-    QTest::newRow("empty key") << QString() << true;
-}
-
-void ZenzaiModelManagementTest::testRightContextSupport() {
-    QFETCH(QString, key);
-    QFETCH(bool, expected);
-    QCOMPARE(zenzaiModelSupportsRightContext(key), expected);
-
-    // カタログのフラグは系列キーで引ける
-    for (const auto& [familyKey, supports] :
-         {std::pair<QString, bool>("zenz-v3.2-small", true),
-          std::pair<QString, bool>("zenz-v3.2-xsmall", true),
-          std::pair<QString, bool>("zenz-v3.1-small", false),
-          std::pair<QString, bool>("jinen-v2-small", false),
-          std::pair<QString, bool>("jinen-v2-xsmall", false)}) {
-        const ZenzaiModelFamily* family = findZenzaiFamilyByKey(familyKey);
-        QVERIFY2(family != nullptr, qPrintable(familyKey));
-        QCOMPARE(family->supportsRightContext, supports);
-    }
-}
-
-void ZenzaiModelManagementTest::testAlignmentSeparatorSupport_data() {
-    QTest::addColumn<QString>("key");
-    QTest::addColumn<bool>("expected");
-
-    QTest::newRow("zenz v3.2") << QString("zenz-v3.2-small") << true;
-    QTest::newRow("zenz v3.2 xsmall") << QString("zenz-v3.2-xsmall") << true;
-    QTest::newRow("zenz v3.1") << QString("zenz-v3.1-small") << false;
-    QTest::newRow("jinen small variant") << QString("jinen-v2-small-Q5_K_M") << false;
-    QTest::newRow("jinen xsmall variant") << QString("jinen-v2-xsmall-Q4_K_M") << false;
-    QTest::newRow("v3.2 file name") << QString("zenz-v3.2-small.gguf") << true;
-    QTest::newRow("v3.2 upper case file name") << QString("/x/y/ZENZ-V3.2-Foo.gguf") << true;
-    QTest::newRow("v4 file name") << QString("zenz-v4.0-small.gguf") << true;
-    QTest::newRow("v3.1 file name") << QString("/x/y/zenz-v3.1-foo.gguf") << false;
-    QTest::newRow("v3 file name") << QString("zenz-v3-small.gguf") << false;
-    QTest::newRow("v2 file name") << QString("zenz-v2-small.gguf") << false;
-    QTest::newRow("jinen path") << QString("/path/to/jinen-v2-small-Q4_K_M.gguf") << false;
-    // 判別不能は非対応側に倒す (右文脈とは逆)
-    QTest::newRow("unknown custom weight") << QString("my-custom") << false;
-    QTest::newRow("unknown custom weight with extension") << QString("my-custom-model.gguf")
-                                                         << false;
-    QTest::newRow("legacy symlink name") << QString("zenzai.gguf") << false;
-    QTest::newRow("empty key") << QString() << false;
-}
-
-void ZenzaiModelManagementTest::testAlignmentSeparatorSupport() {
-    QFETCH(QString, key);
-    QFETCH(bool, expected);
-    QCOMPARE(zenzaiModelSupportsAlignmentSeparator(key), expected);
-
-    // 系列フラグは右文脈とは独立に持つ (zenz-v3.1とjinen-v2は非対応)
-    for (const auto& [familyKey, supports] :
-         {std::pair<QString, bool>("zenz-v3.2-small", true),
-          std::pair<QString, bool>("zenz-v3.2-xsmall", true),
-          std::pair<QString, bool>("zenz-v3.1-small", false),
-          std::pair<QString, bool>("jinen-v2-small", false),
-          std::pair<QString, bool>("jinen-v2-xsmall", false),
-          std::pair<QString, bool>("nagamochi-v1-stage1", true),
-          std::pair<QString, bool>("nagamochi-v1-stage2", true)}) {
-        const ZenzaiModelFamily* family = findZenzaiFamilyByKey(familyKey);
-        QVERIFY2(family != nullptr, qPrintable(familyKey));
-        QCOMPARE(family->supportsAlignmentSeparator, supports);
-    }
 }
 
 void ZenzaiModelManagementTest::testNagamochiCatalog() {

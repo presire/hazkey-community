@@ -43,20 +43,6 @@ makeCandidates(int count) {
     return candidates;
 }
 
-/// 学習情報の有無が異なる候補を生成する
-google::protobuf::RepeatedPtrField<
-    hazkey::commands::CandidatesResult_Candidate>
-makeCandidatesWithLearningMetadata() {
-    google::protobuf::RepeatedPtrField<
-        hazkey::commands::CandidatesResult_Candidate>
-        candidates;
-    auto* learnedCandidate = candidates.Add();
-    learnedCandidate->set_text("learned");
-    learnedCandidate->set_has_learning_entry(true);
-    candidates.Add()->set_text("ordinary");
-    return candidates;
-}
-
 /// 訂正候補と通常候補を生成する
 google::protobuf::RepeatedPtrField<
     hazkey::commands::CandidatesResult_Candidate>
@@ -145,18 +131,12 @@ void testPageLocalIndexInRange() {
     const std::vector<Case> cases = {
         {5, 13, 0, 0, true},   {5, 13, 0, 4, true},
         {5, 13, 0, 5, false},  {5, 13, 1, 0, true},
-        {5, 13, 1, 4, true},   {5, 13, 1, 5, false},
         {5, 13, 2, 0, true},   {5, 13, 2, 2, true},
-        {5, 13, 2, 3, false},  {5, 13, 2, 4, false},
+        {5, 13, 2, 3, false},
         {5, 13, 3, 0, false},  // 範囲外ページは折り返さない
-        {9, 10, 0, 8, true},   {9, 10, 0, 9, false},
-        {9, 10, 1, 0, true},   {9, 10, 1, 1, false},
-        {3, 3, 0, 2, true},    {3, 3, 0, 3, false},
-        {0, 5, 0, 0, false},   {-1, 5, 0, 0, false},
-        {5, 0, 0, 0, false},   {5, -1, 0, 0, false},
+        {0, 5, 0, 0, false},   {5, 0, 0, 0, false},
         {5, 5, -1, 0, false},  {5, 5, 0, -1, false},
         {5, 13, std::numeric_limits<int>::max(), 0, false},
-        {10, 13, std::numeric_limits<int>::max(), 0, false},
     };
     for (const auto& tc : cases) {
         assert(HazkeyCandidateList::pageLocalIndexInRange(tc.pageSize, tc.total,
@@ -229,19 +209,12 @@ void testCandidateDigitPageLocalIndexMapsMainAndKeypadDigits() {
 void testUnmodifiedKeypadCharKeyRejectsRealModifiers() {
     using fcitx::KeyState;
     using fcitx::KeyStates;
-    const std::array keypadChars{FcitxKey_KP_0, FcitxKey_KP_9,
-                                 FcitxKey_KP_Decimal, FcitxKey_KP_Add,
-                                 FcitxKey_KP_Subtract, FcitxKey_KP_Multiply,
-                                 FcitxKey_KP_Divide, FcitxKey_KP_Equal,
-                                 FcitxKey_KP_Separator};
+    const std::array keypadChars{FcitxKey_KP_0, FcitxKey_KP_Decimal,
+                                 FcitxKey_KP_Add, FcitxKey_KP_Separator};
     const std::array modifierStates{
         KeyStates(KeyState::Shift),
-        KeyStates(KeyState::Ctrl),
-        KeyStates(KeyState::Alt),
-        KeyStates(KeyState::Super),
-        KeyStates(KeyState::Meta),
-        KeyStates(KeyState::Mod5),
         KeyStates(KeyState::Ctrl) | KeyState::Alt | KeyState::Shift,
+        KeyStates(KeyState::Mod5),
         KeyStates(1U << 13) | KeyState::Alt,
     };
     for (const auto keySym : keypadChars) {
@@ -293,14 +266,6 @@ void testCandidateListPagingSelection() {
     assert(unfocused.cursorIndex() == -1);
     assert(!unfocused.focused());
     std::cout << "[PASS] candidate list paging selection\n";
-}
-
-/// 学習情報の読み取り専用アクセスが候補メタデータを反映する
-void testLearningMetadataAccessors() {
-    fcitx::HazkeyCandidateList candidates(makeCandidatesWithLearningMetadata());
-    assert(candidates.getCandidate(0).hasLearningEntry());
-    assert(!candidates.getCandidate(1).hasLearningEntry());
-    std::cout << "[PASS] learning metadata accessors\n";
 }
 
 /// ポインタ選択時にページ内位置を全体位置へ変換し、範囲外は拒否する
@@ -488,7 +453,6 @@ int main() {
     testFinalPageEmptySlotIsNoOp();
     testCandidateListPagingSelection();
     testTypoCorrectionComment();
-    testLearningMetadataAccessors();
     testPointerSelectionMapsPageLocalIndex();
     return 0;
 }

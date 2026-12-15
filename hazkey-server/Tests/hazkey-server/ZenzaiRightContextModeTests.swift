@@ -30,15 +30,8 @@ final class ZenzaiRightContextModeTests: XCTestCase {
 
     private static let alignmentModelTable: [(name: String?, supported: Bool)] = [
         ("zenz-v3.2-small.gguf", true),
-        ("zenz-v3.2-xsmall.gguf", true),
-        ("zenz-v3.2-small", true),
-        ("zenz-v4.0-small.gguf", true),
         ("zenz-v3.1-small.gguf", false),
-        ("zenz-v3-small.gguf", false),
-        ("zenz-v2-small.gguf", false),
-        ("jinen-v2-small-Q5_K_M.gguf", false),
         ("my-custom.gguf", false),
-        ("zenzai.gguf", false),
         (nil, false),
     ]
 

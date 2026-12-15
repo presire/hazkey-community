@@ -13,21 +13,6 @@ import XCTest
 /// 変換エンジンがこの要求でセッションの予測候補のキャッシュを消すと、続く[Esc]のサジェスト要求で[Space]の前の予測候補が戻らない
 final class SuggestionRestoreAfterConversionTests: HazkeyTestCase {
 
-    /// テストごとに復元する環境変数
-    private let environmentVariables = [
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_STATE_HOME",
-        "HAZKEY_DICTIONARY",
-    ]
-
-    /// テスト開始前の環境変数の値
-
-    /// テスト用の一時ディレクトリ
-
-    /// テストのセットアップに失敗した理由
     /// [Space]の前後でサジェスト候補が同じ並びで復元されることを検証する
     ///
     /// 読みを1文字ずつ入力し、各打鍵でサジェストを要求したときの最後の候補一覧を記録する

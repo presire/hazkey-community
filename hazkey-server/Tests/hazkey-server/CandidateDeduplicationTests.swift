@@ -19,15 +19,6 @@ final class CandidateDeduplicationTests: HazkeyTestCase {
         try "えみや\t衛宮\tregression test\tperson\n".write(to: tsv, atomically: true, encoding: .utf8)
     }
 
-    private let environmentVariables = [
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_STATE_HOME",
-        "HAZKEY_DICTIONARY",
-    ]
-
     func testSuggestionListDeduplicatesPredictionAndMainResults() throws {
         let state = HazkeyServerState()
         state.serverConfig.currentProfile.zenzaiEnable = false

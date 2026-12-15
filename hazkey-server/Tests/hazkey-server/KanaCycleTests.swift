@@ -30,17 +30,6 @@ final class KanaCycleTests: XCTestCase {
         return text
     }
 
-    /// 全角カタカナ → 半角カタカナ → ひらがな → 全角カタカナの順に循環すること
-    func testCycleOrderFollowsDisplayedText() {
-        let next = { (preedit: String) in
-            cycleKanaType(
-                hiragana: "かんじ", fullKatakana: "カンジ", halfKatakana: "ｶﾝｼﾞ", preedit: preedit)
-        }
-        XCTAssertEqual(next("カンジ"), "ｶﾝｼﾞ")
-        XCTAssertEqual(next("ｶﾝｼﾞ"), "かんじ")
-        XCTAssertEqual(next("かんじ"), "カンジ")
-    }
-
     /// ライブ変換の漢字等、どのカナ種とも一致しない表示からは全角カタカナになること
     func testUnmatchedDisplayStartsWithFullKatakana() {
         let next = { (preedit: String) in

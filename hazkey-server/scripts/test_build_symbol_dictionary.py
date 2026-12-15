@@ -30,9 +30,6 @@ SYMBOL_DIR = SCRIPT_DIR.parent / "SymbolDictionary"                 # 辞書と�
 PRIORITY_PATH = SYMBOL_DIR / "symbol_priority.tsv"                  # 手作りの優先表
 COMMITTED_DICTIONARY_PATH = SYMBOL_DIR / "symbol_dictionary.tsv"    # コミット済みの辞書
 
-# 固定したMozcのsymbol.tsv (無ければ実データの検査だけを飛ばす)
-DEFAULT_MOZC_PATH = Path("/tmp/opencode/symconv/symbol.tsv")
-
 # 辞書に必ず含まれる読み (主要な記号名を取りこぼしていないことの確認用)
 REQUIRED_READINGS = (
     "きごう",
@@ -64,9 +61,10 @@ def write_mozc(directory: Path, text: str) -> Path:
     return path
 
 
-def real_mozc_path() -> Path:
-    """HAZKEY_MOZC_SYMBOL_TSVで差し替えられる入力パスを返す"""
-    return Path(os.environ.get("HAZKEY_MOZC_SYMBOL_TSV", str(DEFAULT_MOZC_PATH)))
+def real_mozc_path() -> Path | None:
+    """HAZKEY_MOZC_SYMBOL_TSVで指定されたMozcのsymbol.tsvパスを返す (未設定ならNone)"""
+    value = os.environ.get("HAZKEY_MOZC_SYMBOL_TSV")
+    return Path(value) if value else None
 
 
 class ReadingValidationTests(unittest.TestCase):
@@ -328,8 +326,11 @@ class PinnedMozcDataTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.mozc = real_mozc_path()
-        if not self.mozc.is_file():
-            self.skipTest(f"Mozc symbol.tsv not found: {self.mozc}")
+        if self.mozc is None or not self.mozc.is_file():
+            self.skipTest(
+                "HAZKEY_MOZC_SYMBOL_TSV is not set or Mozc symbol.tsv not found: "
+                f"{self.mozc}"
+            )
 
     def test_build_and_main_match_the_committed_dictionary(self) -> None:
         self.assertEqual(

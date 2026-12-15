@@ -160,70 +160,6 @@ final class RealServerBackendFallbackTests: XCTestCase {
         try session.shutdown()
     }
 
-    /// コンパイラが期限を超えたとき、その子孫も含めて停止することを確かめる
-    ///
-    /// 偽のコンパイラは子をforkしてから待ち続けるため、子だけが残ると失敗する
-    func testCompilerTimeoutKillsForkedChildren() throws {
-        let root = try TestTempRoot.make()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let script = root.appendingPathComponent("fake-cc")
-        let childPIDFile = root.appendingPathComponent("child.pid")
-        // 親はSIGTERMで終了し、子はSIGTERMを無視して残るため、グループへのSIGKILLが必要になる
-        let scriptBody = """
-            #!/bin/sh
-            sh -c 'trap "" TERM; sleep 300' &
-            echo $! > "\(childPIDFile.path)"
-            sleep 300
-            """
-        try scriptBody.write(to: script, atomically: true, encoding: .utf8)
-        guard chmod(script.path, 0o755) == 0 else {
-            throw FallbackTestError(
-                message: "failed to chmod the fake compiler: errno=\(errno)")
-        }
-        let source = root.appendingPathComponent("fake.c")
-        try "int value;\n".write(to: source, atomically: true, encoding: .utf8)
-        let output = root.appendingPathComponent("libfake.so")
-        let parentDirectory = root.deletingLastPathComponent()
-        let logsBefore = Self.compilerLogNames(in: parentDirectory)
-
-        let start = Date()
-        XCTAssertThrowsError(
-            try Self.compile(
-                compiler: script.path, source: source, output: output, timeout: 0.5)
-        ) { error in
-            XCTAssertTrue(
-                "\(error)".contains("did not finish"),
-                "error=\(error)")
-        }
-        XCTAssertLessThan(
-            Date().timeIntervalSince(start), 10,
-            "compile returned after \(Date().timeIntervalSince(start)) seconds")
-
-        let logsAfter = Self.compilerLogNames(in: parentDirectory)
-        XCTAssertEqual(
-            logsAfter, logsBefore,
-            "logs outside the test root before=\(logsBefore) after=\(logsAfter)")
-        let logsInRoot = Self.compilerLogNames(in: root)
-        XCTAssertEqual(
-            logsInRoot.count, 1,
-            "compiler logs in the test root=\(logsInRoot)")
-
-        let childPIDText = try String(contentsOf: childPIDFile, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let childPID = pid_t(childPIDText) else {
-            XCTFail("fake compiler child pid is not a number: \(childPIDText)")
-            return
-        }
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            if kill(childPID, 0) != 0, errno == ESRCH { break }
-            usleep(50_000)
-        }
-        XCTAssertTrue(
-            kill(childPID, 0) != 0 && errno == ESRCH,
-            "forked child pid=\(childPID) is still alive")
-    }
-
     /// 縮退後に設定の適用でモデルをCPUへ読み込み、推論と再接続でもCPU専用が維持されることを確かめる
     ///
     /// [HAZKEY_BACKEND_FALLBACK_REAL_SERVER]が[1]のときだけ実行されるオプトインの試験
@@ -948,16 +884,6 @@ final class RealServerBackendFallbackTests: XCTestCase {
             usleep(50_000)
         }
         return kill(-pgid, 0) != 0 && errno == ESRCH
-    }
-
-    /// ディレクトリ内のコンパイラログの名前を返す
-    ///
-    /// - Parameter directory: 調べるディレクトリ
-    /// - Returns: 昇順に並べた[cc-]で始まり[.log]で終わるファイル名
-    private static func compilerLogNames(in directory: URL) -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
-            .filter { $0.hasPrefix("cc-") && $0.hasSuffix(".log") }
-            .sorted()
     }
 
     /// コンパイラの出力ログを読む

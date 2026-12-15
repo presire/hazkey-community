@@ -35,12 +35,11 @@ final class KanaNumberIntegrationTests: XCTestCase {
         }
     }
 
-    func testKanaNumberPrefixCompletionRetainsRightSideReading() throws {
-        try assertKanaNumberPrefixCompletion(suffix: "えん")
-    }
-
-    func testKanaNumberPrefixCompletionAtCursorEndClearsComposition() throws {
-        try assertKanaNumberPrefixCompletion(suffix: "")
+    /// かな数字候補の接頭辞補完は末尾の未確定読みを残し、カーソル末尾では組成を空にする
+    func testKanaNumberPrefixCompletion() throws {
+        for suffix in ["えん", ""] {
+            try assertKanaNumberPrefixCompletion(suffix: suffix)
+        }
     }
 
     private func assertKanaNumberPrefixCompletion(suffix: String) throws {

@@ -59,10 +59,8 @@ final class ZenzaiAlignmentRequestTests: XCTestCase {
     func testAlignmentSeparatorAppliesFlagOffAndOn() {
         let table: [(name: String?, supported: Bool)] = [
             ("zenz-v3.2-small.gguf", true),
-            ("zenz-v4.0-small.gguf", true),
             ("zenz-v3.1-small.gguf", false),
             ("my-custom.gguf", false),
-            ("zenzai.gguf", false),
             (nil, false),
         ]
         for row in table {

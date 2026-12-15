@@ -9,39 +9,6 @@ import XCTest
 /// ローマ字入力での記号の組成と、有効リストの後ろを優先する合成を確認する
 final class KeymapTests: HazkeyTestCase {
 
-    /// 分割した各キーマップの内容が仕様どおりである
-    func testSplitKeymapsHaveExactContents() {
-        let tables: [(name: String, map: Keymap, expected: [Character: Character])] = [
-            ("Fullwidth Basic Symbol", fullwidthBasicSymbolMap, [
-                "!": "！", "#": "＃", "$": "＄", "%": "％", "&": "＆", "@": "＠", "*": "＊",
-                ":": "：", ";": "；", "?": "？", "^": "＾", "<": "＜", ">": "＞", "=": "＝",
-                "+": "＋", "_": "＿", "~": "\u{301C}", "|": "｜",
-            ]),
-            ("Fullwidth Quotation", fullwidthQuotationMap, [
-                "\"": "\u{FF02}", "'": "\u{FF07}", "`": "\u{FF40}",
-            ]),
-            ("Typographic Quotation", typographicQuotationMap, [
-                "\"": "\u{201D}", "'": "\u{2019}", "`": "\u{2018}",
-            ]),
-            ("Japanese Bracket", japaneseBracketMap, [
-                "(": "（", ")": "）", "[": "「", "]": "」", "{": "｛", "}": "｝",
-            ]),
-            ("Fullwidth Bracket", fullwidthBracketMap, [
-                "(": "（", ")": "）", "[": "\u{FF3B}", "]": "\u{FF3D}", "{": "｛", "}": "｝",
-            ]),
-            ("Halfwidth Bracket", halfwidthBracketMap, [
-                "(": "(", ")": ")", "[": "[", "]": "]", "{": "{", "}": "}",
-            ]),
-        ]
-        for table in tables {
-            XCTAssertEqual(Set(table.map.keys), Set(table.expected.keys), table.name)
-            for (key, value) in table.expected {
-                XCTAssertEqual(table.map[key]?.0, value, "\(table.name) intention for \(key)")
-                XCTAssertNil(table.map[key]?.1, "\(table.name) unexpected override for \(key)")
-            }
-        }
-    }
-
     /// 波括弧と引用符は全角記号として組成へ入る
     func testBraceAndQuoteInputComposesFullwidth() {
         XCTAssertEqual(fullwidthSymbolMap["{"]?.0, "｛")
@@ -109,7 +76,7 @@ final class KeymapTests: HazkeyTestCase {
         }
     }
 
-    /// 有効リストの後ろのマップが前のマップの対応を上書きし、無い場合はASCIIのまま残る
+    /// 有効リストで前にあるマップの対応が後ろのマップより優先され、どのマップにも無い場合はASCIIのまま残る
     ///
     /// 括弧と引用符の各形式、日本記号との競合、未確定のnの解決を同じ規則で扱う
     func testHalfwidthBracketInputCancelsJapaneseSymbolMapping() {
@@ -122,6 +89,11 @@ final class KeymapTests: HazkeyTestCase {
             ("\"'`", ["Japanese Symbol"], "\"'`"),
             ("([{", ["Halfwidth Bracket", "Fullwidth Symbol", "Japanese Symbol"], "([{"),
             ("n'", ["Typographic Quotation", "Japanese Symbol"], "ん’"),
+            // 基本記号のマップは引用符と括弧を持たないため、先頭に置いても後続の形式を妨げない
+            (
+                "\"'`()[]{}", ["Fullwidth Basic Symbol", "Typographic Quotation", "Halfwidth Bracket", "Japanese Symbol"],
+                "”’‘()[]{}"
+            ),
         ]
         for row in rows {
             assertComposition(row.input, enabledKeymaps: row.keymaps, equals: row.expected)

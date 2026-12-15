@@ -71,7 +71,7 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
             .appendingPathComponent("azooKey_dictionary_storage/Dictionary", isDirectory: true)
     }
 
-    /// 入力文字列をローマ字入力の組成テキストへ変換する
+    /// 入力文字列または読み文字列を組成テキストへ変換する
     ///
     /// 各文字を [mappedStyle] で挿入した後、末尾に合成区切りを挿入する
     ///
@@ -80,25 +80,6 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
     private func compose(_ input: String) -> ComposingText {
         var text = ComposingText()
         for character in input {
-            text.insertAtCursorPosition([
-                .init(piece: .character(character), inputStyle: Self.mappedStyle)
-            ])
-        }
-        text.insertAtCursorPosition([
-            .init(piece: .compositionSeparator, inputStyle: Self.mappedStyle)
-        ])
-        return text
-    }
-
-    /// 読み文字列を組成テキストへ変換する
-    ///
-    /// 各文字を [mappedStyle] で挿入した後、末尾に合成区切りを挿入する
-    ///
-    /// - Parameter reading: 変換対象の読み文字列
-    /// - Returns: 組み立てた [ComposingText]
-    private func composeReading(_ reading: String) -> ComposingText {
-        var text = ComposingText()
-        for character in reading {
             text.insertAtCursorPosition([
                 .init(piece: .character(character), inputStyle: Self.mappedStyle)
             ])
@@ -229,7 +210,7 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
         }
 
         for reading in Self.negativeNoTriggerFixtures {
-            let text = composeReading(reading)
+            let text = compose(reading)
             XCTAssertTrue(TypoCorrector.triggers(in: text.convertTarget).isEmpty, reading)
             XCTAssertTrue(
                 TypoCorrector.variants(
@@ -238,7 +219,7 @@ final class TypoCorrectionCalibrationTests: XCTestCase {
         }
 
         let triggeredNegatives =
-            Self.triggeredNegativeFixtures.map { ($0, composeReading($0)) }
+            Self.triggeredNegativeFixtures.map { ($0, compose($0)) }
             + Self.triggeredNegativeRomajiFixtures.map { ($0, compose($0)) }
         for (reading, text) in triggeredNegatives {
             XCTAssertFalse(TypoCorrector.triggers(in: text.convertTarget).isEmpty, reading)

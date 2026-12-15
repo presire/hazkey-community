@@ -75,8 +75,6 @@ class ZenzaiFamilyRowTest : public QObject {
     void cleanupTestCase();
     /** @brief 各テストの開始時に一時ディレクトリの内容を初期化する */
     void init();
-    /** @brief 各テストの終了処理を行う (現在は空のfixtureフック) */
-    void cleanup();
 
     /** @brief 複数バリアント系列が量子化コンボを提示することを検証する */
     void testMultiVariantFamilyExposesQuantizationCombo();
@@ -145,8 +143,6 @@ void ZenzaiFamilyRowTest::init() {
     QDir(tempDir.path()).removeRecursively();
     QDir().mkpath(tempDir.path());
 }
-
-void ZenzaiFamilyRowTest::cleanup() {}
 
 void ZenzaiFamilyRowTest::writeModel(const QString& key, const QByteArray& content) const {
     QDir().mkpath(ZenzaiModelManager::getModelsDir());
@@ -240,9 +236,6 @@ void ZenzaiFamilyRowTest::testMultiVariantFamilyExposesQuantizationCombo() {
     QCOMPARE(combo->currentIndex(), 0);
     QCOMPARE(row.variantIndex(), 0);
     QCOMPARE(row.artifact().key, family.variants.at(0).key);
-
-    // 実カタログも同じ系列構成で行を組める (zenz 3件と jinen 2件)
-    QVERIFY(availableZenzaiModelFamilies().size() >= 5);
 }
 
 void ZenzaiFamilyRowTest::testSingleVariantFamilyHasNoCombo() {

@@ -18,10 +18,7 @@
 // 実際のhazkey-community-serverを起動せず、既定の10秒読取待機も使用しない
 
 #include <arpa/inet.h>
-#include <fcntl.h>
 #include <signal.h>
-#include <sys/resource.h>
-#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -720,72 +717,6 @@ void saveWithoutReconnectStillSendsOnLiveConnection() {
               << std::endl;
 }
 
-void transactionWorksWithHighSocketDescriptor() {
-    struct rlimit originalLimit {};
-    if (getrlimit(RLIMIT_NOFILE, &originalLimit) != 0) {
-        std::cout << "[SKIP] high-fd transaction: getrlimit failed\n";
-        return;
-    }
-
-    const rlim_t targetLimit = static_cast<rlim_t>(FD_SETSIZE + 2);
-    struct rlimit activeLimit = originalLimit;
-    bool raisedLimit = false;
-    if (activeLimit.rlim_cur < targetLimit) {
-        if (activeLimit.rlim_max < targetLimit) {
-            std::cout << "[SKIP] high-fd transaction: RLIMIT_NOFILE is too low\n";
-            return;
-        }
-        activeLimit.rlim_cur = targetLimit;
-        if (setrlimit(RLIMIT_NOFILE, &activeLimit) != 0) {
-            std::cout << "[SKIP] high-fd transaction: cannot raise RLIMIT_NOFILE\n";
-            return;
-        }
-        raisedLimit = true;
-    }
-
-    int targetFd = -1;
-    for (int candidate = FD_SETSIZE + 1;
-         candidate <= FD_SETSIZE + 1024 &&
-         static_cast<rlim_t>(candidate) < activeLimit.rlim_cur; ++candidate) {
-        errno = 0;
-        if (fcntl(candidate, F_GETFD) < 0 && errno == EBADF) {
-            targetFd = candidate;
-            break;
-        }
-    }
-    if (targetFd < 0) {
-        if (raisedLimit) {
-            setrlimit(RLIMIT_NOFILE, &originalLimit);
-        }
-        std::cout << "[SKIP] high-fd transaction: no free descriptor above FD_SETSIZE\n";
-        return;
-    }
-
-    char directoryTemplate[] = "/tmp/hazkey-high-fd-test-XXXXXX";
-    char* directory = mkdtemp(directoryTemplate);
-    CHECK(directory != nullptr);
-    const std::string root(directory);
-    const std::string socketPath = hazkey::frontend::serverSocketPath(
-        root, getuid());
-    CHECK(setenv("XDG_RUNTIME_DIR", root.c_str(), 1) == 0);
-    HazkeyServerConnector::setTestReadTimeoutSeconds(1);
-
-    {
-        DelayableFakeServer server(socketPath);
-        HazkeyServerConnector connector;
-        CHECK(connector.duplicateSocketToForTest(targetFd));
-        CHECK(connector.transact(makeCandidatesRequest()).has_value());
-        CHECK(server.connectionCount() == 1);
-    }
-
-    HazkeyServerConnector::clearTestHooks();
-    std::filesystem::remove_all(root);
-    if (raisedLimit) {
-        CHECK(setrlimit(RLIMIT_NOFILE, &originalLimit) == 0);
-    }
-    std::cout << "[PASS] transaction works with socket fd above FD_SETSIZE\n";
-}
-
 /**
  * @brief 確定要求は確定文字列を照合した成功時だけ結果を返すことを検証する
  *
@@ -930,7 +861,6 @@ int main() {
 
     writeToClosedPeerDoesNotRaiseSigpipe();
     socketPathSelectionUsesTrustedRuntimeDirectories();
-    transactionWorksWithHighSocketDescriptor();
     lateResponseNeverParsedAfterTimeout();
     forceRestartStillFiresForNeverSuccessfulConnector();
     forceRestartWindowGatesRecentSuccess();

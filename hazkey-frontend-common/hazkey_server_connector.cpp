@@ -505,23 +505,6 @@ void HazkeyServerConnector::connectServer() {
                  << " attempts";
 }
 
-bool HazkeyServerConnector::duplicateSocketToForTest(int targetFd) {
-    if (sock_ < 0 || targetFd < 0 || targetFd == sock_) {
-        return false;
-    }
-    const int duplicated = dup2(sock_, targetFd);
-    if (duplicated < 0) {
-        return false;
-    }
-    if (fcntl(duplicated, F_SETFD, FD_CLOEXEC) < 0) {
-        close(duplicated);
-        return false;
-    }
-    close(sock_);
-    sock_ = duplicated;
-    return true;
-}
-
 /** @brief 全ての読み取りキャッシュを無効化する */
 void HazkeyServerConnector::invalidateCache() {
     cachedHiraganaWithCursor_.reset();

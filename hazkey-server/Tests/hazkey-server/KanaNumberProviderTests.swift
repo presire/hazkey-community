@@ -3,13 +3,6 @@ import XCTest
 @testable import hazkey_server
 
 final class KanaNumberProviderTests: XCTestCase {
-    func testZeroReadingsRecognizesAllApprovedTriggers() {
-        // 前提: 承認済みのゼロ起動読み
-        // 実行: プロバイダの起動読み集合を調べる
-        // 期待: 承認済みの別名だけがすべて含まれる
-        XCTAssertEqual(KanaNumberProvider.zeroReadings, ["れい", "ぜろ", "ゼロ"])
-    }
-
     func testDecimalOneProducesApprovedFamiliesInOrder() {
         XCTAssertEqual(
             KanaNumberProvider.generateCandidates(forDecimalDigits: "1"),

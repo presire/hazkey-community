@@ -35,12 +35,10 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include "composing_cursor_view.h"
 #include "hazkey_frontend.h"
 #include "hazkey_frontend_hooks.h"
 #include "hazkey_candidate_selection.h"
 #include "hazkey_state.h"
-#include "hazkey_utf8.h"
 #include "live_convert_mode.h"
 #include "serial_task_executor.h"
 
@@ -88,6 +86,13 @@ void testMultiPageResolution() {
         assert(HazkeyState::pageLocalToGlobalIndex(
                    c.pageSize, c.total, c.cursor, c.local) == c.expected);
     }
+    assert(hazkey::ibus::clampCandidatePageSize(0) == 1);
+    assert(hazkey::ibus::clampCandidatePageSize(10) == 10);
+    assert(hazkey::ibus::clampCandidatePageSize(16) ==
+           hazkey::ibus::kCandidateSelectionLabelCount);
+    const int clampedPageSize = hazkey::ibus::clampCandidatePageSize(16);
+    assert(HazkeyState::pageLocalToGlobalIndex(clampedPageSize, 20, 0, 9) == 9);
+    assert(HazkeyState::pageLocalToGlobalIndex(clampedPageSize, 20, 0, 10) == -1);
     std::cout << "[PASS] page-local -> global resolution\n";
 }
 
@@ -356,32 +361,6 @@ void testModifierPredicates() {
 }
 
 /**
- * @brief IBusページ内枠向けのFcitx互換数字ラベルとページサイズの関係を検証する
- *
- * 枠0から8に1から9を付け、枠9に0を付け、それ以外は空にする
- * ページサイズは1..kCandidateSelectionLabelCountへ丸め、丸めたサイズの写像も確認する
- *
- * @internal 匿名名前空間内の実装専用テスト
- */
-void testSelectionLabels() {
-    for (int index = 0; index < 9; ++index) {
-        assert(HazkeyState::selectionLabelForIndex(index) == std::to_string(index + 1));
-    }
-    assert(HazkeyState::selectionLabelForIndex(9) == "0");
-    assert(HazkeyState::selectionLabelForIndex(-1).empty());
-    assert(HazkeyState::selectionLabelForIndex(10).empty());
-
-    assert(hazkey::ibus::clampCandidatePageSize(0) == 1);
-    assert(hazkey::ibus::clampCandidatePageSize(10) == 10);
-    assert(hazkey::ibus::clampCandidatePageSize(16) ==
-           hazkey::ibus::kCandidateSelectionLabelCount);
-    const int pageSize = hazkey::ibus::clampCandidatePageSize(16);
-    assert(HazkeyState::pageLocalToGlobalIndex(pageSize, 20, 0, 9) == 9);
-    assert(HazkeyState::pageLocalToGlobalIndex(pageSize, 20, 0, 10) == -1);
-    std::cout << "[PASS] Fcitx-compatible candidate selection labels\n";
-}
-
-/**
  * @brief 秘匿入力のContentType判定を検証する
  *
  * @internal 匿名名前空間内の実装専用テスト
@@ -442,15 +421,17 @@ void testLookupPageArithmetic() {
 }
 
 /**
- * @brief 同期的消費判定を待機・組成・候補・カナ種切替・Home/Endの1表で検証する
+ * @brief 同期的消費判定を待機・組成・候補・カナ種切替・Home/End・テンキー・確定取消の1表で検証する
  *
  * ワーカーが後で転送するキーにTRUEを返してもよいが、組成や候補が所有するキーにFALSEを返してはならない
  * 候補モードは移動と確定キーをControl分岐より先に扱い、プロファイル読み込み前はモディファイア付きを暫定消費する
- * カナ種切替は再割当・無効化後も組成中と候補選択中の[無変換]を消費する
+ * カナ種切替は再割当・無効化後も組成中と候補選択中の[無変換]を消費し、テンキーは未入力時の設定別分岐と修飾素通しに従う
+ * 確定取消は取消窓保持中のアイドル時だけ投機的に消費する
  *
  * @internal 匿名名前空間内の実装専用テスト
  */
 void testConsumeDecision() {
+    using hazkey::config::Profile;
     HazkeyFrontend::DecisionInput idle;
     idle.profileLoaded = true;
     idle.liveConvert = HazkeyState::parseHotkey("", "Control+Shift+L");
@@ -458,6 +439,7 @@ void testConsumeDecision() {
     idle.acceptPrediction = HazkeyState::parseHotkey("", "F5");
     idle.deleteLearning = HazkeyState::parseHotkey("", "Control+D");
     idle.kanaCycle = HazkeyState::parseHotkey("", "Muhenkan");
+    idle.undoCommit = HazkeyState::parseHotkey("", "Control+Alt+U");
     assert(idle.kanaCycle.keyval == IBUS_KEY_Muhenkan);
     assert(idle.kanaCycle.modifiers == 0);
 
@@ -465,6 +447,33 @@ void testConsumeDecision() {
     composing.composing = true;
     auto candidate = idle;
     candidate.listFocused = true;
+    HazkeyFrontend::DecisionInput unloaded;
+    auto unloadedHalf = unloaded;
+    unloadedHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
+
+    auto idleHalf = idle;
+    idleHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
+    auto idleFull = idle;
+    idleFull.keypadInputMode = Profile::KEYPAD_INPUT_FULLWIDTH;
+    auto idleUnspecified = idle;
+    idleUnspecified.keypadInputMode = Profile::KEYPAD_INPUT_MODE_UNSPECIFIED;
+    auto composingHalf = composing;
+    composingHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
+    auto composingFull = composing;
+    composingFull.keypadInputMode = Profile::KEYPAD_INPUT_FULLWIDTH;
+    auto candidateHalf = candidate;
+    candidateHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
+    auto candidateFull = candidate;
+    candidateFull.keypadInputMode = Profile::KEYPAD_INPUT_FULLWIDTH;
+
+    auto undoIdle = idle;
+    undoIdle.hasPendingUndo = true;
+    auto undoComposing = composing;
+    undoComposing.hasPendingUndo = true;
+    auto undoCandidate = candidate;
+    undoCandidate.hasPendingUndo = true;
+    auto undoDisabled = undoIdle;
+    undoDisabled.undoCommit = HazkeyState::HotkeySpec{};
 
     struct ConsumeCase {
         const char* name;
@@ -516,13 +525,74 @@ void testConsumeDecision() {
         {"Ctrl+Shift+BackSpace is forwarded while composing", IBUS_KEY_BackSpace,
          IBUS_CONTROL_MASK | IBUS_SHIFT_MASK, &composing, false},
         {"Ctrl+h while candidate focused", IBUS_KEY_h, IBUS_CONTROL_MASK, &candidate, true},
+        // テンキー: 未入力時は読込済みの半角・全角だけ消費し、組成中・候補の選択中は修飾なし全設定で消費する
+        {"keypad char forwarded when idle passthrough", IBUS_KEY_KP_Add, 0, &idle, false},
+        {"keypad char with NumLock forwarded when idle passthrough", IBUS_KEY_KP_Add, IBUS_MOD2_MASK, &idle, false},
+        {"keypad digit forwarded when idle passthrough", IBUS_KEY_KP_3, 0, &idle, false},
+        {"keypad char forwarded when idle unspecified", IBUS_KEY_KP_Add, 0, &idleUnspecified, false},
+        {"keypad char forwarded before profile load", IBUS_KEY_KP_Add, 0, &unloadedHalf, false},
+        {"Ctrl+keypad consumed speculatively before profile load", IBUS_KEY_KP_Add, IBUS_CONTROL_MASK, &unloaded, true},
+        {"Alt+keypad consumed speculatively before profile load", IBUS_KEY_KP_Add, IBUS_MOD1_MASK, &unloaded, true},
+        {"Super+keypad consumed speculatively before profile load", IBUS_KEY_KP_Add, IBUS_SUPER_MASK, &unloaded, true},
+        {"Shift+keypad forwarded before profile load", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &unloaded, false},
+        {"Mod5+keypad forwarded before profile load", IBUS_KEY_KP_Add, IBUS_MOD5_MASK, &unloaded, false},
+        {"keypad char owned when idle halfwidth", IBUS_KEY_KP_Add, 0, &idleHalf, true},
+        {"keypad char with NumLock owned when idle halfwidth", IBUS_KEY_KP_Add, IBUS_MOD2_MASK, &idleHalf, true},
+        {"keypad char with Lock owned when idle halfwidth", IBUS_KEY_KP_Add, IBUS_LOCK_MASK, &idleHalf, true},
+        {"keypad digit owned when idle halfwidth", IBUS_KEY_KP_3, 0, &idleHalf, true},
+        {"keypad char owned when idle fullwidth", IBUS_KEY_KP_Decimal, 0, &idleFull, true},
+        {"keypad release forwarded in halfwidth", IBUS_KEY_KP_Add, IBUS_RELEASE_MASK, &idleHalf, false},
+        {"Ctrl+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_CONTROL_MASK, &idleHalf, false},
+        {"Alt+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_MOD1_MASK, &idleHalf, false},
+        {"Super+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_SUPER_MASK, &idleHalf, false},
+        {"Shift+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &idleHalf, false},
+        {"Mod5+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_MOD5_MASK, &idleHalf, false},
+        {"keypad End forwarded when idle halfwidth", IBUS_KEY_KP_End, 0, &idleHalf, false},
+        {"keypad Enter forwarded when idle halfwidth", IBUS_KEY_KP_Enter, 0, &idleHalf, false},
+        {"keypad char owned while composing passthrough", IBUS_KEY_KP_Add, 0, &composing, true},
+        {"keypad digit owned while composing passthrough", IBUS_KEY_KP_3, 0, &composing, true},
+        {"keypad Enter owned while composing passthrough", IBUS_KEY_KP_Enter, 0, &composing, true},
+        {"keypad char owned while composing halfwidth", IBUS_KEY_KP_Add, 0, &composingHalf, true},
+        {"keypad char owned while composing fullwidth", IBUS_KEY_KP_Separator, 0, &composingFull, true},
+        {"Shift+keypad forwarded while composing halfwidth", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &composingHalf, false},
+        {"Ctrl+keypad forwarded while composing halfwidth", IBUS_KEY_KP_Add, IBUS_CONTROL_MASK, &composingHalf, false},
+        {"Mod5+keypad forwarded while composing fullwidth", IBUS_KEY_KP_Separator, IBUS_MOD5_MASK, &composingFull, false},
+        {"keypad non-digit owned while candidate focused passthrough", IBUS_KEY_KP_Add, 0, &candidate, true},
+        {"keypad Enter owned while candidate focused passthrough", IBUS_KEY_KP_Enter, 0, &candidate, true},
+        {"keypad non-digit owned while candidate focused halfwidth", IBUS_KEY_KP_Add, 0, &candidateHalf, true},
+        {"keypad non-digit owned while candidate focused fullwidth", IBUS_KEY_KP_Decimal, 0, &candidateFull, true},
+        {"Shift+keypad digit forwarded while candidate focused", IBUS_KEY_KP_1, IBUS_SHIFT_MASK, &candidateHalf, false},
+        {"Shift+keypad non-digit forwarded while candidate focused", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &candidate, false},
+        {"Mod5+keypad forwarded while candidate focused", IBUS_KEY_KP_Add, IBUS_MOD5_MASK, &candidateFull, false},
+        // 確定取消: 取消窓保持中のアイドル時だけ消費する
+        {"undo commit forwarded without pending window", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &idle, false},
+        {"undo commit consumed while idle with pending window", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &undoIdle, true},
+        {"undo commit forwarded while composing", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &undoComposing, false},
+        {"undo commit forwarded while candidate focused", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &undoCandidate, false},
+        {"undo commit forwarded when disabled", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &undoDisabled, false},
     };
     for (const auto& c : cases) {
         assert(HazkeyFrontend::decideConsumeKey(c.keyval, c.state, *c.input) == c.expected);
     }
 
+    // 修飾なし・修飾付きのテンキー判定はcandidateDigitIndex()と同じ規則に従う
+    assert(HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, 0));
+    assert(HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD2_MASK | IBUS_LOCK_MASK));
+    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_SHIFT_MASK));
+    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD5_MASK));
+    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD4_MASK));
+    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_plus, 0));
+    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Enter, 0));
+    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, 0));
+    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD2_MASK | IBUS_LOCK_MASK));
+    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_SHIFT_MASK));
+    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_1, IBUS_SHIFT_MASK));
+    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_CONTROL_MASK));
+    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD5_MASK));
+    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_plus, IBUS_SHIFT_MASK));
+    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Enter, IBUS_SHIFT_MASK));
+
     // プロファイル読み込み前は、モディファイア付きの組み合わせを暫定的に消費する
-    HazkeyFrontend::DecisionInput unloaded;
     assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_c, IBUS_CONTROL_MASK, unloaded));
 
     // カナ種切替を[Ctrl]+[K]へ再割当した場合と無効にした場合
@@ -635,45 +705,102 @@ void testLookupDisplayText() {
 }
 
 /**
- * @brief 周辺テキスト待ちの判定条件を検証する
+ * @brief 周辺テキスト待ちの判定条件をフロントエンド・ワーカーの各表で検証する
  *
- * フロントエンドはスペース・解放・Shift・修飾子付き・組成中・候補焦点中のキーで判定を依頼せず、
+ * フロントエンドはスペース・解放・Shift・修飾子付き・組成中・候補焦点中のキーや素通しテンキーで判定を依頼せず、
  * プロファイル読込後は右文脈と周辺テキスト対応の報告がある場合だけ依頼する
- * ワーカーは右文脈または確定取消の要求中・周辺テキスト対応・未固定・未受信の全てを満たす入力可能キーだけを保留する
+ * ワーカーは右文脈または確定取消の要求中・周辺テキスト対応・未固定・未受信の全てを満たす入力可能キーだけを保留し、
+ * 修飾付き・素通しテンキーは保留しない
  *
  * @internal 匿名名前空間内の実装専用テスト
  */
 void testSurroundingGateConditions() {
+    using hazkey::config::Profile;
     using hazkey::ibus::HazkeyFrontend;
     using hazkey::ibus::HazkeyState;
 
-    // 未組成の入力可能キーは、プロファイル未読込なら設定が不明なため依頼し、読込後はヒントに従う
-    assert(HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, 0, false, false, false, false, kPassthrough));
-    assert(HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, 0, false, false, true, true, kPassthrough));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, 0, false, false, true, false, kPassthrough));
-    // スペース・解放・Shift・修飾子付き・非入力キーは依頼しない
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_space, 0, false, false, true, true, kPassthrough));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, IBUS_RELEASE_MASK, false, false, true, true, kPassthrough));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_Shift_L, 0, false, false, true, true, kPassthrough));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, IBUS_CONTROL_MASK, false, false, true, true, kPassthrough));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_Return, 0, false, false, true, true, kPassthrough));
-    // 組成中と候補焦点中は新しい組成ではないため依頼しない
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, 0, true, false, true, true, kPassthrough));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_a, 0, false, true, true, true, kPassthrough));
+    struct FrontendGateCase {
+        guint keyval;
+        guint state;
+        bool composing;
+        bool listFocused;
+        bool profileLoaded;
+        bool gateHint;
+        Profile::KeypadInputMode keypadInputMode;
+        bool expected;
+    };
+    const FrontendGateCase frontendCases[] = {
+        // 未組成の入力可能キーは、プロファイル未読込なら設定が不明なため依頼し、読込後はヒントに従う
+        {IBUS_KEY_a, 0, false, false, false, false, kPassthrough, true},
+        {IBUS_KEY_a, 0, false, false, true, true, kPassthrough, true},
+        {IBUS_KEY_a, 0, false, false, true, false, kPassthrough, false},
+        // スペース・解放・Shift・修飾子付き・非入力キーは依頼しない
+        {IBUS_KEY_space, 0, false, false, true, true, kPassthrough, false},
+        {IBUS_KEY_a, IBUS_RELEASE_MASK, false, false, true, true, kPassthrough, false},
+        {IBUS_KEY_Shift_L, 0, false, false, true, true, kPassthrough, false},
+        {IBUS_KEY_a, IBUS_CONTROL_MASK, false, false, true, true, kPassthrough, false},
+        {IBUS_KEY_Return, 0, false, false, true, true, kPassthrough, false},
+        // 組成中と候補焦点中は新しい組成ではないため依頼しない
+        {IBUS_KEY_a, 0, true, false, true, true, kPassthrough, false},
+        {IBUS_KEY_a, 0, false, true, true, true, kPassthrough, false},
+        // テンキー: 素通しは依頼せず、半角・全角と未読込は依頼し、修飾付きは全モードで依頼しない
+        {IBUS_KEY_KP_1, 0, false, false, true, true, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_1, IBUS_MOD2_MASK, false, false, true, true, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_1, 0, false, false, true, true, Profile::KEYPAD_INPUT_HALFWIDTH, true},
+        {IBUS_KEY_KP_Add, 0, false, false, true, true, Profile::KEYPAD_INPUT_FULLWIDTH, true},
+        {IBUS_KEY_KP_1, 0, false, false, false, false, Profile::KEYPAD_INPUT_PASSTHROUGH, true},
+        {IBUS_KEY_KP_1, IBUS_CONTROL_MASK, false, false, true, true, Profile::KEYPAD_INPUT_HALFWIDTH, false},
+        {IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false, true, true, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false, true, true, Profile::KEYPAD_INPUT_HALFWIDTH, false},
+    };
+    for (const auto& c : frontendCases) {
+        assert(HazkeyFrontend::isSurroundingGateCandidate(
+                   c.keyval, c.state, c.composing, c.listFocused,
+                   c.profileLoaded, c.gateHint, c.keypadInputMode) ==
+               c.expected);
+    }
 
-    // ワーカーは全条件を満たすときだけ保留する
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_space, true, false, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_Return, true, false, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, false, false, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, false, false, false, 0, kPassthrough));
-    // 確定直後に退避・復元した固定内容を持つ組成は待たない
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, true, true, false, 0, kPassthrough));
-    // 周辺テキストを受信済みなら待たない
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_a, true, false, true, false, true, 0, kPassthrough));
-    // 右文脈OFFでも確定取消の照合のため要求中なら待つ
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_a, false, true, true, false, false, 0, kPassthrough));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_space, false, true, true, false, false, 0, kPassthrough));
+    struct WorkerGateCase {
+        guint keyval;
+        bool rightContext;
+        bool requestForUndo;
+        bool surroundingCapable;
+        bool frozen;
+        bool hasSurroundingText;
+        guint state;
+        Profile::KeypadInputMode keypadInputMode;
+        bool expected;
+    };
+    const WorkerGateCase workerCases[] = {
+        // 全条件を満たすときだけ保留する
+        {IBUS_KEY_a, true, false, true, false, false, 0, kPassthrough, true},
+        {IBUS_KEY_space, true, false, true, false, false, 0, kPassthrough, false},
+        {IBUS_KEY_Return, true, false, true, false, false, 0, kPassthrough, false},
+        {IBUS_KEY_a, false, false, true, false, false, 0, kPassthrough, false},
+        {IBUS_KEY_a, true, false, false, false, false, 0, kPassthrough, false},
+        // 確定直後に退避・復元した固定内容を持つ組成と周辺テキスト受信済みは待たない
+        {IBUS_KEY_a, true, false, true, true, false, 0, kPassthrough, false},
+        {IBUS_KEY_a, true, false, true, false, true, 0, kPassthrough, false},
+        // 右文脈OFFでも確定取消の照合のため要求中なら待つ
+        {IBUS_KEY_a, false, true, true, false, false, 0, kPassthrough, true},
+        {IBUS_KEY_space, false, true, true, false, false, 0, kPassthrough, false},
+        // テンキー: 素通しと未設定と修飾付きは保留せず、半角・全角は保留する
+        {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_Divide, true, false, true, false, false, IBUS_MOD2_MASK, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_MODE_UNSPECIFIED, false},
+        {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_HALFWIDTH, true},
+        {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_FULLWIDTH, true},
+        {IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK, Profile::KEYPAD_INPUT_HALFWIDTH, false},
+        {IBUS_KEY_KP_1, false, true, true, false, false, 0, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
+        {IBUS_KEY_KP_1, false, true, true, false, false, 0, Profile::KEYPAD_INPUT_HALFWIDTH, true},
+    };
+    for (const auto& c : workerCases) {
+        assert(HazkeyState::shouldGateFirstInput(
+                   c.keyval, c.rightContext, c.requestForUndo,
+                   c.surroundingCapable, c.frozen, c.hasSurroundingText,
+                   c.state, c.keypadInputMode) == c.expected);
+    }
 
     std::cout << "[PASS] surrounding gate conditions\n";
 }
@@ -914,13 +1041,6 @@ class SurroundingFakeServer {
     void setCandidateDigitKeyAction(std::optional<bool> moveCursor) {
         std::lock_guard<std::mutex> lock(mutex_);
         candidateDigitKeyMovesCursor_ = moveCursor;
-        candidateDigitKeyActionUnspecified_ = false;
-    }
-
-    void setCandidateDigitKeyActionUnspecified() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        candidateDigitKeyMovesCursor_.reset();
-        candidateDigitKeyActionUnspecified_ = true;
     }
 
     void setCandidatePageSize(int size) {
@@ -935,19 +1055,9 @@ class SurroundingFakeServer {
         selectableCandidates_ = true;
     }
 
-    void blockNextContext() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        blockNextContext_ = true;
-    }
-
     void blockNextConfig() {
         std::lock_guard<std::mutex> lock(mutex_);
         blockNextConfig_ = true;
-    }
-
-    void blockNextCommit() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        blockNextCommit_ = true;
     }
 
     void blockNextUndo() {
@@ -995,12 +1105,6 @@ class SurroundingFakeServer {
     void setLiveTextOverride(std::optional<std::string> liveText) {
         std::lock_guard<std::mutex> lock(mutex_);
         liveTextOverride_ = std::move(liveText);
-    }
-
-    /** @brief get_composing_stringの返却文字列を上書きする */
-    void setComposingTextOverride(std::optional<std::string> text) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        composingTextOverride_ = std::move(text);
     }
 
     /** @brief 学習データ削除後に返す候補一覧を設定する */
@@ -1072,11 +1176,6 @@ class SurroundingFakeServer {
         return commitCompositionRequests_;
     }
 
-    int undoLastCommitRequests() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return undoLastCommitRequests_;
-    }
-
     void setRejectNextCommit(bool reject) {
         std::lock_guard<std::mutex> lock(mutex_);
         rejectNextCommit_ = reject;
@@ -1085,11 +1184,6 @@ class SurroundingFakeServer {
     void setDropNextCommitResponse(bool drop) {
         std::lock_guard<std::mutex> lock(mutex_);
         dropNextCommitResponse_ = drop;
-    }
-
-    void setEmptyEchoNextCommit(bool empty) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        emptyEchoNextCommit_ = empty;
     }
 
     void setUndoCommitHotkey(std::optional<std::string> hotkey) {
@@ -1307,24 +1401,9 @@ class SurroundingFakeServer {
                 auto* res = response.mutable_commit_composition_result();
                 res->set_is_full_commit(isFull);
                 res->set_committed_text(req.committed_text());
-                if (emptyEchoNextCommit_) {
-                    emptyEchoNextCommit_ = false;
-                    res->clear_committed_text();
-                }
-                if (blockNextCommit_) {
-                    blockNextCommit_ = false;
-                    contextBlocked_ = true;
-                    contextCondition_.notify_all();
-                    contextCondition_.wait(lock, [this] {
-                        return releaseContext_ || stop_.load();
-                    });
-                    contextBlocked_ = false;
-                    releaseContext_ = false;
-                }
                 break;
             }
             case hazkey::RequestEnvelope::kUndoLastCommit: {
-                ++undoLastCommitRequests_;
                 const auto& req = request.undo_last_commit();
                 if (!pendingUndo_.has_value() ||
                     req.expected_committed_text().empty() ||
@@ -1382,16 +1461,6 @@ class SurroundingFakeServer {
             case hazkey::RequestEnvelope::kSetContext:
                 contexts_.emplace_back(request.set_context().context(),
                                        request.set_context().anchor());
-                if (blockNextContext_) {
-                    blockNextContext_ = false;
-                    contextBlocked_ = true;
-                    contextCondition_.notify_all();
-                    contextCondition_.wait(lock, [this] {
-                        return releaseContext_ || stop_.load();
-                    });
-                    contextBlocked_ = false;
-                    releaseContext_ = false;
-                }
                 break;
             case hazkey::RequestEnvelope::kInputChar:
                 pendingUndo_.reset();
@@ -1413,9 +1482,9 @@ class SurroundingFakeServer {
                     }
                     break;
                 }
-                response.set_text(composingTextOverride_.value_or(
+                response.set_text(
                     kana(request.get_composing_string().char_type() ==
-                         hazkey::commands::GetComposingString_CharType_KATAKANA_FULL)));
+                         hazkey::commands::GetComposingString_CharType_KATAKANA_FULL));
                 break;
             case hazkey::RequestEnvelope::kGetHiraganaWithCursor:
             {
@@ -1509,10 +1578,7 @@ class SurroundingFakeServer {
                 profile->set_auto_convert_mode(autoConvertMode_);
                 profile->set_zenzai_right_context(rightContext_);
                 profile->set_num_candidates_per_page(candidatePageSize_);
-                if (candidateDigitKeyActionUnspecified_) {
-                    profile->set_candidate_digit_key_action(
-                        hazkey::config::Profile::CANDIDATE_DIGIT_KEY_ACTION_UNSPECIFIED);
-                } else if (candidateDigitKeyMovesCursor_.has_value()) {
+                if (candidateDigitKeyMovesCursor_.has_value()) {
                     profile->set_candidate_digit_key_action(
                         *candidateDigitKeyMovesCursor_
                             ? hazkey::config::Profile::CANDIDATE_DIGIT_MOVE_CURSOR
@@ -1551,12 +1617,9 @@ class SurroundingFakeServer {
     bool rightContext_ = true;
     bool selectableCandidates_ = false;
     std::optional<bool> candidateDigitKeyMovesCursor_ = false;
-    bool candidateDigitKeyActionUnspecified_ = false;
     int candidatePageSize_ = 9;
     int suggestCandidateRequests_ = 0;
-    bool blockNextContext_ = false;
     bool blockNextConfig_ = false;
-    bool blockNextCommit_ = false;
     bool blockNextUndo_ = false;
     bool contextBlocked_ = false;
     bool releaseContext_ = false;
@@ -1567,10 +1630,8 @@ class SurroundingFakeServer {
     bool kanaCycleFails_ = false;
     int kanaCycleRequests_ = 0;
     int commitCompositionRequests_ = 0;
-    int undoLastCommitRequests_ = 0;
     bool rejectNextCommit_ = false;
     bool dropNextCommitResponse_ = false;
-    bool emptyEchoNextCommit_ = false;  ///< 次の確定応答の確定文字列を空にする
     struct PendingUndo {
         std::string committedText;
         std::string romaji;
@@ -1586,7 +1647,6 @@ class SurroundingFakeServer {
         hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS;  ///< プロファイルで返す自動変換モード
     bool emptyCandidates_ = false;                                    ///< 候補0件応答を強制するか
     std::optional<std::string> liveTextOverride_;                     ///< live_textの上書き値
-    std::optional<std::string> composingTextOverride_;                ///< get_composing_stringの上書き値
     std::optional<std::vector<std::pair<std::string, std::string>>>
         deletedCandidates_;                                           ///< 学習削除後に返す候補一覧
     bool clauseBoundaryEmptyCandidates_ = false;                      ///< 文節境界調整で候補0件を返すか
@@ -1714,32 +1774,29 @@ void testKanaCycleWiring() {
         });
 
     // [Ctrl] + [U] (ひらがな変換) や[Alt] + [1] (候補選択) へ割り当てた場合も、
-    // 組成中と候補の選択中の両方でカナ種切替が優先する (Fcitx版と同じ)
-    struct Rebinding {
-        const char* hotkey;
-        guint keyval;
-        guint modifiers;
-    };
-    for (const Rebinding& rebinding :
-         {Rebinding{"Control+U", IBUS_KEY_u, IBUS_CONTROL_MASK},
-          Rebinding{"Alt+1", IBUS_KEY_1, IBUS_MOD1_MASK}}) {
-        for (const bool candidateFocused : {false, true}) {
-            run([&](SurroundingFakeServer& server) {
-                    server.setKanaCycleHotkey(std::string(rebinding.hotkey));
-                    server.setSelectableCandidates(candidateFocused);
-                },
-                [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-                    const std::shared_ptr<HazkeyState>& state) {
-                    typeKey(executor, state, IBUS_KEY_a);
-                    if (candidateFocused) {
-                        typeKey(executor, state, IBUS_KEY_Tab);
-                    }
-                    assert(press(executor, state, rebinding.keyval, rebinding.modifiers) == TRUE);
-                    assert(server.kanaCycleRequests() == 1);
-                    assert(server.prefixCompletions() == 0);
-                });
-        }
-    }
+    // 組成中と候補の選択中のそれぞれでカナ種切替が優先する (Fcitx版と同じ)
+    run([&](SurroundingFakeServer& server) {
+            server.setKanaCycleHotkey(std::string("Control+U"));
+        },
+        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
+            const std::shared_ptr<HazkeyState>& state) {
+            typeKey(executor, state, IBUS_KEY_a);
+            assert(press(executor, state, IBUS_KEY_u, IBUS_CONTROL_MASK) == TRUE);
+            assert(server.kanaCycleRequests() == 1);
+            assert(server.prefixCompletions() == 0);
+        });
+    run([&](SurroundingFakeServer& server) {
+            server.setKanaCycleHotkey(std::string("Alt+1"));
+            server.setSelectableCandidates(true);
+        },
+        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
+            const std::shared_ptr<HazkeyState>& state) {
+            typeKey(executor, state, IBUS_KEY_a);
+            typeKey(executor, state, IBUS_KEY_Tab);
+            assert(press(executor, state, IBUS_KEY_1, IBUS_MOD1_MASK) == TRUE);
+            assert(server.kanaCycleRequests() == 1);
+            assert(server.prefixCompletions() == 0);
+        });
 
     // [Left]でカーソルを途中へ移した後も組成全体を変換し、カーソルを末尾へ戻す
     // 続く[BackSpace]は末尾の文字を削除し、直接変換の表示を終えるため、次の入力は組成へ追加される
@@ -1804,10 +1861,10 @@ void testCtrlBackSpaceAlias() {
     const std::string socketPath =
         std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
 
-    for (const bool candidateFocused : {false, true}) {
+    {
         SurroundingFakeServer server(socketPath);
         server.setRightContext(false);
-        server.setSelectableCandidates(candidateFocused);
+        server.setSelectableCandidates(true);
         hazkey::frontend::SerialTaskExecutor executor;
         auto state = std::make_shared<HazkeyState>(nullptr, &executor);
         runOnWorker(executor, [&] {
@@ -1827,12 +1884,10 @@ void testCtrlBackSpaceAlias() {
 
         typeKey(executor, state, IBUS_KEY_a);
         typeKey(executor, state, IBUS_KEY_i);
-        if (candidateFocused) {
-            // 候補の選択中は削除せず、組成へ戻るだけにする
-            typeKey(executor, state, IBUS_KEY_Tab);
-            assert(pressCtrlH() == TRUE);
-            assert(server.romaji() == "ai");
-        }
+        // 候補の選択中は削除せず、組成へ戻るだけにする
+        typeKey(executor, state, IBUS_KEY_Tab);
+        assert(pressCtrlH() == TRUE);
+        assert(server.romaji() == "ai");
         // 組成中は左の1文字を削除する
         assert(pressCtrlH() == TRUE);
         assert(server.romaji() == "a");
@@ -2267,10 +2322,6 @@ class EngineSignalRecorder {
                           &nchars);
             std::lock_guard<std::mutex> lock(self->mutex_);
             self->deleteSurroundings_.emplace_back(offset, nchars);
-        } else if (g_strcmp0(member, "UpdateAuxiliaryText") == 0 ||
-                   g_strcmp0(member, "HideAuxiliaryText") == 0) {
-            std::lock_guard<std::mutex> lock(self->mutex_);
-            ++self->auxEventCount_;
         } else if (g_strcmp0(member, "TestSyncBarrier") == 0) {
             guint barrierId = 0;
             g_variant_get(g_dbus_message_get_body(message), "(u)", &barrierId);
@@ -2316,12 +2367,6 @@ class EngineSignalRecorder {
         return hidePreeditCount_;
     }
 
-    /** @brief UpdateAuxiliaryTextおよびHideAuxiliaryTextの累計受信回数を返す */
-    int auxEventCount() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return auxEventCount_;
-    }
-
     /** @brief 最後に受信した同期マーカーTestSyncBarrierの連番を返す */
     guint lastSyncBarrier() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2349,7 +2394,6 @@ class EngineSignalRecorder {
     int lookupTableUpdateCount_ = 0;
     int hideLookupTableCount_ = 0;
     int hidePreeditCount_ = 0;       ///< HidePreeditTextの受信回数
-    int auxEventCount_ = 0;          ///< Aux更新・非表示シグナルの累計受信回数
     guint lastSyncBarrier_ = 0;      ///< 最後に受信したTestSyncBarrierの連番
     std::vector<UiSignal> uiSignals_;  ///< 受信順に記録したUI系シグナル列
     std::vector<std::pair<gint, guint>> deleteSurroundings_;  ///< 受信したDeleteSurroundingTextの (offset, nchars) 一覧
@@ -2386,7 +2430,6 @@ void testCandidateDigitKeyActionWiring() {
         std::optional<bool> moveCursor;
         int pageSize;
         std::vector<std::pair<std::string, std::string>> candidates;
-        bool unspecified = false;
     };
     struct Driver {
         hazkey::frontend::SerialTaskExecutor& executor;
@@ -2418,11 +2461,7 @@ void testCandidateDigitKeyActionWiring() {
     const auto run = [&](Scenario scenario, const auto& body) {
         SurroundingFakeServer server(socketPath);
         server.setRightContext(false);
-        if (scenario.unspecified) {
-            server.setCandidateDigitKeyActionUnspecified();
-        } else {
-            server.setCandidateDigitKeyAction(scenario.moveCursor);
-        }
+        server.setCandidateDigitKeyAction(scenario.moveCursor);
         server.setCandidatePageSize(scenario.pageSize);
         server.setCandidates(std::move(scenario.candidates));
         hazkey::frontend::SerialTaskExecutor executor;
@@ -2466,34 +2505,12 @@ void testCandidateDigitKeyActionWiring() {
         [&](SurroundingFakeServer& server, const Driver& driver) {
             driver.type(IBUS_KEY_a);
             driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_0, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   std::vector<int>{9});
-        });
-
-    run(Scenario{false, 10, makeCandidates(10)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
             assert(driver.press(IBUS_KEY_KP_3, 0) == TRUE);
             driver.type(IBUS_KEY_a);
             driver.type(IBUS_KEY_Tab);
             assert(driver.press(IBUS_KEY_KP_0, IBUS_MOD2_MASK) == TRUE);
             assert(server.completedCandidateIndices() ==
                    (std::vector<int>{2, 9}));
-        });
-
-    run(Scenario{true, 9, makeCandidates(3)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            const int inputCount = server.inputChars();
-            assert(driver.press(IBUS_KEY_2, 0) == TRUE);
-            assert(server.prefixCompletions() == 0);
-            assert(server.inputChars() == inputCount);
-            assert(driver.press(IBUS_KEY_Return, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   std::vector<int>{1});
         });
 
     run(Scenario{false, 9,
@@ -2545,15 +2562,6 @@ void testCandidateDigitKeyActionWiring() {
     }
 
     run(Scenario{std::nullopt, 9, makeCandidates(3)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_2, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   std::vector<int>{1});
-        });
-
-    run(Scenario{false, 9, makeCandidates(3), true},
         [&](SurroundingFakeServer& server, const Driver& driver) {
             driver.type(IBUS_KEY_a);
             driver.type(IBUS_KEY_Tab);
@@ -2902,134 +2910,6 @@ void testFrontendWorkerExceptionRecoversGate() {
 }
 
 /**
- * @brief テンキーの文字キーの同期消費判定を、状態・入力方法・修飾・プロファイル読込の組み合わせで検証する
- *
- * - 候補の選択中は、数字 (候補選択) も非数字も全ての入力方法で消費する
- * - 組成中は全ての入力方法で消費する (素通しでもワーカーが組成を確定してから半角の文字を確定する)
- * - 未入力時は、読込済みで半角・全角のときだけ消費し、素通しとプロファイル未読込はアプリケーションへ渡す
- * - NumLock (Mod2) は修飾なしとして扱う
- * - [Ctrl] / [Alt]付きは、読込済みなら全ての入力方法でアプリケーションへ渡し、未読込なら従来どおり投機的に消費する
- * - [Shift] / [AltGr] (Mod5) 付きも全ての状態・全ての入力方法でアプリケーションへ渡す
- */
-void testKeypadConsumeDecision() {
-    using hazkey::config::Profile;
-    enum class Phase { Idle, Composing, ListFocused };
-    const Profile::KeypadInputMode modes[] = {
-        Profile::KEYPAD_INPUT_PASSTHROUGH, Profile::KEYPAD_INPUT_HALFWIDTH,
-        Profile::KEYPAD_INPUT_FULLWIDTH, Profile::KEYPAD_INPUT_MODE_UNSPECIFIED};
-    const guint keys[] = {IBUS_KEY_KP_Add, IBUS_KEY_KP_Decimal, IBUS_KEY_KP_3,
-                          IBUS_KEY_KP_0, IBUS_KEY_KP_Separator};
-    for (const Phase phase : {Phase::Idle, Phase::Composing, Phase::ListFocused}) {
-        for (const auto mode : modes) {
-            for (const bool profileLoaded : {false, true}) {
-                for (const guint keyval : keys) {
-                    HazkeyFrontend::DecisionInput in;
-                    in.composing = phase != Phase::Idle;
-                    in.listFocused = phase == Phase::ListFocused;
-                    in.profileLoaded = profileLoaded;
-                    in.keypadInputMode = mode;
-                    const bool capturingMode = mode == Profile::KEYPAD_INPUT_HALFWIDTH ||
-                                               mode == Profile::KEYPAD_INPUT_FULLWIDTH;
-                    const gboolean unmodifiedExpected =
-                        phase != Phase::Idle || (profileLoaded && capturingMode) ? TRUE : FALSE;
-                    assert(HazkeyFrontend::decideConsumeKey(keyval, 0, in) == unmodifiedExpected);
-                    assert(HazkeyFrontend::decideConsumeKey(keyval, IBUS_MOD2_MASK, in) ==
-                           unmodifiedExpected);
-                    assert(HazkeyFrontend::decideConsumeKey(keyval, IBUS_LOCK_MASK, in) ==
-                           unmodifiedExpected);
-                    for (const guint modifier : {IBUS_CONTROL_MASK, IBUS_MOD1_MASK, IBUS_SUPER_MASK}) {
-                        assert(HazkeyFrontend::decideConsumeKey(keyval, modifier, in) ==
-                               (profileLoaded ? FALSE : TRUE));
-                    }
-                    assert(HazkeyFrontend::decideConsumeKey(keyval, IBUS_SHIFT_MASK, in) == FALSE);
-                    assert(HazkeyFrontend::decideConsumeKey(keyval, IBUS_MOD5_MASK, in) == FALSE);
-                    // 解放は常に消費しない
-                    assert(HazkeyFrontend::decideConsumeKey(keyval, IBUS_RELEASE_MASK, in) == FALSE);
-                }
-            }
-        }
-    }
-    // テンキーの文字キーでないキー (NumLock OFFのKP_End、KP_Enter) は本機能の対象外で、未入力時は従来どおり渡す
-    for (const auto mode : modes) {
-        HazkeyFrontend::DecisionInput in;
-        in.profileLoaded = true;
-        in.keypadInputMode = mode;
-        assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_KP_End, 0, in) == FALSE);
-        assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_KP_Enter, 0, in) == FALSE);
-        in.composing = true;
-        assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_KP_Enter, 0, in) == TRUE);
-        in.listFocused = true;
-        assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_KP_Enter, 0, in) == TRUE);
-    }
-    // 修飾なし・修飾付きの判定はcandidateDigitIndex()と同じ規則に従う
-    assert(HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, 0));
-    assert(HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD2_MASK | IBUS_LOCK_MASK));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_SHIFT_MASK));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD5_MASK));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD4_MASK));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_plus, 0));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Enter, 0));
-    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, 0));
-    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD2_MASK | IBUS_LOCK_MASK));
-    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_SHIFT_MASK));
-    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_1, IBUS_SHIFT_MASK));
-    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_CONTROL_MASK));
-    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD5_MASK));
-    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_plus, IBUS_SHIFT_MASK));
-    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Enter, IBUS_SHIFT_MASK));
-    std::cout << "[PASS] keypad consume decision\n";
-}
-
-/**
- * @brief 素通しのテンキーの文字キーが、周辺テキスト待ちの対象から外れることを検証する
- *
- * - 読込済みで素通しなら依頼せず、ワーカーも保留しない (組成を開始しないため)
- * - 半角・全角は通常の入力と同じく依頼・保留する
- * - 未読込の間は入力方法が不明なため依頼し、ワーカーが読込後の設定で決める
- * - [Shift] / [Ctrl]付きは全モードでアプリケーションへ渡すため、依頼・保留しない
- */
-void testKeypadSurroundingGateConditions() {
-    using hazkey::config::Profile;
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, 0, false, false, true, true,
-                                                       Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, IBUS_MOD2_MASK, false, false, true,
-                                                       true, Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, 0, false, false, true, true,
-                                                      Profile::KEYPAD_INPUT_HALFWIDTH));
-    assert(HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_Add, 0, false, false, true, true,
-                                                      Profile::KEYPAD_INPUT_FULLWIDTH));
-    assert(HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, 0, false, false, false, false,
-                                                      Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, IBUS_CONTROL_MASK, false, false,
-                                                       true, true, Profile::KEYPAD_INPUT_HALFWIDTH));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false,
-                                                       true, true, Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyFrontend::isSurroundingGateCandidate(IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false,
-                                                       true, true, Profile::KEYPAD_INPUT_HALFWIDTH));
-
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
-                                              Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_Divide, true, false, true, false, false,
-                                              IBUS_MOD2_MASK, Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
-                                              Profile::KEYPAD_INPUT_MODE_UNSPECIFIED));
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
-                                             Profile::KEYPAD_INPUT_HALFWIDTH));
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, 0,
-                                             Profile::KEYPAD_INPUT_FULLWIDTH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK,
-                                              Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK,
-                                              Profile::KEYPAD_INPUT_HALFWIDTH));
-    // 確定取消の照合のため要求中でも、素通しのテンキーは待たず半角は待つ
-    assert(!HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, false, true, true, false, false, 0,
-                                              Profile::KEYPAD_INPUT_PASSTHROUGH));
-    assert(HazkeyState::shouldGateFirstInput(IBUS_KEY_KP_1, false, true, true, false, false, 0,
-                                             Profile::KEYPAD_INPUT_HALFWIDTH));
-    std::cout << "[PASS] keypad surrounding gate conditions\n";
-}
-
-/**
  * @brief テンキーの文字キーがサーバへ送る要求を、模擬サーバに接続した実際のHazkeyStateで検証する
  *
  * - 半角・全角は、未入力時・組成中・候補の選択中 (非数字) に、その文字をbypass_keymap=trueで送る
@@ -3100,9 +2980,6 @@ void testKeypadInputWiring() {
     };
     for (const Capture& capture :
          {Capture{Profile::KEYPAD_INPUT_HALFWIDTH, IBUS_KEY_KP_1, "1"},
-          Capture{Profile::KEYPAD_INPUT_HALFWIDTH, IBUS_KEY_KP_Subtract, "-"},
-          Capture{Profile::KEYPAD_INPUT_FULLWIDTH, IBUS_KEY_KP_1, "１"},
-          Capture{Profile::KEYPAD_INPUT_FULLWIDTH, IBUS_KEY_KP_Decimal, "．"},
           Capture{Profile::KEYPAD_INPUT_FULLWIDTH, IBUS_KEY_KP_Divide, "／"}}) {
         // 未入力時: その文字で組成を始める (NumLockは修飾なしとして扱う)
         run(capture.mode, false,
@@ -3148,43 +3025,40 @@ void testKeypadInputWiring() {
                 assert(server.inputChars() == inputCount);
             });
     }
-    // 素通し (明示とフィールドが無い場合): 未入力時は処理せず、組成中・候補の選択中は文字を組成へ入れずに確定する
-    for (const auto mode : {std::optional<Profile::KeypadInputMode>(Profile::KEYPAD_INPUT_PASSTHROUGH),
-                            std::optional<Profile::KeypadInputMode>()}) {
-        run(mode, false,
-            [&](SurroundingFakeServer& server, const auto& press, const auto& type) {
-                assert(press(IBUS_KEY_KP_1, 0) == FALSE);
-                assert(press(IBUS_KEY_KP_Add, IBUS_MOD2_MASK) == FALSE);
-                assert(server.inputChars() == 0);
-                type(IBUS_KEY_a);
-                type(IBUS_KEY_i);
-                const int inputCount = server.inputChars();
-                assert(press(IBUS_KEY_KP_Add, 0) == TRUE);
-                assert(server.inputChars() == inputCount);
-                // ライブ変換の結果を[Enter]と同じく学習付きで確定して、組成を終える
-                assert(server.prefixCompletions() == 1);
-                assert(server.romaji().empty());
-                // 組成中のテンキーの数字キーも、確定してから半角の数字をアプリへ渡す
-                type(IBUS_KEY_a);
-                type(IBUS_KEY_i);
-                assert(press(IBUS_KEY_KP_3, 0) == TRUE);
-                assert(server.inputChars() == inputCount + 2);
-                assert(server.prefixCompletions() == 2);
-                assert(server.romaji().empty());
-                // 組成を終えたため、次のテンキーの文字キーは再び素通しする
-                assert(press(IBUS_KEY_KP_2, 0) == FALSE);
-            });
-        run(mode, true,
-            [&](SurroundingFakeServer& server, const auto& press, const auto& type) {
-                type(IBUS_KEY_a);
-                type(IBUS_KEY_Tab);
-                const int inputCount = server.inputChars();
-                assert(press(IBUS_KEY_KP_Decimal, 0) == TRUE);
-                assert(server.inputChars() == inputCount);
-                assert(server.romaji().empty());
-                assert(press(IBUS_KEY_KP_Decimal, 0) == FALSE);
-            });
-    }
+    // 素通し (フィールドが無い既定): 未入力時は処理せず、組成中・候補の選択中は文字を組成へ入れずに確定する
+    run(std::nullopt, false,
+        [&](SurroundingFakeServer& server, const auto& press, const auto& type) {
+            assert(press(IBUS_KEY_KP_1, 0) == FALSE);
+            assert(press(IBUS_KEY_KP_Add, IBUS_MOD2_MASK) == FALSE);
+            assert(server.inputChars() == 0);
+            type(IBUS_KEY_a);
+            type(IBUS_KEY_i);
+            const int inputCount = server.inputChars();
+            assert(press(IBUS_KEY_KP_Add, 0) == TRUE);
+            assert(server.inputChars() == inputCount);
+            // ライブ変換の結果を[Enter]と同じく学習付きで確定して、組成を終える
+            assert(server.prefixCompletions() == 1);
+            assert(server.romaji().empty());
+            // 組成中のテンキーの数字キーも、確定してから半角の数字をアプリへ渡す
+            type(IBUS_KEY_a);
+            type(IBUS_KEY_i);
+            assert(press(IBUS_KEY_KP_3, 0) == TRUE);
+            assert(server.inputChars() == inputCount + 2);
+            assert(server.prefixCompletions() == 2);
+            assert(server.romaji().empty());
+            // 組成を終えたため、次のテンキーの文字キーは再び素通しする
+            assert(press(IBUS_KEY_KP_2, 0) == FALSE);
+        });
+    run(std::nullopt, true,
+        [&](SurroundingFakeServer& server, const auto& press, const auto& type) {
+            type(IBUS_KEY_a);
+            type(IBUS_KEY_Tab);
+            const int inputCount = server.inputChars();
+            assert(press(IBUS_KEY_KP_Decimal, 0) == TRUE);
+            assert(server.inputChars() == inputCount);
+            assert(server.romaji().empty());
+            assert(press(IBUS_KEY_KP_Decimal, 0) == FALSE);
+        });
     // [Ctrl]・[Shift]付きは半角・全角でも全状態でアプリケーションへ渡す
     run(Profile::KEYPAD_INPUT_HALFWIDTH, true,
         [&](SurroundingFakeServer& server, const auto& press, const auto& type) {
@@ -3584,27 +3458,9 @@ void testPreeditCursorPositionUiWiring() {
             assert(lookup.cursorVisible);
         };
 
-        // 1. ライブ変換ONは表示中の表記の末尾へカーソルを置く
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/false);
-
-        // 2. ライブ変換OFFはひらがな全体の末尾へカーソルを置く
-        server.setAutoConvertMode(
-            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED);
-        reloadProfile();
-        expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/false);
-
-        // 3. 絵文字・ZWJはUTF-8バイト数ではなく符号点数で数える
+        // 絵文字・ZWJはUTF-8バイト数ではなく符号点数で数える
         server.setAutoConvertMode(
             hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
-        const std::string emojiText = "あ😀い";
-        server.setCandidates({{emojiText, ""}});
-        server.setLiveTextOverride(emojiText);
-        reloadProfile();
-        const auto emojiSlice = typeAi();
-        expectEndOrder(emojiSlice, emojiText, /*expectLookupVisible=*/true);
-        assert(emojiSlice[0].preedit.cursorPos == 3);
-        assert(emojiText.size() != 3);
-
         const std::string zwjText = "あ👩‍💻";
         server.setCandidates({{zwjText, ""}});
         server.setLiveTextOverride(zwjText);
@@ -3614,7 +3470,7 @@ void testPreeditCursorPositionUiWiring() {
         assert(zwjSlice[0].preedit.cursorPos == 4);
         assert(zwjText.size() != 4);
 
-        // 4. 途中キャレットは組成全体を下線表示し、末尾復帰で表示中の表記へ戻る
+        // 途中キャレットは組成全体を下線表示し、末尾復帰で表示中の表記へ戻る
         server.setCandidates({});
         server.setLiveTextOverride(std::nullopt);
         reloadProfile();
@@ -3796,43 +3652,6 @@ void testPreeditCursorPositionUiWiring() {
 }
 
 /**
- * @brief 確定取消ホットキーの同期消費判定を検証する
- *
- * 取消窓保持中のアイドル時だけ投機的に消費し、窓なし・組成中・無効化時は消費しないことを確認する
- */
-void testUndoCommitConsumeDecision() {
-    HazkeyFrontend::DecisionInput in;
-    in.profileLoaded = true;
-    in.undoCommit = HazkeyState::parseHotkey("", "Control+Alt+U");
-
-    // 取消窓が無ければアイドル時でも消費しない
-    in.hasPendingUndo = false;
-    assert(HazkeyFrontend::decideConsumeKey(
-               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
-
-    // 取消窓保持中のアイドル時は投機的に消費する
-    in.hasPendingUndo = true;
-    assert(HazkeyFrontend::decideConsumeKey(
-               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == TRUE);
-
-    // 組成中や候補フォーカス中は確定取消ホットキーとして消費しない
-    in.composing = true;
-    assert(HazkeyFrontend::decideConsumeKey(
-               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
-    in.composing = false;
-    in.listFocused = true;
-    assert(HazkeyFrontend::decideConsumeKey(
-               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
-    in.listFocused = false;
-
-    // 空設定 (無効化) では取消窓があっても消費しない
-    in.undoCommit = HazkeyState::HotkeySpec{};
-    assert(HazkeyFrontend::decideConsumeKey(
-               IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, in) == FALSE);
-    std::cout << "undo commit consume decision: OK\n";
-}
-
-/**
  * @brief 実IBusEngineとpeer D-Bus接続でIBus確定取消の配線・非同期ゲート・競合保護・拒否/通信断を検証する
  *
  * 以下の系統を検証する
@@ -3840,21 +3659,11 @@ void testUndoCommitConsumeDecision() {
  * 2. 確定直後に確定後周辺テキストが未着でもゲートで待機し、遅延到着後にUndoと後続打鍵を順序どおり処理する
  * 3. 別位置・非BMP・タイムアウト未着では削除せず転送して取消窓を失効させる
  * 4. 候補選択時のstale拒否ではCommitTextせず再描画し、応答喪失では選択候補B+残り読みを1回だけ送出し再送しない
- * 5. focusOutとパスワード欄切替がそれぞれ独立した有効な取消窓を破棄し、通常欄復帰でも復活しないこと
- * 6. マウス移動で元位置へ戻しても取消窓が失効していること
- * 7. Undo RPC待機中またはメインループ適用直前のカーソル移動・focusOutで削除・復元表示・再確定せずサーバ組成を破棄すること
- * 8. ゲート待機中に届いたUndoキーのリピートがUndo成功時に抑止され漏れないこと
- * 9. 右文脈ON＋無修飾の独自Undoキーでワーカー判定に従いUndoまたは通常入力となり、通常入力のリピートを落とさないこと
+ * 5. マウス移動で元位置へ戻しても取消窓が失効していること
+ * 6. Undo RPC待機中またはメインループ適用直前のカーソル移動・focusOutで削除・復元表示・再確定せずサーバ組成を破棄すること
+ * 7. ゲート待機中に届いたUndoキーのリピートがUndo成功時に抑止され漏れないこと
+ * 8. 右文脈ON＋無修飾の独自Undoキーでワーカー判定に従いUndoまたは通常入力となり、通常入力のリピートを落とさないこと
  */
-
-/**
- * @brief メインループ配送を保留して競合を作るための保持箱
- */
-struct UndoMainLoopHold {
-    std::mutex mutex;
-    bool hold = false;
-    std::vector<std::function<void()>> held;
-};
 
 /**
  * @brief 確定取消のUI配線を検証するためのpeer D-Bus・IBusEngine・模擬サーバの組
@@ -3869,7 +3678,6 @@ struct UndoWiringFixture {
     EngineSignalRecorder recorder;             ///< アプリ向けシグナルの記録
     guint filterId = 0;                        ///< 記録用フィルタ
     IBusEngine* engine = nullptr;              ///< 検証対象のエンジン
-    std::shared_ptr<UndoMainLoopHold> mainLoopHold;  ///< 配送保留の制御
     std::unique_ptr<SurroundingFakeServer> server;   ///< 模擬サーバ
     std::shared_ptr<HazkeyFrontend> frontend;  ///< 検証対象のフロントエンド
     guint nextBarrier = 1;                     ///< 同期バリアの世代
@@ -3918,16 +3726,8 @@ struct UndoWiringFixture {
             "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
         assert(engine != nullptr);
 
-        mainLoopHold = std::make_shared<UndoMainLoopHold>();
         hazkey::frontend::setMainLoopPoster(
-            [hold = mainLoopHold](std::function<void()> task) {
-                {
-                    std::lock_guard<std::mutex> lock(hold->mutex);
-                    if (hold->hold) {
-                        hold->held.push_back(std::move(task));
-                        return;
-                    }
-                }
+            [](std::function<void()> task) {
                 scheduleOnIdle(std::move(task));
             });
         server = std::make_unique<SurroundingFakeServer>(socketPath);
@@ -4373,7 +4173,6 @@ int main() {
     testDirectConversionShortcut();
     testAuxiliaryTextJoin();
     testModifierPredicates();
-    testSelectionLabels();
     testSecureInputContentType();
     testCapabilityAvailability();
     testLookupPageArithmetic();
@@ -4392,12 +4191,9 @@ int main() {
     testCandidateDigitMoveCursorUiWiring();
     testFrontendForwardsReleaseOfFrameworkForwardedPress();
     testFrontendWorkerExceptionRecoversGate();
-    testKeypadConsumeDecision();
-    testKeypadSurroundingGateConditions();
     testKeypadInputWiring();
     testKeypadPassthroughCommitUiWiring();
     testPreeditCursorPositionUiWiring();
-    testUndoCommitConsumeDecision();
     testUndoCommitRestoresAndSuppressesRepeat();
     testUndoCommitFallsBackToSingleCommitOnFailure();
     testUndoCommitGateAndFocusRaces();

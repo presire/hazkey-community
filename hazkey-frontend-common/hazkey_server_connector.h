@@ -453,14 +453,6 @@ class HazkeyServerConnector {
     }
 
     /**
-     * @brief 試験中の接続記述子をdup2で指定先へ移す
-     *
-     * @param targetFd 所有権を移したい未使用記述子
-     * @return 複製と所有権移動に成功した場合はtrue
-     */
-    bool duplicateSocketToForTest(int targetFd);
-
-    /**
      * @brief 全試験用フックを製品動作の既定へ戻す
      *
      * @details 読取上限と抑止期間と起動フックを一括で初期化する

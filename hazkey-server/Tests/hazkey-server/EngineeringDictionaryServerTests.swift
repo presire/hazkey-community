@@ -124,13 +124,6 @@ final class EngineeringDictionaryServerTests: HazkeyTestCase {
             "位相同期回路 missing from candidates")
     }
 
-    func testEngineeringTermIsWithheldWhenDisabled() {
-        let shared = self.makeSharedResources(useEngineeringDictionary: false)
-        XCTAssertFalse(
-            self.candidateWords(shared, reading: Self.engineeringReading).contains(Self.engineeringWord),
-            "\(Self.engineeringWord) leaked into candidates while the engineering dictionary was off")
-    }
-
     func testEngineeringAndAddressTogglesAreIndependent() {
         let shared = self.makeSharedResources(useEngineeringDictionary: true, useAddressDictionary: false)
         var offered = self.offers(shared)

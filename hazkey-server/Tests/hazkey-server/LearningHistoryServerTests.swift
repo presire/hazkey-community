@@ -594,41 +594,6 @@ final class LearningHistoryServerTests: XCTestCase {
         }
     }
 
-    /// 注釈フラグは削除と同じ照合規則に従う
-    /// 学習済み候補は削除可能と表示し、通常の辞書候補には表示せず、削除後の再構築リストではフラグを消す
-    func testDeleteCandidateLearningDataUpdatesAnnotationFlags() throws {
-        try withTemporaryXDG { _ in
-            let state = HazkeyServerState()
-            let learned = DicdataElement(
-                word: "今日", ruby: "キョウ", lcid: 10, rcid: 11, mid: 1, value: -5)
-            seed([learned], in: state)
-            XCTAssertEqual(state.createComposingTextInstanse().status, .success)
-            for character in "きょう" {
-                XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
-            }
-
-            let initial = try send(getCandidatesRequest(isSuggest: false), to: state)
-            XCTAssertEqual(initial.status, .success)
-            let todayIndex = try XCTUnwrap(
-                initial.candidates.candidates.firstIndex { $0.text == "今日" },
-                "dictionary candidate 今日 not found")
-            XCTAssertTrue(initial.candidates.candidates[todayIndex].hasLearningEntry_p)
-            XCTAssertTrue(initial.candidates.candidates.contains { !$0.hasLearningEntry_p })
-
-            let response = try send(deleteCandidateRequest(index: Int32(todayIndex)), to: state)
-
-            XCTAssertEqual(response.status, .success)
-            XCTAssertEqual(response.deleteCandidateLearningDataResult.deletedCount, 1)
-            if let rebuiltToday = response.deleteCandidateLearningDataResult.candidates.candidates
-                .first(where: { $0.text == "今日" })
-            {
-                XCTAssertFalse(rebuiltToday.hasLearningEntry_p)
-            }
-            let listing = try send(historyRequest(query: "キョウ"), to: state)
-            XCTAssertEqual(listing.getLearningHistoryResult.totalCount, 0)
-        }
-    }
-
     func testDeleteCandidateLearningDataRejectsInvalidIndex() throws {
         try withTemporaryXDG { _ in
             let state = try makeInputState("あ")

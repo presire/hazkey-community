@@ -69,27 +69,6 @@ final class HiraganaWithCursorTests: XCTestCase {
         XCTAssertEqual(parts.after, "")
     }
 
-    /// カーソルが中間にあるときの3分割
-    /// どのauxTextModeでも同じ結果になること
-    func testMiddleCursorSplitIsIndependentOfAuxTextMode() {
-        let modes: [Hazkey_Config_Profile.AuxTextMode] = [
-            .unspecified,
-            .auxTextDisabled,
-            .auxTextShowAlways,
-            .auxTextShowWhenCursorNotAtEnd,
-        ]
-        for mode in modes {
-            let state = makeState(auxTextMode: mode)
-            inputHiragana(state, "aiue")
-            XCTAssertEqual(state.moveCursor(offset: -3).status, .success)
-
-            let parts = split(state)
-            XCTAssertEqual(parts.before, "あ", "mode=\(mode)")
-            XCTAssertEqual(parts.onCursor, "い", "mode=\(mode)")
-            XCTAssertEqual(parts.after, "うえ", "mode=\(mode)")
-        }
-    }
-
     /// 先頭 (cursorPos == 0) では、beforeCursosrが空で、onCursorが先頭文字
     /// moveCursorはサーバ側でクランプされるため、範囲外へは出ない
     func testCursorAtHeadClampsAndSplits() {

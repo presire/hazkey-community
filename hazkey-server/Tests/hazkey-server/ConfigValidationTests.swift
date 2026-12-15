@@ -59,32 +59,35 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertTrue(enabledOptions.halfWidthKanaCandidate)
     }
 
-    /// 半角カタカナのoptionalフィールドがない旧プロファイルは既定の有効値を明示する
-    func testNormalizeProfileEnablesMissingHalfwidthKatakanaSetting() throws {
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.specialConversionMode.clearHalfwidthKatakana()
-
-        let normalized = try HazkeyServerConfig.normalizeProfile(profile)
-
-        XCTAssertTrue(normalized.specialConversionMode.hasHalfwidthKatakana)
-        XCTAssertTrue(normalized.specialConversionMode.halfwidthKatakana)
-    }
-
     /// 安全に解釈できないenum値と数値を永続化前に拒否する
     func testNormalizeProfileRejectsUnknownEnumAndInvalidNumericValues() {
-        var unknownEnum = HazkeyServerConfig.genDefaultConfig()
-        unknownEnum.autoConvertMode = .UNRECOGNIZED(99)
-        var invalidNumber = HazkeyServerConfig.genDefaultConfig()
-        invalidNumber.zenzaiInferLimit = 101
-        var zeroKeepaliveSeconds = HazkeyServerConfig.genDefaultConfig()
-        zeroKeepaliveSeconds.zenzaiGpuKeepaliveSeconds = 0
-        var tooLongKeepaliveSeconds = HazkeyServerConfig.genDefaultConfig()
-        tooLongKeepaliveSeconds.zenzaiGpuKeepaliveSeconds = 61
+        let enumRows: [(name: String, mutate: (inout Hazkey_Config_Profile) -> Void)] = [
+            ("autoConvertMode", { $0.autoConvertMode = .UNRECOGNIZED(99) }),
+            ("candidateDigitKeyAction", { $0.candidateDigitKeyAction = .UNRECOGNIZED(99) }),
+            ("keypadInputMode", { $0.keypadInputMode = .UNRECOGNIZED(99) }),
+        ]
+        for row in enumRows {
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            row.mutate(&profile)
+            XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile), row.name) { error in
+                guard case ConfigError.unrecognizedEnum(let field, let raw) = error else {
+                    return XCTFail("Unexpected error for \(row.name): \(error)")
+                }
+                XCTAssertEqual(field, row.name)
+                XCTAssertEqual(raw, 99)
+            }
+        }
 
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(unknownEnum))
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(invalidNumber))
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(zeroKeepaliveSeconds))
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(tooLongKeepaliveSeconds))
+        let numericRows: [(name: String, mutate: (inout Hazkey_Config_Profile) -> Void)] = [
+            ("zenzaiInferLimit", { $0.zenzaiInferLimit = 101 }),
+            ("zenzaiGpuKeepaliveSeconds=0", { $0.zenzaiGpuKeepaliveSeconds = 0 }),
+            ("zenzaiGpuKeepaliveSeconds=61", { $0.zenzaiGpuKeepaliveSeconds = 61 }),
+        ]
+        for row in numericRows {
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            row.mutate(&profile)
+            XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile), row.name)
+        }
     }
 
     /// UIの両端を含む数値の上下限を保持し、空のSetConfigリストは拒否する
@@ -300,152 +303,384 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertTrue(HazkeyServerConfig.requestRichCandidates(for: profile, isSuggestion: false))
     }
 
-    /// 拡張絵文字は既定で有効になり、明示的な無効化は保持される
-    func testExtendedEmojiDefaultsAndExplicitValues() throws {
+    // MARK: - 項目別の欠落補完・保存往復・旧設定互換
+
+    /// 欠落・未指定フィールドを既定値で補い、明示した有効・無効・空値を保持する
+    func testNormalizeProfileDefaultsMissingFieldsAndPreservesExplicitValues() throws {
         let factory = HazkeyServerConfig.genDefaultConfig()
         XCTAssertTrue(factory.specialConversionMode.extendedEmoji)
         XCTAssertTrue(factory.extendedEmojiEffective)
 
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.specialConversionMode.clearExtendedEmoji()
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        XCTAssertTrue(normalizedMissing.specialConversionMode.hasExtendedEmoji)
-        XCTAssertTrue(normalizedMissing.specialConversionMode.extendedEmoji)
-        XCTAssertTrue(normalizedMissing.extendedEmojiEffective)
+        var missingRightContext = HazkeyServerConfig.genDefaultConfig()
+        missingRightContext.clearZenzaiRightContext()
+        XCTAssertFalse(missingRightContext.hasZenzaiRightContext)
+        XCTAssertFalse(missingRightContext.zenzaiRightContextEffective)
 
-        var disabled = HazkeyServerConfig.genDefaultConfig()
-        disabled.specialConversionMode.extendedEmoji = false
-        let normalizedDisabled = try HazkeyServerConfig.normalizeProfile(disabled)
-        XCTAssertTrue(normalizedDisabled.specialConversionMode.hasExtendedEmoji)
-        XCTAssertFalse(normalizedDisabled.specialConversionMode.extendedEmoji)
-        XCTAssertFalse(normalizedDisabled.extendedEmojiEffective)
-    }
-
-    /// 住所辞書・工学用語辞書・誤字訂正は欠落時に無効が既定となり、明示値は保持される
-    func testNormalizeProfileDefaultsMissingFeatureFlagsAndPreservesExplicitValues() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearUseAddressDictionary()
-        missing.clearUseEngineeringDictionary()
-        missing.clearUseTypoCorrection()
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let missingFlags: [(name: String, has: Bool, value: Bool, effective: Bool)] = [
-            ("address", normalizedMissing.hasUseAddressDictionary,
-             normalizedMissing.useAddressDictionary, normalizedMissing.useAddressDictionaryEffective),
-            ("engineering", normalizedMissing.hasUseEngineeringDictionary,
-             normalizedMissing.useEngineeringDictionary, normalizedMissing.useEngineeringDictionaryEffective),
-            ("typo", normalizedMissing.hasUseTypoCorrection,
-             normalizedMissing.useTypoCorrection, normalizedMissing.useTypoCorrectionEffective),
+        let rows: [(
+            name: String,
+            mutate: (inout Hazkey_Config_Profile) -> Void,
+            verify: (Hazkey_Config_Profile) -> Void
+        )] = [
+            (
+                "missing halfwidthKatakana",
+                { $0.specialConversionMode.clearHalfwidthKatakana() },
+                {
+                    XCTAssertTrue($0.specialConversionMode.hasHalfwidthKatakana)
+                    XCTAssertTrue($0.specialConversionMode.halfwidthKatakana)
+                }
+            ),
+            (
+                "missing extendedEmoji",
+                { $0.specialConversionMode.clearExtendedEmoji() },
+                {
+                    XCTAssertTrue($0.specialConversionMode.hasExtendedEmoji)
+                    XCTAssertTrue($0.specialConversionMode.extendedEmoji)
+                    XCTAssertTrue($0.extendedEmojiEffective)
+                }
+            ),
+            (
+                "disabled extendedEmoji",
+                { $0.specialConversionMode.extendedEmoji = false },
+                {
+                    XCTAssertTrue($0.specialConversionMode.hasExtendedEmoji)
+                    XCTAssertFalse($0.specialConversionMode.extendedEmoji)
+                    XCTAssertFalse($0.extendedEmojiEffective)
+                }
+            ),
+            (
+                "missing feature flags",
+                {
+                    $0.clearUseAddressDictionary()
+                    $0.clearUseEngineeringDictionary()
+                    $0.clearUseTypoCorrection()
+                },
+                {
+                    XCTAssertTrue($0.hasUseAddressDictionary)
+                    XCTAssertFalse($0.useAddressDictionary)
+                    XCTAssertFalse($0.useAddressDictionaryEffective)
+                    XCTAssertTrue($0.hasUseEngineeringDictionary)
+                    XCTAssertFalse($0.useEngineeringDictionary)
+                    XCTAssertFalse($0.useEngineeringDictionaryEffective)
+                    XCTAssertTrue($0.hasUseTypoCorrection)
+                    XCTAssertFalse($0.useTypoCorrection)
+                    XCTAssertFalse($0.useTypoCorrectionEffective)
+                }
+            ),
+            (
+                "enabled feature flags",
+                {
+                    $0.useAddressDictionary = true
+                    $0.useEngineeringDictionary = true
+                    $0.useTypoCorrection = true
+                },
+                {
+                    XCTAssertTrue($0.useAddressDictionary)
+                    XCTAssertTrue($0.useAddressDictionaryEffective)
+                    XCTAssertTrue($0.useEngineeringDictionary)
+                    XCTAssertTrue($0.useEngineeringDictionaryEffective)
+                    XCTAssertTrue($0.useTypoCorrection)
+                    XCTAssertTrue($0.useTypoCorrectionEffective)
+                }
+            ),
+            (
+                "disabled addressDictionary",
+                { $0.useAddressDictionary = false },
+                {
+                    XCTAssertTrue($0.hasUseAddressDictionary)
+                    XCTAssertFalse($0.useAddressDictionary)
+                    XCTAssertFalse($0.useAddressDictionaryEffective)
+                }
+            ),
+            (
+                "missing zenzaiRightContext",
+                { $0.clearZenzaiRightContext() },
+                {
+                    XCTAssertTrue($0.hasZenzaiRightContext)
+                    XCTAssertFalse($0.zenzaiRightContext)
+                    XCTAssertFalse($0.zenzaiRightContextEffective)
+                }
+            ),
+            (
+                "enabled zenzaiRightContext",
+                { $0.zenzaiRightContext = true },
+                {
+                    XCTAssertTrue($0.zenzaiRightContext)
+                    XCTAssertTrue($0.zenzaiRightContextEffective)
+                }
+            ),
+            (
+                "missing zenzaiAlignmentSeparator",
+                { $0.clearZenzaiAlignmentSeparator() },
+                {
+                    XCTAssertTrue($0.hasZenzaiAlignmentSeparator)
+                    XCTAssertFalse($0.zenzaiAlignmentSeparator)
+                }
+            ),
+            (
+                "enabled zenzaiAlignmentSeparator",
+                { $0.zenzaiAlignmentSeparator = true },
+                {
+                    XCTAssertTrue($0.zenzaiAlignmentSeparator)
+                    XCTAssertTrue($0.zenzaiAlignmentSeparatorEffective)
+                }
+            ),
+            (
+                "missing zenzaiCpuTiledMatmul",
+                { $0.clearZenzaiCpuTiledMatmul() },
+                {
+                    XCTAssertTrue($0.hasZenzaiCpuTiledMatmul)
+                    XCTAssertFalse($0.zenzaiCpuTiledMatmulEffective)
+                }
+            ),
+            (
+                "enabled zenzaiCpuTiledMatmul",
+                { $0.zenzaiCpuTiledMatmul = true },
+                { XCTAssertTrue($0.zenzaiCpuTiledMatmulEffective) }
+            ),
+            (
+                "missing candidateDigitKeyAction",
+                { $0.clearCandidateDigitKeyAction() },
+                {
+                    XCTAssertTrue($0.hasCandidateDigitKeyAction)
+                    XCTAssertEqual($0.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
+                }
+            ),
+            (
+                "unspecified candidateDigitKeyAction",
+                { $0.candidateDigitKeyAction = .unspecified },
+                { XCTAssertEqual($0.candidateDigitKeyAction, .candidateDigitSelectAndCommit) }
+            ),
+            (
+                "moveCursor candidateDigitKeyAction",
+                { $0.candidateDigitKeyAction = .candidateDigitMoveCursor },
+                { XCTAssertEqual($0.candidateDigitKeyAction, .candidateDigitMoveCursor) }
+            ),
+            (
+                "missing keypadInputMode",
+                { $0.clearKeypadInputMode() },
+                {
+                    XCTAssertTrue($0.hasKeypadInputMode)
+                    XCTAssertEqual($0.keypadInputMode, .keypadInputPassthrough)
+                    XCTAssertEqual($0.keypadInputModeEffective, .keypadInputPassthrough)
+                }
+            ),
+            (
+                "unspecified keypadInputMode",
+                { $0.keypadInputMode = .unspecified },
+                { XCTAssertEqual($0.keypadInputMode, .keypadInputPassthrough) }
+            ),
+            (
+                "halfwidth keypadInputMode",
+                { $0.keypadInputMode = .keypadInputHalfwidth },
+                {
+                    XCTAssertTrue($0.hasKeypadInputMode)
+                    XCTAssertEqual($0.keypadInputMode, .keypadInputHalfwidth)
+                    XCTAssertEqual($0.keypadInputModeEffective, .keypadInputHalfwidth)
+                }
+            ),
+            (
+                "fullwidth keypadInputMode",
+                { $0.keypadInputMode = .keypadInputFullwidth },
+                {
+                    XCTAssertTrue($0.hasKeypadInputMode)
+                    XCTAssertEqual($0.keypadInputMode, .keypadInputFullwidth)
+                    XCTAssertEqual($0.keypadInputModeEffective, .keypadInputFullwidth)
+                }
+            ),
+            (
+                "missing postalCodeConversion",
+                { $0.clearUsePostalCodeConversion() },
+                {
+                    XCTAssertTrue($0.hasUsePostalCodeConversion)
+                    XCTAssertFalse($0.usePostalCodeConversion)
+                    XCTAssertFalse($0.usePostalCodeConversionEffective)
+                }
+            ),
+            (
+                "enabled postalCodeConversion",
+                { $0.usePostalCodeConversion = true },
+                {
+                    XCTAssertTrue($0.usePostalCodeConversion)
+                    XCTAssertTrue($0.usePostalCodeConversionEffective)
+                }
+            ),
+            (
+                "missing symbol conversion",
+                { $0.specialConversionMode.clearSymbol() },
+                {
+                    XCTAssertTrue($0.specialConversionMode.hasSymbol)
+                    XCTAssertFalse($0.specialConversionMode.symbol)
+                    XCTAssertFalse($0.symbolConversionEffective)
+                }
+            ),
+            (
+                "missing specialConversionMode",
+                { $0.clearSpecialConversionMode() },
+                {
+                    XCTAssertTrue($0.hasSpecialConversionMode)
+                    XCTAssertTrue($0.specialConversionMode.hasSymbol)
+                    XCTAssertFalse($0.specialConversionMode.symbol)
+                    XCTAssertFalse($0.symbolConversionEffective)
+                }
+            ),
+            (
+                "enabled symbol conversion",
+                { $0.specialConversionMode.symbol = true },
+                {
+                    XCTAssertTrue($0.specialConversionMode.symbol)
+                    XCTAssertTrue($0.symbolConversionEffective)
+                }
+            ),
+            (
+                "missing undoCommitHotkey",
+                { $0.clearUndoCommitHotkey() },
+                { XCTAssertEqual($0.undoCommitHotkey, "Control+Alt+U") }
+            ),
+            (
+                "empty undoCommitHotkey",
+                { $0.undoCommitHotkey = "" },
+                {
+                    XCTAssertTrue($0.hasUndoCommitHotkey)
+                    XCTAssertEqual($0.undoCommitHotkey, "")
+                }
+            ),
         ]
-        for flag in missingFlags {
-            XCTAssertTrue(flag.has, flag.name)
-            XCTAssertFalse(flag.value, flag.name)
-            XCTAssertFalse(flag.effective, flag.name)
-        }
-
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.useAddressDictionary = true
-        enabled.useEngineeringDictionary = true
-        enabled.useTypoCorrection = true
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-        let enabledFlags: [(name: String, value: Bool, effective: Bool)] = [
-            ("address", normalizedEnabled.useAddressDictionary, normalizedEnabled.useAddressDictionaryEffective),
-            ("engineering", normalizedEnabled.useEngineeringDictionary,
-             normalizedEnabled.useEngineeringDictionaryEffective),
-            ("typo", normalizedEnabled.useTypoCorrection, normalizedEnabled.useTypoCorrectionEffective),
-        ]
-        for flag in enabledFlags {
-            XCTAssertTrue(flag.value, flag.name)
-            XCTAssertTrue(flag.effective, flag.name)
-        }
-
-        var disabled = HazkeyServerConfig.genDefaultConfig()
-        disabled.useAddressDictionary = false
-        let normalizedDisabled = try HazkeyServerConfig.normalizeProfile(disabled)
-        XCTAssertTrue(normalizedDisabled.hasUseAddressDictionary)
-        XCTAssertFalse(normalizedDisabled.useAddressDictionary)
-        XCTAssertFalse(normalizedDisabled.useAddressDictionaryEffective)
-    }
-
-    // MARK: - 右文脈
-
-    /// 右文脈は欠落時に無効が既定となり、明示的な有効化は保持される
-    func testNormalizeProfileDefaultsMissingZenzaiRightContextAndPreservesExplicitTrue() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearZenzaiRightContext()
-        XCTAssertFalse(missing.hasZenzaiRightContext)
-        XCTAssertFalse(missing.zenzaiRightContextEffective)
-
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.zenzaiRightContext = true
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-
-        XCTAssertTrue(normalizedMissing.hasZenzaiRightContext)
-        XCTAssertFalse(normalizedMissing.zenzaiRightContext)
-        XCTAssertFalse(normalizedMissing.zenzaiRightContextEffective)
-        XCTAssertTrue(normalizedEnabled.zenzaiRightContext)
-        XCTAssertTrue(normalizedEnabled.zenzaiRightContextEffective)
-    }
-
-    /// 右文脈の明示的な有効化は保存と読み直しの往復後も保持される
-    func testSavedZenzaiRightContextSurvivesReload() throws {
-        try withSandbox {
+        for row in rows {
             var profile = HazkeyServerConfig.genDefaultConfig()
-            profile.zenzaiRightContext = true
-            let reloaded = try saveAndReload([profile])
-
-            XCTAssertTrue(reloaded.hasZenzaiRightContext)
-            XCTAssertTrue(reloaded.zenzaiRightContext)
-            XCTAssertTrue(reloaded.zenzaiRightContextEffective)
+            row.mutate(&profile)
+            let normalized = try HazkeyServerConfig.normalizeProfile(profile)
+            row.verify(normalized)
         }
     }
 
-    /// 右文脈フィールドを持たない旧config.jsonは例外なく読み込め、右文脈は無効へ縮退する
-    func testDecodingLegacyConfigWithoutZenzaiRightContextYieldsFalseWithoutError() throws {
+    /// 明示した設定値は保存と読み直しの往復後も保持される
+    func testSavedProfileSettingsSurviveReload() throws {
+        let rows: [(
+            name: String,
+            mutate: (inout Hazkey_Config_Profile) -> Void,
+            verify: (Hazkey_Config_Profile) -> Void
+        )] = [
+            (
+                "zenzaiRightContext=true",
+                { $0.zenzaiRightContext = true },
+                {
+                    XCTAssertTrue($0.hasZenzaiRightContext)
+                    XCTAssertTrue($0.zenzaiRightContext)
+                    XCTAssertTrue($0.zenzaiRightContextEffective)
+                }
+            ),
+            (
+                "zenzaiAlignmentSeparator=true",
+                { $0.zenzaiAlignmentSeparator = true },
+                {
+                    XCTAssertTrue($0.hasZenzaiAlignmentSeparator)
+                    XCTAssertTrue($0.zenzaiAlignmentSeparator)
+                    XCTAssertTrue($0.zenzaiAlignmentSeparatorEffective)
+                }
+            ),
+            (
+                "candidateDigitMoveCursor",
+                { $0.candidateDigitKeyAction = .candidateDigitMoveCursor },
+                {
+                    XCTAssertTrue($0.hasCandidateDigitKeyAction)
+                    XCTAssertEqual($0.candidateDigitKeyAction, .candidateDigitMoveCursor)
+                }
+            ),
+            (
+                "keypadInputHalfwidth",
+                { $0.keypadInputMode = .keypadInputHalfwidth },
+                {
+                    XCTAssertTrue($0.hasKeypadInputMode)
+                    XCTAssertEqual($0.keypadInputMode, .keypadInputHalfwidth)
+                }
+            ),
+            (
+                "keypadInputFullwidth",
+                { $0.keypadInputMode = .keypadInputFullwidth },
+                {
+                    XCTAssertTrue($0.hasKeypadInputMode)
+                    XCTAssertEqual($0.keypadInputMode, .keypadInputFullwidth)
+                }
+            ),
+            (
+                "postalAndSymbol=true",
+                {
+                    $0.usePostalCodeConversion = true
+                    $0.specialConversionMode.symbol = true
+                },
+                {
+                    XCTAssertTrue($0.hasUsePostalCodeConversion)
+                    XCTAssertTrue($0.usePostalCodeConversion)
+                    XCTAssertTrue($0.usePostalCodeConversionEffective)
+                    XCTAssertTrue($0.specialConversionMode.hasSymbol)
+                    XCTAssertTrue($0.specialConversionMode.symbol)
+                    XCTAssertTrue($0.symbolConversionEffective)
+                }
+            ),
+            (
+                "postalAndSymbol=false",
+                {
+                    $0.usePostalCodeConversion = false
+                    $0.specialConversionMode.symbol = false
+                },
+                {
+                    XCTAssertTrue($0.hasUsePostalCodeConversion)
+                    XCTAssertFalse($0.usePostalCodeConversion)
+                    XCTAssertFalse($0.usePostalCodeConversionEffective)
+                    XCTAssertTrue($0.specialConversionMode.hasSymbol)
+                    XCTAssertFalse($0.specialConversionMode.symbol)
+                    XCTAssertFalse($0.symbolConversionEffective)
+                }
+            ),
+        ]
         try withSandbox {
-            try writeLegacyConfig()
-            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-            XCTAssertEqual(profile.profileName, "Legacy")
-            XCTAssertFalse(profile.zenzaiRightContext)
-            XCTAssertFalse(profile.zenzaiRightContextEffective)
+            for row in rows {
+                var profile = HazkeyServerConfig.genDefaultConfig()
+                row.mutate(&profile)
+                let reloaded = try saveAndReload([profile])
+                row.verify(reloaded)
+            }
         }
     }
 
-    // MARK: - アラインメント区切り
-
-    /// アラインメント区切りは欠落時に無効が既定となり、明示的な有効化は保持される
-    func testNormalizeProfileDefaultsMissingZenzaiAlignmentSeparatorAndPreservesExplicitTrue() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearZenzaiAlignmentSeparator()
-
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.zenzaiAlignmentSeparator = true
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-
-        XCTAssertTrue(normalizedMissing.hasZenzaiAlignmentSeparator)
-        XCTAssertFalse(normalizedMissing.zenzaiAlignmentSeparator)
-        XCTAssertTrue(normalizedEnabled.zenzaiAlignmentSeparator)
-        XCTAssertTrue(normalizedEnabled.zenzaiAlignmentSeparatorEffective)
+    /// 新規フィールドを持たない旧config.jsonは例外なく読み込め、既定値へ縮退する
+    func testDecodingLegacyConfigAppliesFallbackDefaults() throws {
+        let rows: [(name: String, json: String, verify: (Hazkey_Config_Profile) -> Void)] = [
+            (
+                "minimal legacy",
+                #"[{"profileName": "Legacy", "unknownFutureField": 42}]"#,
+                {
+                    XCTAssertEqual($0.profileName, "Legacy")
+                    XCTAssertFalse($0.zenzaiRightContext)
+                    XCTAssertFalse($0.zenzaiRightContextEffective)
+                    XCTAssertFalse($0.zenzaiAlignmentSeparatorEffective)
+                    XCTAssertEqual($0.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
+                    XCTAssertTrue($0.hasKeypadInputMode)
+                    XCTAssertEqual($0.keypadInputMode, .keypadInputPassthrough)
+                }
+            ),
+            (
+                "legacy with specialConversionMode",
+                #"[{"profileName": "Legacy", "unknownFutureField": 42, "specialConversionMode": {"extendedEmoji": true}}]"#,
+                {
+                    XCTAssertEqual($0.profileName, "Legacy")
+                    XCTAssertFalse($0.usePostalCodeConversionEffective)
+                    XCTAssertFalse($0.symbolConversionEffective)
+                }
+            ),
+        ]
+        try withSandbox {
+            let directory = HazkeyServerConfig.getConfigDirectory()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for row in rows {
+                try Data(row.json.utf8).write(to: directory.appendingPathComponent("config.json"))
+                let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first, row.name)
+                row.verify(profile)
+            }
+        }
     }
 
-    /// CPUのタイル化行列積は欠落時に無効が既定となり、明示的な有効化は保持される
-    func testNormalizeProfileDefaultsMissingZenzaiCpuTiledMatmulAndPreservesExplicitTrue() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearZenzaiCpuTiledMatmul()
-        var enabled = HazkeyServerConfig.genDefaultConfig()
-        enabled.zenzaiCpuTiledMatmul = true
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedEnabled = try HazkeyServerConfig.normalizeProfile(enabled)
-
-        XCTAssertTrue(normalizedMissing.hasZenzaiCpuTiledMatmul)
-        XCTAssertFalse(normalizedMissing.zenzaiCpuTiledMatmulEffective)
-        XCTAssertTrue(normalizedEnabled.zenzaiCpuTiledMatmulEffective)
-    }
+    // MARK: - スリープ防止の間隔
 
     /// GPUのスリープ防止を無効にしても明示的な間隔は保持される
     ///
@@ -474,238 +709,6 @@ final class ConfigValidationTests: XCTestCase {
 
         profile.clearZenzaiGpuKeepaliveSeconds()
         XCTAssertEqual(profile.zenzaiGpuKeepaliveSecondsEffective, 3)
-    }
-
-    /// アラインメント区切りの明示的な有効化は保存と読み直しの往復後も保持される
-    func testSavedZenzaiAlignmentSeparatorSurvivesReload() throws {
-        try withSandbox {
-            var profile = HazkeyServerConfig.genDefaultConfig()
-            profile.zenzaiAlignmentSeparator = true
-            let reloaded = try saveAndReload([profile])
-
-            XCTAssertTrue(reloaded.hasZenzaiAlignmentSeparator)
-            XCTAssertTrue(reloaded.zenzaiAlignmentSeparator)
-            XCTAssertTrue(reloaded.zenzaiAlignmentSeparatorEffective)
-        }
-    }
-
-    /// アラインメント区切りフィールドを持たない旧config.jsonは例外なく読み込み、区切りを無効へ縮退する
-    func testDecodingLegacyConfigWithoutZenzaiAlignmentSeparatorYieldsFalseWithoutError() throws {
-        try withSandbox {
-            try writeLegacyConfig()
-            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-            XCTAssertEqual(profile.profileName, "Legacy")
-            XCTAssertFalse(profile.zenzaiAlignmentSeparatorEffective)
-        }
-    }
-
-    // MARK: - 候補選択中の数字キー
-
-    /// 数字キーの動作は欠落と未指定が既定の選択して確定になり、明示したカーソル移動は保持される
-    func testNormalizeProfileDefaultsMissingAndUnspecifiedCandidateDigitKeyActionAndPreservesMoveCursor() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearCandidateDigitKeyAction()
-        var unspecified = HazkeyServerConfig.genDefaultConfig()
-        unspecified.candidateDigitKeyAction = .unspecified
-        var moveCursor = HazkeyServerConfig.genDefaultConfig()
-        moveCursor.candidateDigitKeyAction = .candidateDigitMoveCursor
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedUnspecified = try HazkeyServerConfig.normalizeProfile(unspecified)
-        let normalizedMoveCursor = try HazkeyServerConfig.normalizeProfile(moveCursor)
-
-        XCTAssertTrue(normalizedMissing.hasCandidateDigitKeyAction)
-        XCTAssertEqual(normalizedMissing.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
-        XCTAssertEqual(normalizedUnspecified.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
-        XCTAssertEqual(normalizedMoveCursor.candidateDigitKeyAction, .candidateDigitMoveCursor)
-    }
-
-    /// 未知の数字キー動作は項目名つきで拒否する
-    func testNormalizeProfileRejectsUnrecognizedCandidateDigitKeyAction() {
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.candidateDigitKeyAction = .UNRECOGNIZED(99)
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile)) { error in
-            guard case ConfigError.unrecognizedEnum(let field, let raw) = error else {
-                return XCTFail("Unexpected error: \(error)")
-            }
-            XCTAssertEqual(field, "candidateDigitKeyAction")
-            XCTAssertEqual(raw, 99)
-        }
-    }
-
-    /// カーソル移動の選択は保存と読み直しの往復後も保持される
-    func testSavedCandidateDigitMoveCursorSurvivesReload() throws {
-        try withSandbox {
-            var profile = HazkeyServerConfig.genDefaultConfig()
-            profile.candidateDigitKeyAction = .candidateDigitMoveCursor
-            let reloaded = try saveAndReload([profile])
-
-            XCTAssertTrue(reloaded.hasCandidateDigitKeyAction)
-            XCTAssertEqual(reloaded.candidateDigitKeyAction, .candidateDigitMoveCursor)
-        }
-    }
-
-    /// 数字キー動作を持たない旧config.jsonは選択して確定へ縮退する
-    func testDecodingLegacyConfigWithoutCandidateDigitKeyActionSelectsAndCommits() throws {
-        try withSandbox {
-            try writeLegacyConfig()
-            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-            XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
-        }
-    }
-
-    // MARK: - テンキー入力
-
-    /// テンキー入力は欠落と未指定がIME素通りになり、半角・全角は実効値を含めて保持される
-    func testNormalizeProfileDefaultsMissingAndUnspecifiedKeypadInputModeAndPreservesExplicitValues() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearKeypadInputMode()
-        var unspecified = HazkeyServerConfig.genDefaultConfig()
-        unspecified.keypadInputMode = .unspecified
-        var halfwidth = HazkeyServerConfig.genDefaultConfig()
-        halfwidth.keypadInputMode = .keypadInputHalfwidth
-        var fullwidth = HazkeyServerConfig.genDefaultConfig()
-        fullwidth.keypadInputMode = .keypadInputFullwidth
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        let normalizedUnspecified = try HazkeyServerConfig.normalizeProfile(unspecified)
-
-        XCTAssertTrue(normalizedMissing.hasKeypadInputMode)
-        XCTAssertEqual(normalizedMissing.keypadInputMode, .keypadInputPassthrough)
-        XCTAssertEqual(normalizedMissing.keypadInputModeEffective, .keypadInputPassthrough)
-        XCTAssertEqual(normalizedUnspecified.keypadInputMode, .keypadInputPassthrough)
-
-        let explicit: [(mode: Hazkey_Config_Profile.KeypadInputMode, raw: Hazkey_Config_Profile)] = [
-            (.keypadInputHalfwidth, halfwidth), (.keypadInputFullwidth, fullwidth),
-        ]
-        for row in explicit {
-            let normalized = try HazkeyServerConfig.normalizeProfile(row.raw)
-            XCTAssertTrue(normalized.hasKeypadInputMode)
-            XCTAssertEqual(normalized.keypadInputMode, row.mode)
-            XCTAssertEqual(normalized.keypadInputModeEffective, row.mode)
-        }
-    }
-
-    /// 未知のテンキー入力は項目名つきで拒否する
-    func testNormalizeProfileRejectsUnrecognizedKeypadInputMode() {
-        var profile = HazkeyServerConfig.genDefaultConfig()
-        profile.keypadInputMode = .UNRECOGNIZED(99)
-        XCTAssertThrowsError(try HazkeyServerConfig.normalizeProfile(profile)) { error in
-            guard case ConfigError.unrecognizedEnum(let field, let raw) = error else {
-                return XCTFail("Unexpected error: \(error)")
-            }
-            XCTAssertEqual(field, "keypadInputMode")
-            XCTAssertEqual(raw, 99)
-        }
-    }
-
-    /// 半角と全角のテンキー入力は保存と読み直しの往復後も保持される
-    func testSavedKeypadInputModesSurviveReload() throws {
-        try withSandbox {
-            for mode in [Hazkey_Config_Profile.KeypadInputMode.keypadInputHalfwidth, .keypadInputFullwidth] {
-                var profile = HazkeyServerConfig.genDefaultConfig()
-                profile.keypadInputMode = mode
-                let reloaded = try saveAndReload([profile])
-
-                XCTAssertTrue(reloaded.hasKeypadInputMode)
-                XCTAssertEqual(reloaded.keypadInputMode, mode)
-            }
-        }
-    }
-
-    /// テンキー入力を持たない旧config.jsonはIME素通りへ縮退する
-    func testDecodingLegacyConfigWithoutKeypadInputModePassesThroughKeymap() throws {
-        try withSandbox {
-            try writeLegacyConfig()
-            let profile = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-
-            XCTAssertTrue(profile.hasKeypadInputMode)
-            XCTAssertEqual(profile.keypadInputMode, .keypadInputPassthrough)
-        }
-    }
-
-    // MARK: - 郵便番号変換と記号変換
-
-    /// 郵便番号変換と記号変換は欠落時に無効で、有効化と無効化の往復を保持し、旧config.jsonでは無効へ縮退する
-    func testPostalAndSymbolConversionDefaultsAndPersistence() throws {
-        var missingPostal = HazkeyServerConfig.genDefaultConfig()
-        missingPostal.clearUsePostalCodeConversion()
-        var missingSymbol = HazkeyServerConfig.genDefaultConfig()
-        missingSymbol.specialConversionMode.clearSymbol()
-        var missingMode = HazkeyServerConfig.genDefaultConfig()
-        missingMode.clearSpecialConversionMode()
-
-        let normalizedPostal = try HazkeyServerConfig.normalizeProfile(missingPostal)
-        XCTAssertTrue(normalizedPostal.hasUsePostalCodeConversion)
-        XCTAssertFalse(normalizedPostal.usePostalCodeConversion)
-        XCTAssertFalse(normalizedPostal.usePostalCodeConversionEffective)
-
-        let normalizedSymbol = try HazkeyServerConfig.normalizeProfile(missingSymbol)
-        XCTAssertTrue(normalizedSymbol.specialConversionMode.hasSymbol)
-        XCTAssertFalse(normalizedSymbol.specialConversionMode.symbol)
-        XCTAssertFalse(normalizedSymbol.symbolConversionEffective)
-
-        let normalizedMode = try HazkeyServerConfig.normalizeProfile(missingMode)
-        XCTAssertTrue(normalizedMode.hasSpecialConversionMode)
-        XCTAssertTrue(normalizedMode.specialConversionMode.hasSymbol)
-        XCTAssertFalse(normalizedMode.specialConversionMode.symbol)
-        XCTAssertFalse(normalizedMode.symbolConversionEffective)
-
-        var postal = HazkeyServerConfig.genDefaultConfig()
-        postal.usePostalCodeConversion = true
-        var symbol = HazkeyServerConfig.genDefaultConfig()
-        symbol.specialConversionMode.symbol = true
-        let normalizedPostalOn = try HazkeyServerConfig.normalizeProfile(postal)
-        let normalizedSymbolOn = try HazkeyServerConfig.normalizeProfile(symbol)
-        XCTAssertTrue(normalizedPostalOn.usePostalCodeConversion)
-        XCTAssertTrue(normalizedPostalOn.usePostalCodeConversionEffective)
-        XCTAssertTrue(normalizedSymbolOn.specialConversionMode.symbol)
-        XCTAssertTrue(normalizedSymbolOn.symbolConversionEffective)
-
-        try withSandbox {
-            for value in [true, false] {
-                var saved = HazkeyServerConfig.genDefaultConfig()
-                saved.usePostalCodeConversion = value
-                saved.specialConversionMode.symbol = value
-                let reloaded = try saveAndReload([saved])
-                XCTAssertTrue(reloaded.hasUsePostalCodeConversion)
-                XCTAssertEqual(reloaded.usePostalCodeConversion, value)
-                XCTAssertEqual(reloaded.usePostalCodeConversionEffective, value)
-                XCTAssertTrue(reloaded.specialConversionMode.hasSymbol)
-                XCTAssertEqual(reloaded.specialConversionMode.symbol, value)
-                XCTAssertEqual(reloaded.symbolConversionEffective, value)
-            }
-
-            try FileManager.default.createDirectory(
-                at: HazkeyServerConfig.getConfigDirectory(), withIntermediateDirectories: true)
-            try Data("""
-                [{"profileName": "Legacy", "unknownFutureField": 42,
-                  "specialConversionMode": {"extendedEmoji": true}}]
-                """.utf8).write(
-                to: HazkeyServerConfig.getConfigDirectory().appendingPathComponent("config.json"))
-            let legacy = try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-            XCTAssertFalse(legacy.usePostalCodeConversionEffective)
-            XCTAssertFalse(legacy.symbolConversionEffective)
-        }
-    }
-
-    // MARK: - 確定取消
-
-    /// 確定取消のホットキーは欠落時に既定値が入り、明示した空文字列は無効として保持される
-    func testNormalizeProfileDefaultsMissingUndoCommitHotkeyAndPreservesEmpty() throws {
-        var missing = HazkeyServerConfig.genDefaultConfig()
-        missing.clearUndoCommitHotkey()
-
-        let normalizedMissing = try HazkeyServerConfig.normalizeProfile(missing)
-        XCTAssertEqual(normalizedMissing.undoCommitHotkey, "Control+Alt+U")
-
-        var empty = HazkeyServerConfig.genDefaultConfig()
-        empty.undoCommitHotkey = ""
-        let normalizedEmpty = try HazkeyServerConfig.normalizeProfile(empty)
-        XCTAssertTrue(normalizedEmpty.hasUndoCommitHotkey)
-        XCTAssertEqual(normalizedEmpty.undoCommitHotkey, "")
     }
 
     // MARK: - ヘルパー
@@ -814,14 +817,6 @@ final class ConfigValidationTests: XCTestCase {
         let config = HazkeyServerConfig()
         try config.saveConfig(profiles)
         return try XCTUnwrap(HazkeyServerConfig.loadConfig().first)
-    }
-
-    private func writeLegacyConfig() throws {
-        let directory = HazkeyServerConfig.getConfigDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data("""
-            [{"profileName": "Legacy", "unknownFutureField": 42}]
-            """.utf8).write(to: directory.appendingPathComponent("config.json"))
     }
 
     private static func zenzaiWeightURL<T>(of mode: T) -> URL? {

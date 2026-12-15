@@ -79,10 +79,6 @@ class ZenzaiDownloadValidationTest : public QObject {
     void testOpenVerifiedModelDirectoryModes();
     /** @brief 一時ファイルが0600で作られ、symlinkを置き換え、親参照を含む名前を拒否することを検証する */
     void testCreatePrivateTemporaryFileIsOwnerOnlyAndReplacesSymlink();
-    /** @brief 古い一時ファイルのsymlinkを辿らず、確定先へ書いた内容がリンク先へ漏れないことを検証する */
-    void testFinalizeDoesNotFollowStaleTmpSymlink();
-    /** @brief 非ストリーミングの確定でも保存先symlinkを拒否し、緩い権限は締め直すことを検証する */
-    void testFinalizeModelDownloadRejectsUnsafeDirectory();
     /** @brief サイズ上限の判定入力を用意する */
     void testDownloadSizeLimit_data();
     /** @brief 既知サイズと未知サイズそれぞれの受信上限を検証する */
@@ -484,52 +480,6 @@ void ZenzaiDownloadValidationTest::testCreatePrivateTemporaryFileIsOwnerOnlyAndR
     QCOMPARE(createPrivateTemporaryFile(directoryFd, QStringLiteral(".."), &error), -1);
     ::close(fd);
     ::close(directoryFd);
-}
-
-void ZenzaiDownloadValidationTest::testFinalizeDoesNotFollowStaleTmpSymlink() {
-    const QString path = modelPath("symlinked-tmp");
-    const QString victim = tempDir_.path() + "/victim.txt";
-    const QByteArray victimData("must stay untouched");
-    writeFile(victim, victimData);
-    QVERIFY(QDir().mkpath(modelDirectory()));
-    QVERIFY(QFile::link(victim, path + ".tmp"));
-
-    const QByteArray body("verified");
-    const ModelDownloadValidation validation =
-        validateModelDownload(body, body.size(), sha256(body));
-    QVERIFY(finalizeModelDownload(path, body, validation));
-    QCOMPARE(readFile(path), body);
-    QCOMPARE(readFile(victim), victimData);
-    QVERIFY(!QFileInfo(path).isSymLink());
-}
-
-void ZenzaiDownloadValidationTest::testFinalizeModelDownloadRejectsUnsafeDirectory() {
-    const QString realDirectory = tempDir_.path() + "/real-target";
-    const QString linkedDirectory = tempDir_.path() + "/linked-target";
-    QVERIFY(QDir().mkpath(realDirectory));
-    QVERIFY(::chmod(QFile::encodeName(realDirectory).constData(), 0700) == 0);
-    QVERIFY(QFile::link(realDirectory, linkedDirectory));
-
-    const QByteArray body("verified");
-    QString error;
-    QVERIFY(!finalizeModelDownload(linkedDirectory + "/linked.gguf", body,
-                                   validateModelDownload(body, body.size(), sha256(body)),
-                                   &error));
-    QVERIFY(!error.isEmpty());
-    QVERIFY(!QFile::exists(realDirectory + "/linked.gguf"));
-
-    // 書込権限の緩いディレクトリは、権限を外した上で保存する
-    const QString looseDirectory = tempDir_.path() + "/loose-target";
-    QVERIFY(QDir().mkpath(looseDirectory));
-    QVERIFY(::chmod(QFile::encodeName(looseDirectory).constData(), 0777) == 0);
-    QVERIFY2(finalizeModelDownload(looseDirectory + "/loose.gguf", body,
-                                   validateModelDownload(body, body.size(), sha256(body)),
-                                   &error),
-             qPrintable(error));
-    QCOMPARE(readFile(looseDirectory + "/loose.gguf"), body);
-    QCOMPARE(QFileInfo(looseDirectory).permissions() &
-                 (QFileDevice::WriteGroup | QFileDevice::WriteOther),
-             QFileDevice::Permissions());
 }
 
 void ZenzaiDownloadValidationTest::testDownloadSizeLimit_data() {

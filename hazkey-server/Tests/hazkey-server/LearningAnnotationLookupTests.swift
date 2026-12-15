@@ -393,9 +393,7 @@ final class LearningAnnotationLookupTests: XCTestCase {
 
     // MARK: - 削除の往復確認
 
-    /// [削除可]と表示された候補は実際に削除でき、削除後に取り直した候補では注釈が消える
-    ///
-    /// 既存の削除テストは応答に載る再構築済みペイロードまでしか見ないので、再照会の経路はここでしか固定されない
+    /// [削除可]と表示された候補は実際に削除でき、再構築候補と削除後に取り直した候補の両方で注釈が消える
     func testAnnotatedCandidateDeleteRoundTripRemovesAnnotationOnRequery() throws {
         try withTemporaryXDG { _ in
             let state = HazkeyServerState()
@@ -404,6 +402,7 @@ final class LearningAnnotationLookupTests: XCTestCase {
             let result = try candidates(for: "きょう", in: state)
             let index = try XCTUnwrap(result.candidates.firstIndex { $0.text == "今日" })
             XCTAssertTrue(result.candidates[index].hasLearningEntry_p)
+            XCTAssertTrue(result.candidates.contains { !$0.hasLearningEntry_p })
 
             let response = try send(
                 .with {
@@ -413,6 +412,9 @@ final class LearningAnnotationLookupTests: XCTestCase {
 
             XCTAssertEqual(response.status, .success)
             XCTAssertGreaterThan(response.deleteCandidateLearningDataResult.deletedCount, 0)
+            let rebuilt = response.deleteCandidateLearningDataResult.candidates
+            XCTAssertFalse(rebuilt.candidates.isEmpty)
+            XCTAssertEqual(annotated("今日", in: rebuilt), false)
             XCTAssertEqual(try historyCount(in: state), 0)
             XCTAssertEqual(annotated("今日", in: try candidates(for: "きょう", in: state)), false)
         }

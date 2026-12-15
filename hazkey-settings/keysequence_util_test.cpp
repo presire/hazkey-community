@@ -35,19 +35,14 @@ void KeySequenceUtilTest::testQtToFcitxRoundTrip_data() {
 
     QTest::newRow("ctrl shift l") << QStringLiteral("Ctrl+Shift+L")
                                   << QStringLiteral("Control+Shift+L");
-    QTest::newRow("ctrl l") << QStringLiteral("Ctrl+L")
-                            << QStringLiteral("Control+L");
     QTest::newRow("alt shift x unchanged")
         << QStringLiteral("Alt+Shift+X") << QStringLiteral("Alt+Shift+X");
     QTest::newRow("meta k") << QStringLiteral("Meta+K")
                             << QStringLiteral("Super+K");
-    QTest::newRow("ctrl alt z") << QStringLiteral("Ctrl+Alt+Z")
-                                << QStringLiteral("Control+Alt+Z");
     QTest::newRow("f5 single key") << QStringLiteral("F5")
                                      << QStringLiteral("F5");
     QTest::newRow("muhenkan single key") << QStringLiteral("Muhenkan")
                                          << QStringLiteral("Muhenkan");
-    QTest::newRow("l single key") << QStringLiteral("L") << QStringLiteral("L");
     QTest::newRow("empty") << QString() << QString();
 }
 

@@ -71,25 +71,7 @@ final class UserDictionaryReloadThrottleTests: XCTestCase {
         }
     }
 
-    /// (b) スロットル間隔内の2回目呼び出しは、ファイル内容とmtimeが変わっていても再statせずfalseを返し、キャッシュ済みエントリを保持する
-    func testSecondCallWithinThrottleIntervalDoesNotRestat() throws {
-        try withTemporaryXDG { root in
-            try writeUserDictionary("はし\t橋\n", root: root)
-            let dictionary = UserDictionary()
-            XCTAssertTrue(dictionary.reloadIfNeeded())
-            XCTAssertEqual(dictionary.count, 1)
-
-            // mtimeを明示的に変更して書く (内容も増える)。
-            try writeUserDictionary(
-                "はし\t橋\nねこ\t猫\n", root: root,
-                modificationDate: Date(timeIntervalSince1970: 1_700_000_000))
-
-            XCTAssertFalse(dictionary.reloadIfNeeded())
-            XCTAssertEqual(dictionary.count, 1)
-        }
-    }
-
-    /// (c) "force: true"はスロットルを迂回し、間隔内でも変更を検出してtrueを返す
+    /// (b) スロットル間隔内の通常呼び出しは再statせずfalseを返し、"force: true"は迂回して変更を検出する
     func testForceReloadBypassesThrottleAndDetectsChange() throws {
         try withTemporaryXDG { root in
             try writeUserDictionary("はし\t橋\n", root: root)

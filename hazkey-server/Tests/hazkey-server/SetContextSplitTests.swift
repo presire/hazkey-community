@@ -17,25 +17,21 @@ final class SetContextSplitTests: HazkeyTestCase {
         HazkeyServerState(shared: shared)
     }
 
-    func testAsciiTextSplitsAtAnchor() {
-        let shared = makeShared()
-        let state = makeState(shared: shared)
-        defer { state.close() }
+    /// ASCIIとかなの文字列をanchorで左右に分ける
+    func testTextSplitsAtAnchor() {
+        let rows: [(text: String, anchor: Int, left: String, right: String)] = [
+            ("abcdef", 3, "abc", "def"),
+            ("あいうえお", 3, "あいう", "えお"),
+        ]
+        for row in rows {
+            let shared = makeShared()
+            let state = makeState(shared: shared)
+            defer { state.close() }
 
-        XCTAssertEqual(state.setContext(surroundingText: "abcdef", anchorIndex: 3).status, .success)
-        XCTAssertEqual(state.zenzaiLeftContext, "abc")
-        XCTAssertEqual(state.zenzaiRightContext, "def")
-    }
-
-    /// (b) かな文字列をanchorで左右に分ける
-    func testHiraganaTextSplitsAtAnchor() {
-        let shared = makeShared()
-        let state = makeState(shared: shared)
-        defer { state.close() }
-
-        XCTAssertEqual(state.setContext(surroundingText: "あいうえお", anchorIndex: 3).status, .success)
-        XCTAssertEqual(state.zenzaiLeftContext, "あいう")
-        XCTAssertEqual(state.zenzaiRightContext, "えお")
+            XCTAssertEqual(state.setContext(surroundingText: row.text, anchorIndex: row.anchor).status, .success, row.text)
+            XCTAssertEqual(state.zenzaiLeftContext, row.left, row.text)
+            XCTAssertEqual(state.zenzaiRightContext, row.right, row.text)
+        }
     }
 
     /// (c) ZWJ家族絵文字の直後でも分割位置がずれない

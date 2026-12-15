@@ -13,7 +13,7 @@ final class VerbConjugatorTests: XCTestCase {
             ("する", 583),
             ("かく", 679),
             ("かう", 802),
-            ("はしる", 619),
+            ("はしる", 619), // 一段/五段-るの既知の曖昧さ (直前がイ段のため一段へ寄る)
             ("おきる", 619),
             ("たべる", 619),
             ("みる", 619),
@@ -30,13 +30,6 @@ final class VerbConjugatorTests: XCTestCase {
         for row in rows {
             XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: row.reading), row.cid, row.reading)
         }
-    }
-
-    /// はしるは直前のかながイ段のため一段と誤分類される既知の曖昧性を持つ
-    ///
-    /// 一段と五段の区別は読みだけでは決まらず、この推定は一段へ寄る
-    func testDetectHashiru() {
-        XCTAssertEqual(VerbConjugator.detectBaseCid(hiraganaReading: "はしる"), 619)
     }
 
     /// 推定した品詞の活用形を展開し、形態数と基本形のCIDを確認する

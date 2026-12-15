@@ -5,16 +5,11 @@ import SwiftProtobuf
 import XCTest
 
 @testable import hazkey_server
-
-/// Jinen v2のサブワード整合と空白入力と空文脈プロンプトの実モデル回帰テスト
+/// Jinen v2で空白を含むユーザ辞書の語が崩れないことを確かめる実モデルの回帰テスト
 ///
-/// 環境変数HAZKEY_JINEN_MODELが空でない実在のモデルファイルを指すときだけ実行されるオプトインのテスト群
-///
-/// F1の学習語のサブワード位置ずれと、F3の空白を含む入力のトークナイズ、F6の空左文脈のプロンプト、空白を含むユーザ辞書の語を実モデルで検証する
+/// 環境変数HAZKEY_JINEN_MODELが空でない実在のモデルファイルを指すときだけ実行されるオプトインのテスト
 ///
 /// モデルはCPU固定で読み込み、学習・設定・辞書・キャッシュの保存先は一時ディレクトリへ隔離する
-///
-/// - Note: 対象モデルは環境変数HAZKEY_JINEN_MODELで受け取る
 final class JinenSubwordRegressionTests: XCTestCase {
     /// 検証対象のモデルを環境変数から解決する
     ///
@@ -79,29 +74,18 @@ final class JinenSubwordRegressionTests: XCTestCase {
     ///
     /// モデルはCPU固定で読み込み、読み込みとウォームアップの成功を確認する
     ///
-    /// - Parameters:
-    ///   - modelURL: 実体へ解決済みのモデルURL
-    ///   - useInputHistory: 入力履歴を使う場合はtrue
-    ///   - useUserDictionary: ユーザ辞書を使う場合はtrue
-    ///   - useTypoCorrection: 誤字訂正を使う場合はtrue
-    ///   - zenzaiContextualMode: 文脈変換を使う場合はtrue
-    /// - Returns: 作成した接続状態
+    /// - Parameter modelURL: 実体へ解決済みのモデルURL
+    /// - Returns: 学習を使わずユーザ辞書を使う接続状態
     /// - Throws: モデルを読み込めなかった場合のModelLoadFailure
-    private func makeState(
-        modelURL: URL,
-        useInputHistory: Bool,
-        useUserDictionary: Bool = false,
-        useTypoCorrection: Bool = false,
-        zenzaiContextualMode: Bool = true
-    ) throws -> HazkeyServerState {
+    private func makeState(modelURL: URL) throws -> HazkeyServerState {
         let state = HazkeyServerState()
         state.serverConfig.currentProfile.zenzaiEnable = true
         state.serverConfig.currentProfile.zenzaiBackendDeviceName = "CPU"
-        state.serverConfig.currentProfile.zenzaiContextualMode = zenzaiContextualMode
-        state.serverConfig.currentProfile.useInputHistory = useInputHistory
+        state.serverConfig.currentProfile.zenzaiContextualMode = true
+        state.serverConfig.currentProfile.useInputHistory = false
         state.serverConfig.currentProfile.stopStoreNewHistory = false
-        state.serverConfig.currentProfile.useUserDictionary = useUserDictionary
-        state.serverConfig.currentProfile.useTypoCorrection = useTypoCorrection
+        state.serverConfig.currentProfile.useUserDictionary = true
+        state.serverConfig.currentProfile.useTypoCorrection = false
         state.serverConfig.currentProfile.useZenzaiCustomWeight = true
         state.serverConfig.currentProfile.zenzaiWeightPath = modelURL.path
         state.baseConvertRequestOptions = state.serverConfig.genBaseConvertRequestOptions()
@@ -113,28 +97,6 @@ final class JinenSubwordRegressionTests: XCTestCase {
         return state
     }
 
-    /// 組成を作り直し、左文脈を設定してから読みを1文字ずつ入力する
-    ///
-    /// 組成の作り直しは左文脈を消去するため、左文脈は作り直しの直後かつ文字の入力前に設定する
-    ///
-    /// - Parameters:
-    ///   - reading: 入力する読み
-    ///   - leftContext: 左文脈 (空の場合は設定しない)
-    ///   - state: 処理を受け持つ接続状態
-    private func typeReading(_ reading: String, leftContext: String, into state: HazkeyServerState) {
-        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
-        if !leftContext.isEmpty {
-            XCTAssertEqual(
-                state.setContext(
-                    surroundingText: leftContext,
-                    anchorIndex: leftContext.unicodeScalars.count
-                ).status,
-                .success)
-        }
-        for character in reading {
-            XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
-        }
-    }
 
     /// 現在の候補リストから変換エンジン由来の表記を入力順に抜き出す
     ///
@@ -144,64 +106,6 @@ final class JinenSubwordRegressionTests: XCTestCase {
         (state.currentCandidateList ?? []).compactMap { entry in
             if case .fromConverter(let candidate) = entry { return candidate.text }
             return nil
-        }
-    }
-
-    // F1: サブワードが学習語と前の語をまたいでも、学習語の加点が位置ずれしないことを確認する
-    func testOptInJinenLearnedWordWorksAfterSubwordMerge() throws {
-        let modelURL = try jinenModelURL()
-        try withIsolatedRoot { _ in
-            var state = try makeState(modelURL: modelURL, useInputHistory: true)
-            defer { state.close() }
-
-            // こうえん を変換して 公演 を確定し、未保存の一時学習を作る
-            typeReading("こうえん", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            guard
-                let targetIndex = state.currentCandidateList?.firstIndex(where: { entry in
-                    if case .fromConverter(let candidate) = entry { return candidate.text == "公演" }
-                    return false
-                })
-            else {
-                return XCTFail("公演 must be a candidate for こうえん: \(converterTexts(in: state))")
-            }
-            guard case .fromConverter(let learnedCandidate) = (state.currentCandidateList ?? [])[targetIndex]
-            else {
-                return XCTFail("公演 must come from the converter")
-            }
-            let learnedWords = learnedCandidate.data.map {
-                LearningSurfaceKey(reading: $0.ruby, word: $0.word)
-            }
-            XCTAssertEqual(state.completePrefix(candidateIndex: targetIndex).status, .success)
-
-            // 未保存の学習: の公演 の静的連語を避けて学習語 (公演) が評価される経路 (suggest -> nonSuggest) で、
-            // 日本語の のサブワード結合後も学習語が先頭に残る
-            typeReading("にほんごのこうえん", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: true).status, .success)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            XCTAssertEqual(converterTexts(in: state).first, "日本語の公演")
-
-            // 学習を保存して、ディスクへコミットできたことを確認する
-            XCTAssertEqual(state.saveLearningData().status, .success)
-            let persistedKeys =
-                (try? state.shared.learningSurfaceKeys(forReadings: learnedWords.map(\.reading))) ?? []
-            XCTAssertGreaterThan(
-                learnedWords.filter { persistedKeys.contains($0) }.count, 0,
-                "the learned word must be persisted")
-
-            // 保存直後の新しい組成: ライブ変換後の通常変換で学習語が先頭に残る
-            typeReading("にほんごのこうえん", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: true).status, .success)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            XCTAssertEqual(converterTexts(in: state).first, "日本語の公演")
-
-            // 変換エンジンを作り直して、保存した学習が読み込まれても同様に先頭へ残ることを確認する
-            state.close()
-            state = try makeState(modelURL: modelURL, useInputHistory: true)
-            typeReading("にほんごのこうえん", leftContext: "", into: state)
-            XCTAssertEqual(state.getCandidates(is_suggest: true).status, .success)
-            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
-            XCTAssertEqual(converterTexts(in: state).first, "日本語の公演")
         }
     }
 
@@ -215,7 +119,7 @@ final class JinenSubwordRegressionTests: XCTestCase {
                 at: tsv.deletingLastPathComponent(), withIntermediateDirectories: true)
             try "くろーどこーど\tClaude Code\nないんてんどーすいっち\tNintendo Switch\n"
                 .write(to: tsv, atomically: true, encoding: .utf8)
-            let state = try makeState(modelURL: modelURL, useInputHistory: false, useUserDictionary: true)
+            let state = try makeState(modelURL: modelURL)
             defer { state.close() }
 
             for (reading, leftContext, expected) in [

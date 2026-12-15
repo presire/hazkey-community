@@ -26,20 +26,6 @@ final class UserDictionaryTrailingRomanTests: HazkeyTestCase {
             """.write(to: tsv, atomically: true, encoding: .utf8)
     }
 
-    /// テスト中に差し替え、終了時に元へ戻す環境変数の一覧
-    ///
-    /// XDG系の変数で設定・学習データの保存先を一時ディレクトリへ隔離し、HAZKEY_DICTIONARYでシステム辞書の場所を指定する
-    private let environmentVariables = [
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_STATE_HOME",
-        "HAZKEY_DICTIONARY",
-    ]
-    /// 差し替える前の環境変数の値 (未設定の変数はnil)
-    /// テストごとに作成する一時ディレクトリ (終了時に削除する)
-
     /// テスト環境の準備に失敗した場合のエラー
     /// 一時ディレクトリと環境変数を準備し、ユーザ辞書を書き出す
     ///

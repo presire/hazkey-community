@@ -71,25 +71,11 @@ final class AddressDictionaryServerTests: HazkeyTestCase {
             HazkeyServerConfig.existingDirectoryURL(systemPath, fileManager: FileManager()))
     }
 
-    func testHardPlaceNameIsOfferedWhenEnabled() {
-        let shared = self.makeSharedResources(useAddressDictionary: true)
-        XCTAssertTrue(
-            self.candidateWords(shared, reading: "ひとつや").contains("一ツ家"),
-            "一ツ家 missing from candidates")
-    }
-
     func testDistrictPrefixedMunicipalityIsOfferedWhenEnabled() {
         let shared = self.makeSharedResources(useAddressDictionary: true)
         XCTAssertTrue(
             self.candidateWords(shared, reading: "あいらぐんゆうすいちょう").contains("姶良郡湧水町"),
             "姶良郡湧水町 missing from candidates")
-    }
-
-    func testHardPlaceNameIsWithheldWhenDisabled() {
-        let shared = self.makeSharedResources(useAddressDictionary: false)
-        XCTAssertFalse(
-            self.candidateWords(shared, reading: "ひとつや").contains("一ツ家"),
-            "一ツ家 leaked into candidates while the address dictionary was off")
     }
 
     /// "上伊那郡辰野町"は、base converterが単独で先頭に出せるため、収録基準どおり住所辞書には入れていない

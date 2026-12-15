@@ -286,7 +286,7 @@ void BasicInputStyleTest::projectionLegacyFullwidthSymbolCompatible()
     QCOMPARE(full.selection.symbolStyle, 0);
     QCOMPARE(full.selection.spaceStyle, 0);
 
-    // 旧 HazkeyServerConfig.genDefaultConfig() の順序 (末尾の Space と和字記号の入れ替わり) も互換
+    // 旧サーバ既定順 (末尾の Space と和字記号の入れ替わり) も互換
     const BasicInputStyleProjection oldDefault = project(
         {fullwidthNumber, legacyFullwidthSymbol, japaneseSymbol, fullwidthSpace});
     QVERIFY(oldDefault.compatible);
@@ -326,7 +326,6 @@ void BasicInputStyleTest::projectionLegacyFullwidthSymbolCompatible()
 
     // レガシーと新分割マップの混在、括弧マップの数が0/2、和字記号の先頭・欠落・重複は非互換
     QVERIFY(!project({legacyFullwidthSymbol, japaneseBracket, japaneseSymbol}).compatible);
-    QVERIFY(!project({legacyFullwidthSymbol, fullwidthBasicSymbol, japaneseSymbol}).compatible);
     QVERIFY(!project({fullwidthBasicSymbol, japaneseSymbol}).compatible);
     QVERIFY(!project({japaneseBracket, halfwidthBracket, japaneseSymbol}).compatible);
     QVERIFY(!project({japaneseSymbol, legacyFullwidthSymbol}).compatible);

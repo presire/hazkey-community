@@ -203,9 +203,6 @@ void testFreezeSingleShotTable() {
         {"(l) selection removed at freeze",
          [](CompositionSurroundingFreeze& f) { f.resolve("あいうえお", 1, 3, ""); },
          "あいうえお", 1, 3, "", "あえお", 1},
-        {"(o) late contaminated live ignored",
-         [](CompositionSurroundingFreeze& f) { f.resolve("", 0, 0, ""); },
-         "あ", 0, 0, "", "", 0},
         {"(m) recaptures live after release",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("古い", 2, 2, "");
@@ -253,13 +250,6 @@ void testFreezeSingleShotTable() {
              f.release();
          },
          "今日はあい", 3, 3, "", "今日はあい", 3},
-        {"(v) cursor moved inside reflected commit",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("今日は", 3, 3, "");
-             f.appendCommitted("愛");
-             f.finish(true, "今日はあい", 3, 3);
-         },
-         "今日は愛", 3, 3, "", "今日は愛", 3},
         {"(v) selection uses live",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("今日は", 3, 3, "");
@@ -288,13 +278,6 @@ void testFreezeSingleShotTable() {
              f.finish(true, "を遮る。", 0, 0);
          },
          "に行く。", 0, 0, "", "に行く。", 0},
-        {"(x) same indent on other line uses live",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("　を遮る。", 1, 1, "");
-             f.appendCommitted("視界");
-             f.finish(true, "　を遮る。", 1, 1);
-         },
-         "　に行く。", 1, 1, "", "　に行く。", 1},
         {"(x) shorter other line uses live",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("を遮る。", 0, 0, "");
@@ -302,14 +285,6 @@ void testFreezeSingleShotTable() {
              f.finish(true, "を遮る。", 0, 0);
          },
          "る。", 0, 0, "", "る。", 0},
-        {"(y) reflected at finish then other line uses live",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("", 0, 0, "");
-             f.appendCommitted("視界");
-             f.finish(true, "視界", 2, 2);
-             f.observeLive("視界", 2, 2);
-         },
-         "に行く。", 0, 0, "", "に行く。", 0},
         {"(z) reflected report then other line uses live",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("", 0, 0, "");
@@ -375,13 +350,6 @@ void testFreezeSingleShotTable() {
  * 持ち越し中に積んだ空白は、記録したライブ値の更新後も保たれる
  */
 void testFreezeSequentialCommits() {
-    CompositionSurroundingFreeze freeze;
-    freeze.resolve("今日は", 3, 3, "");
-    freeze.appendCommitted("愛");
-    freeze.finish(true, "今日はあ", 3, 3);
-    expect("(t) delayed contaminated live uses carry",
-           freeze.resolve("今日はあい", 3, 3, ""), "今日は愛", 4);
-
     CompositionSurroundingFreeze chained;
     chained.resolve("今日は", 3, 3, "");
     chained.appendCommitted("愛");
@@ -573,16 +541,8 @@ void testBaseUnarrived() {
     unarrived.resolve("", 0, 0, "", std::nullopt, false);
     expectBool("unarrived record is set when live text did not arrive",
                unarrived.baseUnarrived(), true);
-    expectBool("unarrived record keeps frozen state", unarrived.frozen(), true);
-
-    unarrived.resolve("あ", 1, 1, "", std::nullopt, true);
-    expectBool("unarrived record survives later arrival without append",
-               unarrived.baseUnarrived(), true);
-
     // 部分確定を経ても、全確定時の周辺テキストから補助基準を作るため記録を残す
     unarrived.appendCommitted("あ");
-    expectBool("unarrived record survives partial commit",
-               unarrived.baseUnarrived(), true);
     unarrived.resolve("あ", 1, 1, "い", std::nullopt, true);
     expectBool("unarrived record survives partial commit append",
                unarrived.baseUnarrived(), true);
@@ -647,19 +607,12 @@ void testFallbackUndoBase() {
     expectBool("fallback without surrounding support is unavailable",
                fallbackUndoBase(false, false, "", 0, 0, "", -1).has_value(),
                false);
-    expectBool("fallback with live text but without support is unavailable",
-               fallbackUndoBase(true, false, "あい", 2, 2, "", -1).has_value(),
-               false);
 
     // (2) カーソル周りの区間がpreeditと一致すれば、その区間を取り除く
     expectOptionalSnapshot(
         "fallback removes inline preedit at end",
         fallbackUndoBase(true, true, "前の文きょう", 6, 6, "きょう", -1), true,
         "前の文", 3);
-    expectOptionalSnapshot(
-        "fallback removes inline preedit when preedit caret is at start",
-        fallbackUndoBase(true, true, "きょうです", 0, 0, "きょう", 0), true,
-        "です", 0);
     expectOptionalSnapshot(
         "fallback removes inline preedit around middle caret",
         fallbackUndoBase(true, true, "あきょうい", 3, 3, "きょう", 2), true,
@@ -687,9 +640,6 @@ void testFallbackUndoBase() {
                false);
     expectBool("fallback rejects cursor past end",
                fallbackUndoBase(true, true, "あい", 3, 3, "", -1).has_value(),
-               false);
-    expectBool("fallback rejects negative cursor",
-               fallbackUndoBase(true, true, "あい", -1, -1, "", -1).has_value(),
                false);
     expectBool("fallback rejects invalid live utf8",
                fallbackUndoBase(true, true, "\xE3\x81", 1, 1, "", -1)

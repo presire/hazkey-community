@@ -43,7 +43,7 @@ const char* tr(const char* messageId) {
  *
  * @param localIndex ページ内でのローカル番号
  * @return 対応する選択ラベル (範囲外は空文字列)
- * @note HazkeyState::selectionLabelForIndex()と同じ内容だが、この描画層がロジック側クラスに依存しないようローカルに保持している
+ * @note 描画層がロジック側クラスに依存しないよう描画層内にローカルに保持している
  */
 std::string selectionLabelForIndex(int localIndex) {
     if (localIndex >= 0 && localIndex < kCandidateSelectionLabelCount - 1) {

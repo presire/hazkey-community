@@ -428,17 +428,6 @@ bool HazkeyState::isAltShiftSpaceOrTab(guint keyval, guint state) {
                (IBUS_MOD1_MASK | IBUS_SHIFT_MASK);
 }
 
-std::string HazkeyState::selectionLabelForIndex(int localIndex) {
-    if (localIndex >= 0 &&
-        localIndex < kCandidateSelectionLabelCount - 1) {
-        return std::to_string(localIndex + 1);
-    }
-    if (localIndex == kCandidateSelectionLabelCount - 1) {
-        return "0";
-    }
-    return "";
-}
-
 bool HazkeyState::capabilityIsAvailable(guint caps, bool capsKnown,
                                         guint capability) {
     return !capsKnown || (caps & capability) != 0;

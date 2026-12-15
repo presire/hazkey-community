@@ -457,16 +457,6 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     static bool isAltShiftSpaceOrTab(guint keyval, guint state);
 
     /**
-     * @brief 候補テーブル枠向けの数字ラベルを返す
-     *
-     * FcitxのdefaultSelectionKeysに対応し1から9と0だけにラベルを付けそれ以外の枠にはあえて付けない
-     *
-     * @param localIndex ページ内相対位置
-     * @return 枠に対応する数字ラベルで対象外は空文字列
-     */
-    static std::string selectionLabelForIndex(int localIndex);
-
-    /**
      * @brief IBusケーパビリティが利用可能かを判定する
      *
      * IBusがケーパビリティを報告する前は全ケーパビリティを利用可能扱いして従来挙動を保つ

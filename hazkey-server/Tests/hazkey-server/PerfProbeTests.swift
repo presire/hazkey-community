@@ -12,7 +12,9 @@ final class PerfProbeTests: XCTestCase {
         XCTAssertFalse(candidateEvents.isEmpty)
         for event in candidateEvents {
             XCTAssertEqual(event["zenzai"] as? String, "off")
-            XCTAssertNotNil(event["stages"] as? [String: Any])
+            let stages = try XCTUnwrap(event["stages"] as? [String: Any])
+            XCTAssertNotNil(stages["candidate_generation_ms"])
+            XCTAssertNil(stages["zenzai_inference_ms"])
         }
         try writeEvidence(named: "task-2-failure.txt", lines: run.rawLines)
     }
@@ -212,22 +214,6 @@ final class PerfProbeTests: XCTestCase {
             throw ProbeError.invalidEvidence
         }
         return object
-    }
-
-    private func counts(in events: [[String: Any]]) -> [String: Int] {
-        Dictionary(grouping: events, by: { $0["type"] as? String ?? "unknown" })
-            .mapValues(\.count)
-    }
-
-    private func countsJSON(in events: [[String: Any]]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: counts(in: events), options: [.sortedKeys])
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    private func candidateMarkers(in events: [[String: Any]]) -> [String] {
-        events.compactMap { event in
-            event["type"] as? String == "getCandidates" ? event["zenzai"] as? String : nil
-        }
     }
 
     private func writeEvidence(named name: String, lines: [String]) throws {
