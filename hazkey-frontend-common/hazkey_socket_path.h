@@ -36,7 +36,7 @@ inline std::string serverSocketPath(const std::string& runtimeDirectory,
 inline ServerSocketPath resolveServerSocketPath(const char* xdgRuntimeDir,
                                                 uid_t uid) {
     struct stat status {};
-    if (xdgRuntimeDir != nullptr && xdgRuntimeDir[0] != '\0' &&
+    if (xdgRuntimeDir != nullptr && xdgRuntimeDir[0] == '/' &&
         stat(xdgRuntimeDir, &status) == 0 && S_ISDIR(status.st_mode) &&
         status.st_uid == uid && (status.st_mode & 0077) == 0) {
         std::string path = serverSocketPath(xdgRuntimeDir, uid);

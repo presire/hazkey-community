@@ -136,8 +136,15 @@ CandidateLayoutHint HazkeyCandidateList::layoutHint() const {
     return CandidateLayoutHint::Vertical;
 }
 
-/// 一覧の先頭候補にカーソルを合わせる
-void HazkeyCandidateList::focus() { setGlobalCursorIndex(0); }
+/// 表示中のページの先頭候補にカーソルを合わせる (候補が無い場合は何もしない)
+void HazkeyCandidateList::focus() {
+    // 候補0件では基底クラスが例外を投げるため何もしない
+    if (totalSize() == 0) {
+        return;
+    }
+    // ページ0以外を表示中に全体位置0を指定するとcursorIndex()が-1になるため、表示中ページの先頭へ置く
+    setGlobalCursorIndex(pageSize() * currentPage());
+}
 
 /// ページ内位置の候補を型付きで返す
 const HazkeyCandidateWord& HazkeyCandidateList::getCandidate(

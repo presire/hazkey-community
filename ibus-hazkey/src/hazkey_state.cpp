@@ -1414,25 +1414,30 @@ void HazkeyState::handleLiveConvertToggle() {
     }
     updateLiveConvertProperty();
 
-    // 切り替え用のフィードバックはZenzaiヒントに合わせる
-    // 新モードは切り替えオフ時のDISABLED、切り替えオン時の復帰ONモード
-    // 空組成の早期リターンより前に表示し、ホットキーだけの押下でも変化を報告する
-    using M = hazkey::config::Profile_AutoConvertMode;
-    showTransientHint(
-        cachedAutoConvertMode_ ==
-                M::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED
-            ? tr("Live conversion disabled")
-            : tr("Live conversion enabled"));
-
     const std::string composingText = server_.getComposingText(
         hazkey::commands::GetComposingString_CharType_HIRAGANA, preeditText_);
     if (discardIfSecureInput()) {
         return;
     }
     if (composingText.empty()) {
-        return;
+        // 設定保存などでサーバ側の組成が消えた場合、古いpreedit・候補を残さない
+        // resetUiKeepPendingCommit()は一時ヒントも消すため、通知はその後に出す
+        if (!preeditText_.empty() || !candidates_.empty() || listVisible_) {
+            resetUiKeepPendingCommit();
+        }
+    } else {
+        showCandidateList(true);
     }
-    showCandidateList(true);
+
+    // 切り替え用のフィードバックはZenzaiヒントに合わせる
+    // 新モードは切り替えオフ時のDISABLED、切り替えオン時の復帰ONモード
+    // 組成が空でも表示し、ホットキーだけの押下でも変化を報告する
+    using M = hazkey::config::Profile_AutoConvertMode;
+    showTransientHint(
+        cachedAutoConvertMode_ ==
+                M::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED
+            ? tr("Live conversion disabled")
+            : tr("Live conversion enabled"));
 }
 
 void HazkeyState::handleZenzaiToggle() {

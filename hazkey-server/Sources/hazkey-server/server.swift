@@ -8,7 +8,7 @@ enum ServerRuntimeDirectory {
     }
 
     static func validatedXDGDirectory(environment: [String: String], uid: uid_t = getuid()) -> String? {
-        if let path = environment["XDG_RUNTIME_DIR"], !path.isEmpty {
+        if let path = environment["XDG_RUNTIME_DIR"], path.hasPrefix("/") {
             var info = stat()
             if stat(path, &info) == 0, isPrivateDirectory(info, uid: uid) { return path }
         }

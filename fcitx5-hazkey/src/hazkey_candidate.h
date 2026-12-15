@@ -148,7 +148,7 @@ class HazkeyCandidateList : public CommonCandidateList {
     /// 前ページへ移動して、先頭候補にカーソルを置く
     void prevPage();
 
-    /// 一覧の先頭候補にカーソルを置く
+    /// 表示中のページの先頭候補にカーソルを置く (候補が無い場合は何もしない)
     void focus();
 
     /// 一覧にカーソルがあるかを返す

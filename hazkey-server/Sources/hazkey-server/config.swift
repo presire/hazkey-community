@@ -647,6 +647,8 @@ class HazkeyServerConfig {
     ///
     /// 書き込み後に現設定とモデル状態を更新して、要求元接続の構成を作り直してリビジョンを加算する
     ///
+    /// 現在のプロファイルの[auto_convert_mode]だけが変わる保存のときは、要求元接続の組成を残し、候補リストだけを捨てる
+    ///
     /// - Parameters:
     ///   - newProfiles: 保存するプロファイル列
     ///   - state: 未保存の学習データを保存する接続 (nilの場合は保存しない)
@@ -678,6 +680,8 @@ class HazkeyServerConfig {
 
         try Self.writeNormalizedProfiles(normalizedProfiles)
 
+        // ライブ変換のトグルは[auto_convert_mode]だけを変えて保存し直すため、入力中の組成を残す
+        let changesOnlyAutoConvertMode = Self.changesOnlyCurrentAutoConvertMode(profiles, normalizedProfiles)
         profiles = normalizedProfiles
         gpuCrashRecoveryUnsaved = false
         guard let firstProfile = normalizedProfiles.first else {
@@ -693,13 +697,36 @@ class HazkeyServerConfig {
         zenzaiAvailable = !ggmlBackendDevices.isEmpty && zenzaiModelPath != nil
 
         if let state = state {
-            state.reinitializeConfiguration()
+            state.reinitializeConfiguration(preservingComposition: changesOnlyAutoConvertMode)
         }
 
         configRevision &+= 1
 
         // ニューラル変換を無効にした場合も次の推論を待たずに解除する
         applyGPUKeepalive()
+    }
+
+    /// 現在のプロファイル (先頭) の[auto_convert_mode]だけが変わったかを返す
+    ///
+    /// 先頭の[auto_convert_mode]が実際に変わり、先頭のそれ以外の項目と他の全プロファイルが同一のときだけtrueになる
+    ///
+    /// 同一内容の保存、非選択プロファイルの変更、件数や順序の違いはfalseになる
+    ///
+    /// - Parameters:
+    ///   - old: 保存前の正規化済みプロファイル列
+    ///   - new: 保存後の正規化済みプロファイル列
+    /// - Returns: 現在のプロファイルの[auto_convert_mode]だけが変わった場合はtrue
+    static func changesOnlyCurrentAutoConvertMode(
+        _ old: [Hazkey_Config_Profile], _ new: [Hazkey_Config_Profile]
+    ) -> Bool {
+        guard old.count == new.count, let oldFirst = old.first, let newFirst = new.first,
+            oldFirst.autoConvertMode != newFirst.autoConvertMode
+        else {
+            return false
+        }
+        var aligned = oldFirst
+        aligned.autoConvertMode = newFirst.autoConvertMode
+        return aligned == newFirst && old.dropFirst().elementsEqual(new.dropFirst())
     }
 
     /// 正規化済みプロファイル列をJSONへ変換して[config.json]へ書き込む

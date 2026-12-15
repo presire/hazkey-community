@@ -264,7 +264,7 @@ class ServerConnector {
     /**
      * @brief サーバのUNIXドメインソケットパスを組み立てる
      *
-     * 環境変数[XDG_RUNTIME_DIR]が空でなく、現在のユーザ専有 (所有者一致かつgroup/other権限なし) のディレクトリを指す場合はその配下を使う
+     * 環境変数[XDG_RUNTIME_DIR]が絶対パスで、現在のユーザ専有 (所有者一致かつgroup/other権限なし) のディレクトリを指す場合はその配下を使う
      * そうでなければ /tmp/hazkey-community-runtime-<uid> を使う
      * このディレクトリはGUIからは作成せず、存在しないか安全でない場合は接続しない
      *

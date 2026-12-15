@@ -265,6 +265,23 @@ void testCandidateListPagingSelection() {
     assert(unfocused.currentPage() == 1);
     assert(unfocused.cursorIndex() == -1);
     assert(!unfocused.focused());
+
+    // 候補0件では例外にせず何もしない
+    fcitx::HazkeyCandidateList empty(makeCandidates(0));
+    empty.setPageSize(5);
+    empty.focus();
+    assert(!empty.focused());
+    assert(empty.cursorIndex() == -1);
+
+    // 2ページ目を表示中のfocus()はそのページの先頭へカーソルを置く
+    fcitx::HazkeyCandidateList pageOne(makeCandidates(13));
+    pageOne.setPageSize(5);
+    pageOne.toPageable()->next();
+    assert(pageOne.currentPage() == 1);
+    pageOne.focus();
+    assert(pageOne.currentPage() == 1);
+    assert(pageOne.globalCursorIndex() == 5);
+    assert(pageOne.cursorIndex() == 0);
     std::cout << "[PASS] candidate list paging selection\n";
 }
 

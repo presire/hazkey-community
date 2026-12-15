@@ -42,6 +42,11 @@ final class ServerSecurityTests: XCTestCase {
         XCTAssertEqual(ServerRuntimeDirectory.select(environment: ["XDG_RUNTIME_DIR": ""]), fallback)
         XCTAssertEqual(chmod(root.path, 0o700), 0)
         XCTAssertEqual(ServerRuntimeDirectory.select(environment: ["XDG_RUNTIME_DIR": root.path]), root.path)
+        let relative = URL(fileURLWithPath: root.path).lastPathComponent
+        let originalDirectory = FileManager.default.currentDirectoryPath
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(root.deletingLastPathComponent().path))
+        defer { _ = FileManager.default.changeCurrentDirectoryPath(originalDirectory) }
+        XCTAssertEqual(ServerRuntimeDirectory.select(environment: ["XDG_RUNTIME_DIR": relative]), fallback)
         XCTAssertEqual(ServerRuntimeDirectory.select(environment: ["XDG_RUNTIME_DIR": root.path], uid: getuid() &+ 1),
                        "/tmp/hazkey-community-runtime-\(getuid() &+ 1)")
         XCTAssertEqual(chmod(root.path, 0o750), 0)

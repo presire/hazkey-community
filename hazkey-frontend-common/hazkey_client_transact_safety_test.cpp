@@ -116,6 +116,16 @@ void socketPathSelectionUsesTrustedRuntimeDirectories() {
     CHECK(trusted.path == hazkey::frontend::serverSocketPath(
                               trustedDirectory, uid));
 
+    // 相対パスは作業ディレクトリによって指す先が変わるため採用せず、フォールバックする
+    const auto originalDirectory = std::filesystem::current_path();
+    std::filesystem::current_path("/");
+    const std::string relativeTrusted = std::string(trustedDirectory).substr(1);
+    const auto relative = hazkey::frontend::resolveServerSocketPath(
+        relativeTrusted.c_str(), uid);
+    std::filesystem::current_path(originalDirectory);
+    CHECK(relative.usedFallback);
+    CHECK(relative.path == fallback.path);
+
     std::filesystem::remove_all(untrustedDirectory);
     std::filesystem::remove_all(trustedDirectory);
     std::cout << "[PASS] socket path selects only trusted runtime directories\n";

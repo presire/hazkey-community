@@ -155,7 +155,7 @@ std::string ServerConnector::getSocketPath() {
 
     std::string runtimeDir;
     const char* xdg_runtime_dir = std::getenv("XDG_RUNTIME_DIR");
-    if (xdg_runtime_dir && xdg_runtime_dir[0] != '\0' &&
+    if (xdg_runtime_dir && xdg_runtime_dir[0] == '/' &&
         isPrivateOwnDirectory(xdg_runtime_dir, true)) {
         runtimeDir = xdg_runtime_dir;
     } else {

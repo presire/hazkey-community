@@ -1028,6 +1028,12 @@ class SurroundingFakeServer {
         rightContext_ = enabled;
     }
 
+    /** @brief set_config時にサーバ側の組成を消すか設定する */
+    void setClearComposingOnSetConfig(bool clear) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clearComposingOnSetConfig_ = clear;
+    }
+
     void setRevision(uint64_t revision) {
         std::lock_guard<std::mutex> lock(mutex_);
         revision_ = revision;
@@ -1563,6 +1569,13 @@ class SurroundingFakeServer {
                 response.mutable_current_input_mode_info()->set_input_mode(
                     hazkey::commands::CurrentInputModeInfo_InputMode_NORMAL);
                 break;
+            case hazkey::RequestEnvelope::kSetConfig:
+                if (clearComposingOnSetConfig_) {
+                    pendingUndo_.reset();
+                    romaji_.clear();
+                    cursor_ = 0;
+                }
+                break;
             case hazkey::RequestEnvelope::kGetConfig: {
                 if (blockNextConfig_) {
                     blockNextConfig_ = false;
@@ -1646,6 +1659,7 @@ class SurroundingFakeServer {
     hazkey::config::Profile_AutoConvertMode autoConvertMode_ =
         hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS;  ///< プロファイルで返す自動変換モード
     bool emptyCandidates_ = false;                                    ///< 候補0件応答を強制するか
+    bool clearComposingOnSetConfig_ = false;                          ///< set_configで組成を消すか
     std::optional<std::string> liveTextOverride_;                     ///< live_textの上書き値
     std::optional<std::vector<std::pair<std::string, std::string>>>
         deletedCandidates_;                                           ///< 学習削除後に返す候補一覧
@@ -2201,6 +2215,11 @@ class EngineSignalRecorder {
         guint cursorPos = 0;         ///< 候補テーブルのカーソル位置
         bool cursorVisible = false;  ///< 候補カーソルがフォーカス表示か
     };
+    /** @brief UpdateAuxiliaryTextシグナルの受信内容 */
+    struct AuxiliaryTextSignal {
+        std::string text;     ///< 補助テキストの文字列
+        bool visible = false;  ///< 補助テキストを表示するか
+    };
     /** @brief 時系列で記録するUI系D-Busシグナルの種別 */
     enum class UiKind {
         Preedit,      ///< UpdatePreeditTextシグナル
@@ -2315,6 +2334,25 @@ class EngineSignalRecorder {
             std::lock_guard<std::mutex> lock(self->mutex_);
             ++self->hideLookupTableCount_;
             self->uiSignals_.push_back({UiKind::HideLookup, {}, {}});
+        } else if (g_strcmp0(member, "UpdateAuxiliaryText") == 0) {
+            AuxiliaryTextSignal signal;
+            GVariant* serialized = nullptr;
+            gboolean visible = FALSE;
+            g_variant_get(g_dbus_message_get_body(message), "(vb)", &serialized,
+                          &visible);
+            signal.visible = visible != FALSE;
+            if (serialized != nullptr) {
+                IBusSerializable* object = ibus_serializable_deserialize(serialized);
+                if (object != nullptr && IBUS_IS_TEXT(object)) {
+                    signal.text = ibus_text_get_text(IBUS_TEXT(object));
+                }
+                if (object != nullptr) {
+                    g_object_unref(object);
+                }
+                g_variant_unref(serialized);
+            }
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->auxiliaryTexts_.push_back(std::move(signal));
         } else if (g_strcmp0(member, "DeleteSurroundingText") == 0) {
             gint offset = 0;
             guint nchars = 0;
@@ -2385,6 +2423,12 @@ class EngineSignalRecorder {
         return uiSignals_;
     }
 
+    /** @brief 受信順に記録したUpdateAuxiliaryTextの一覧を返す */
+    std::vector<AuxiliaryTextSignal> auxiliaryTexts() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return auxiliaryTexts_;
+    }
+
    private:
     std::mutex mutex_;
     std::vector<Event> events_;
@@ -2396,6 +2440,7 @@ class EngineSignalRecorder {
     int hidePreeditCount_ = 0;       ///< HidePreeditTextの受信回数
     guint lastSyncBarrier_ = 0;      ///< 最後に受信したTestSyncBarrierの連番
     std::vector<UiSignal> uiSignals_;  ///< 受信順に記録したUI系シグナル列
+    std::vector<AuxiliaryTextSignal> auxiliaryTexts_;  ///< 受信順に記録した補助テキスト更新列
     std::vector<std::pair<gint, guint>> deleteSurroundings_;  ///< 受信したDeleteSurroundingTextの (offset, nchars) 一覧
 };
 
@@ -3826,6 +3871,89 @@ struct UndoWiringFixture {
 };
 
 /**
+ * @brief ライブ変換トグル時にサーバ側の組成が空へ消えた場合の古い表示の消去を検証する
+ *
+ * 設定保存でサーバが組成を捨てたとき、残ったpreeditと候補を消して入力状態を初期化し、確定を出さない
+ * 何も入力していない状態でのトグルでは余計なUI消去シグナルや確定を追加しないことを確認する
+ */
+void testLiveConvertToggleClearsStaleDisplayWhenCompositionEmpty() {
+    UndoWiringFixture fx;
+    fx.server->setSelectableCandidates(true);
+    fx.server->setClearComposingOnSetConfig(true);
+
+    auto displayState = [&fx]() {
+        std::optional<std::string> preedit;
+        bool lookup = false;
+        for (const auto& signal : fx.recorder.uiSignals()) {
+            switch (signal.kind) {
+                case EngineSignalRecorder::UiKind::Preedit:
+                    if (signal.preedit.visible && !signal.preedit.text.empty()) {
+                        preedit = signal.preedit.text;
+                    } else {
+                        preedit.reset();
+                    }
+                    break;
+                case EngineSignalRecorder::UiKind::HidePreedit:
+                    preedit.reset();
+                    break;
+                case EngineSignalRecorder::UiKind::Lookup:
+                    lookup = signal.lookup.visible;
+                    break;
+                case EngineSignalRecorder::UiKind::HideLookup:
+                    lookup = false;
+                    break;
+            }
+        }
+        return std::make_pair(preedit, lookup);
+    };
+
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_i, 31);
+    assert(pumpMainLoopUntil(
+        [&] {
+            const auto [preedit, lookup] = displayState();
+            return preedit.has_value() && *preedit == "愛" && lookup;
+        },
+        std::chrono::milliseconds(5000)));
+    fx.sync();
+    const auto [shownPreedit, shownLookup] = displayState();
+    assert(shownPreedit.has_value() && *shownPreedit == "愛");
+    assert(shownLookup);
+
+    const int commitsBefore = fx.recorder.commitTextCount();
+    assert(fx.pressAndRelease(IBUS_KEY_l, 46,
+                              IBUS_CONTROL_MASK | IBUS_SHIFT_MASK) == TRUE);
+    fx.sync();
+    assert(fx.server->romaji().empty());
+    assert(pumpMainLoopUntil(
+        [&] {
+            const auto [preedit, lookup] = displayState();
+            return !preedit.has_value() && !lookup;
+        },
+        std::chrono::milliseconds(5000)));
+    assert(fx.recorder.commitTextCount() == commitsBefore);
+    assert(pumpMainLoopUntil(
+        [&] {
+            const auto texts = fx.recorder.auxiliaryTexts();
+            return !texts.empty() && texts.back().visible &&
+                   texts.back().text.find("Live conversion") !=
+                       std::string::npos;
+        },
+        std::chrono::milliseconds(5000)));
+
+    const int hidePreeditBefore = fx.recorder.hidePreeditCount();
+    const int hideLookupBefore = fx.recorder.hideLookupTableCount();
+    assert(fx.pressAndRelease(IBUS_KEY_l, 46,
+                              IBUS_CONTROL_MASK | IBUS_SHIFT_MASK) == TRUE);
+    fx.sync();
+    assert(fx.server->romaji().empty());
+    assert(fx.recorder.hidePreeditCount() == hidePreeditBefore);
+    assert(fx.recorder.hideLookupTableCount() == hideLookupBefore);
+    assert(fx.recorder.commitTextCount() == commitsBefore);
+    std::cout << "[PASS] live-convert toggle clears stale display\n";
+}
+
+/**
  * @brief 確定取消の本線と、待機中に投入されたキー列の順序を検証する
  *
  * 全確定後、修飾キー単独押下では取消窓を消さないことを確認し、[Ctrl]+[Alt]+[U]で確定前の組成へ戻す
@@ -4194,6 +4322,7 @@ int main() {
     testKeypadInputWiring();
     testKeypadPassthroughCommitUiWiring();
     testPreeditCursorPositionUiWiring();
+    testLiveConvertToggleClearsStaleDisplayWhenCompositionEmpty();
     testUndoCommitRestoresAndSuppressesRepeat();
     testUndoCommitFallsBackToSingleCommitOnFailure();
     testUndoCommitGateAndFocusRaces();

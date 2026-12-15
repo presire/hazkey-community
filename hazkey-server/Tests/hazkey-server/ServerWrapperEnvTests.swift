@@ -162,6 +162,7 @@ final class ServerWrapperEnvTests: XCTestCase {
             "HAZKEY_G=1 # comment",
             "HAZKEY_A=2",
             "LD_PRELOAD=/nonexistent.so",
+            "XDG_RUNTIME_DIR=/tmp/hazkey-env-runtime",
             "HAZKEY_BAD=$(touch \(marker("CMD")))",
             "HAZKEY_BAD2=\"`touch \(marker("BACKTICK"))`\"",
             "touch \(marker("BARE"))",
@@ -188,6 +189,7 @@ final class ServerWrapperEnvTests: XCTestCase {
             XCTAssertEqual(env["HAZKEY_G"], "1", label)
             XCTAssertEqual(env["UID"], "5", label)
             XCTAssertNil(env["LD_PRELOAD"], label)
+            XCTAssertNil(env["XDG_RUNTIME_DIR"], label)
             XCTAssertNil(env["HAZKEY_BAD"], label)
             XCTAssertNil(env["HAZKEY_BAD2"], label)
             for name in ["hazkey_env_lineno", "hazkey_env_argc", "hazkey_env_value"] {

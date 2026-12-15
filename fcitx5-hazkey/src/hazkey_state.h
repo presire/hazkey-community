@@ -28,7 +28,7 @@ class HazkeyEngine;
  */
 class HazkeyState : public InputContextProperty {
    public:
-    /** @brief 入力状態を初期化して、サーバ側の組成を開始する
+    /** @brief 入力状態を構築する
      *  @param engine エンジンへの参照
      *  @param ic 対象の入力コンテキスト
      *  @note 引数の所有権は移さない

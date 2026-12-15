@@ -134,10 +134,11 @@ std::optional<hazkey::frontend::SurroundingSnapshot> fallbackUndoBaseFromLive(
 
 }  // namespace
 
-/** @brief 入力状態を初期化して、サーバ側の組成を開始する */
+/** @brief 入力状態を構築する */
 HazkeyState::HazkeyState(HazkeyEngine* engine, InputContext* ic)
     : engine_(engine), ic_(ic), preedit_(HazkeyPreedit(ic)) {
-    engine_->server().newComposingText();
+    // サーバ側の初期化はフォーカス取得時のactivate() → reset()で行う
+    // 入力欄は全て1つの接続を共有するため、ここで送ると、別の入力欄で入力中の組成が消える
 }
 
 /** @brief キーイベントが文字入力として扱えるか判定する */
@@ -886,6 +887,18 @@ void HazkeyState::handleLiveConvertToggle([[maybe_unused]] KeyEvent& event) {
     }
     clearLastCommitWindow();
 
+    auto composingText = engine_->server().getComposingText(hazkey::commands::GetComposingString_CharType_HIRAGANA, preedit_.text());
+    if (composingText.empty()) {
+        // 設定保存などでサーバ側の組成が消えた場合、古いpreedit・候補を残さない
+        if (!preedit_.text().empty() ||
+            ic_->inputPanel().candidateList() != nullptr) {
+            resetUiKeepPendingCommit();
+        }
+    } else {
+        showCandidateList(true);
+    }
+
+    // showCandidateList()とresetUiKeepPendingCommit()はinputPanel().reset()でoverlayも消すため、通知はその後に出す
 #if defined(HAZKEY_HAS_SHOW_CUSTOM_IM_INFO)
     // 一時通知APIは、Fcitx 5.1.11以降で利用できる
     engine_->instance()->showCustomInputMethodInformation(ic_,
@@ -897,14 +910,8 @@ void HazkeyState::handleLiveConvertToggle([[maybe_unused]] KeyEvent& event) {
     // Fcitx 5.1.11未満では切り替えは動作するが一時通知は表示できない
 #endif
 
-    auto composingText = engine_->server().getComposingText(hazkey::commands::GetComposingString_CharType_HIRAGANA, preedit_.text());
-    if (composingText.empty()) {
-        ic_->updateUserInterface(
-            fcitx::UserInterfaceComponent::InputPanel);
-        return;
-    }
-    showCandidateList(true);
-    ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    ic_->updateUserInterface(
+        fcitx::UserInterfaceComponent::InputPanel);
 }
 
 /** @brief サーバのニューラル変換設定を切り替える */

@@ -43,6 +43,7 @@ ENV_FILE="$CONFIG_HOME/hazkey-community/env"
 # 動的リンカとglibcがsetuidプログラムで取り除く変数 ([LD_*]、[GCONV_PATH]等) は設定しない
 # SELinuxポリシーは変換サーバへのドメイン遷移でnoatsecureを許可しており、glibcはこれらを取り除かないため、
 # ここで共有ライブラリの差し込み ([LD_PRELOAD]等) を防ぐ
+# [XDG_RUNTIME_DIR]も設定しない (変換サーバだけ別のソケットパスになり、クライアントが接続できなくなるため)
 hazkey_env_names=
 hazkey_env_lineno=0
 
@@ -198,7 +199,8 @@ if [ -f "$ENV_FILE" ]; then
                 continue
                 ;;
             LD_* | GCONV_PATH | GETCONF_DIR | GLIBC_TUNABLES | HOSTALIASES | LOCALDOMAIN | LOCPATH | \
-                MALLOC_TRACE | NIS_PATH | NLSPATH | RESOLV_HOST_CONF | RES_OPTIONS | TMPDIR | TZDIR)
+                MALLOC_TRACE | NIS_PATH | NLSPATH | RESOLV_HOST_CONF | RES_OPTIONS | TMPDIR | TZDIR | \
+                XDG_RUNTIME_DIR)
                 hazkey_env_warn "ignored ($hazkey_env_key is not allowed)"
                 continue
                 ;;
@@ -350,7 +352,7 @@ hazkey_server="@CMAKE_INSTALL_FULL_LIBDIR@/hazkey-community/hazkey-community-ser
 # (変換サーバがロックファイルを作ってから終了するため、次の起動時にここで片付けられる)
 #
 # 実行時ディレクトリは変換サーバと同じ規則で選ぶ
-# ([XDG_RUNTIME_DIR]が自分のUIDの所有で、グループとその他の権限がない場合だけ使い、それ以外は/tmp配下を使う)
+# ([XDG_RUNTIME_DIR]が絶対パスで、自分のUIDの所有で、グループとその他の権限がない場合だけ使い、それ以外は/tmp配下を使う)
 
 # $1が自分のUIDの所有で、グループとその他の権限がないディレクトリかを確かめる
 # $2がfollowの場合だけシンボリックリンクを辿る (変換サーバと同じ規則)
@@ -376,9 +378,15 @@ hazkey_cleanup_stale_runtime_files() {
         *) return 0 ;;
     esac
     hazkey_runtime_uid=$(id -u) || return 0
-    if [ -n "${XDG_RUNTIME_DIR:-}" ] && hazkey_runtime_private_dir "$XDG_RUNTIME_DIR" follow; then
-        hazkey_runtime_dir=$XDG_RUNTIME_DIR
-    else
+    hazkey_runtime_dir=
+    case "${XDG_RUNTIME_DIR:-}" in
+        /*)
+            if hazkey_runtime_private_dir "$XDG_RUNTIME_DIR" follow; then
+                hazkey_runtime_dir=$XDG_RUNTIME_DIR
+            fi
+            ;;
+    esac
+    if [ -z "$hazkey_runtime_dir" ]; then
         hazkey_runtime_dir=/tmp/hazkey-community-runtime-$hazkey_runtime_uid
         hazkey_runtime_private_dir "$hazkey_runtime_dir" nofollow || return 0
     fi

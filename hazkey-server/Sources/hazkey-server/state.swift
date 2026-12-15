@@ -650,7 +650,9 @@ extension HazkeySharedResources {
     /// 組成状態は接続ごとに保持されるため、ここでは変更しない
     ///
     /// - Note: 呼び出し後に組成をリセットするのは要求元の接続だけで、他の接続は入力途中の組成を維持する
-    func reinitializeConfiguration() {
+    /// - Parameter reloadInputMapping: falseのとき、キーマップと入力テーブルを読み直さず、現在のものと登録名をそのまま使う
+    ///   ライブ変換だけの保存では、入力途中の要素と新しい打鍵が同じキーマップとテーブルを使うよう据え置く
+    func reinitializeConfiguration(reloadInputMapping: Bool = true) {
         // 呼び出し後に自身の組成をリセットするのは要求元接続だけで、他の接続中セッションは入力途中の組成を維持する
         //
         // InputStyleManager.registerInputStyle(table:for:) (KanaKanjiConverterModule) は、
@@ -658,13 +660,16 @@ extension HazkeySharedResources {
         // したがって、古い".tableName(...)"が付いたComposingText要素も引き続き解決できる
         //
         // 許容する残差: 1つの入力途中の組成で、設定変更前のキーは旧マッピング、変更後のキーは新しいキーマップ / テーブルを使用する
-        self.keymap = serverConfig.loadKeymap()
+
         // プロファイルの切り替え (学習メモリのディレクトリ) や学習の無効化に追従させるため、設定の適用ごとに捨てる
         protectedLearnedWords.removeAll()
 
-        let newTableName = UUID().uuidString
-        serverConfig.loadInputTable(tableName: newTableName)
-        self.currentTableName = newTableName
+        if reloadInputMapping {
+            self.keymap = serverConfig.loadKeymap()
+            let newTableName = UUID().uuidString
+            serverConfig.loadInputTable(tableName: newTableName)
+            self.currentTableName = newTableName
+        }
 
         self.baseConvertRequestOptions = serverConfig.genBaseConvertRequestOptions()
         do {
@@ -1658,11 +1663,21 @@ class HazkeyServerState {
 
     /// 設定の変更を共有リソースへ反映した後、この接続の組成状態をリセットする
     ///
+    /// - Parameter preservingComposition: trueのとき、入力中の組成 (入力列・カーソル・Zenzaiの左右文脈・サブ入力モード) を残し、候補リストだけを捨てる
     /// - Note: 他の接続の組成状態はリセットしない
-    func reinitializeConfiguration() {
+    /// - Note: 変更が[auto_convert_mode]だけの保存 (ライブ変換のトグル) で使う
+    ///   クライアントは組成が残る前提で候補を出し直すため、組成を消すと画面に残った古い候補が確定できなくなる
+    ///   候補リストは捨てるので、古い候補番号での確定は拒否される
+    func reinitializeConfiguration(preservingComposition: Bool = false) {
         NSLog("Reinitializing state configuration...")
         settlePendingCommit()
-        shared.reinitializeConfiguration()
+        shared.reinitializeConfiguration(reloadInputMapping: !preservingComposition)
+
+        if preservingComposition {
+            self.currentCandidateList = nil
+            NSLog("State configuration reinitialized successfully (composition preserved)")
+            return
+        }
 
         self.composingText = ComposingTextBox()
         self.currentCandidateList = nil
@@ -3546,7 +3561,9 @@ class HazkeyServerState {
         }
 
         candidatesResult.pageSize = {
-            if is_suggest
+            if candidatesResult.candidates.isEmpty {
+                return 0
+            } else if is_suggest
                 && serverConfig.currentProfile.suggestionListMode
                     == Hazkey_Config_Profile.SuggestionListMode.suggestionListDisabled
             {
