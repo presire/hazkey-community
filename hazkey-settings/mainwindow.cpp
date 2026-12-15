@@ -771,6 +771,17 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
     }
 
+    // 前回のGPU推論中に異常終了し、起動時にバックエンドデバイスをCPUへ切り替えた場合は通知する
+    if (currentConfig_.zenzai_gpu_crash_fallback()) {
+        QWidget* warningWidget = createWarningWidget(
+            tr("<b>Warning:</b> The neural conversion server stopped unexpectedly while using the GPU, "
+               "so the backend device was switched to CPU. "
+               "To use the GPU again, select it in Backend and save. "
+               "If it keeps crashing, keep using the CPU."),
+            BannerKind::Warning);
+        ui_->aiTabScrollContentsLayout->insertWidget(1, warningWidget);
+    }
+
     updateGpuKeepaliveUi();
 }
 
@@ -1321,6 +1332,8 @@ bool MainWindow::saveCurrentConfig() {
         // 送信内容と基準値は待機前の状態で確定する
         // 待機中にUIが編集されても、その編集を保存済みとして扱わないため
         const QString savedKey = uiStateKey();
+        // 送信したデバイス名を待機前に確定し、警告の解除判定に使う
+        const std::string savedDevice = currentProfile_->zenzai_backend_device_name();
         const auto call = runServerCallAsync(
             this, tr("Saving configuration..."),
             [this, config = currentConfig_]() {
@@ -1336,6 +1349,11 @@ bool MainWindow::saveCurrentConfig() {
         // 失敗時は基準値と[Apply]ボタンをそのままにしてユーザが再試行できるようにする
         baselineKey_ = savedKey;
         recomputeDirtyState();
+        // GPUを選び直して保存するとサーバは切替の通知を解除するため、[Apply]で画面を開いたままでも警告を消す
+        if (currentConfig_.zenzai_gpu_crash_fallback() && !savedDevice.empty() && savedDevice != "CPU") {
+            currentConfig_.set_zenzai_gpu_crash_fallback(false);
+            updateZenzaiAvailabilityUi();
+        }
         return true;
     }
     catch (const std::exception& e) {
@@ -2569,6 +2587,8 @@ void MainWindow::onDownloadZenzaiModel() {
                 runtimeConfig.available_zenzai_backend_devices());
             currentConfig_.set_zenzai_gpu_probe_fallback(
                 runtimeConfig.zenzai_gpu_probe_fallback());
+            currentConfig_.set_zenzai_gpu_crash_fallback(
+                runtimeConfig.zenzai_gpu_crash_fallback());
             updateZenzaiAvailabilityUi();
         }
         zenzaiDownloadedSnapshot_.clear();

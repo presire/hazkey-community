@@ -727,6 +727,9 @@ llama.cppのVulkanバックエンドは、Vulkan 1.2に加えて、16ビット�
 - 対象のデバイスが使用できるか否かは、`vulkaninfo`コマンドの`storageBuffer16BitAccess`が`true`かどうかで確認できます。  
 - 古いGPU / iGPUは、CPUより遅くなる場合が多いです。  
   [性能について](#性能について)の通り、CPUバックエンドと比較して選択してください。  
+- GCN 1.0 (Radeon HD 7000 / HD 8000 / R7 200シリーズの一部) は、Vulkanドライバが推論中にクラッシュする報告があります。  
+  GPUでの推論中にサーバが異常終了した場合、次の起動時にバックエンドデバイスを[CPU]へ自動で切り替えます。  
+  (詳細は、[トラブルシューティング](./troubleshooting.md#gpuでの変換中にhazkey-community-serverが異常終了する)を参照)  
 
 <br>
 

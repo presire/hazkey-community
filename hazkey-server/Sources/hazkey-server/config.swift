@@ -197,6 +197,14 @@ class HazkeyServerConfig {
     var ggmlBackendDevices: [GGMLBackendDevice]
     /// GPU安全確認プローブの結果である
     let backendProbeOutcome: BackendProbeOutcome?
+    /// GPU推論中のクラッシュ記録により起動時に[CPU]へ切り替えたかどうかを示す
+    ///
+    /// 現在のプロファイルでGPUを選び直して保存するまで真を保つ
+    private(set) var gpuCrashFallbackActive: Bool = false
+    /// 起動時のGPUクラッシュ回復でメモリ上だけ[CPU]へ切り替えたが保存に失敗したかどうかを示す
+    ///
+    /// 次回の設定保存に成功するまで真を保ち、[getCurrentConfig()]はディスクではなくメモリ上のプロファイルを返す
+    private var gpuCrashRecoveryUnsaved: Bool = false
     /// 設定の保存前に全接続の保留中確定を解決するフック
     ///
     /// サーバが設定の保存に先立って登録する
@@ -291,22 +299,29 @@ class HazkeyServerConfig {
         self.backendProbeOutcome = backendLoad.probeOutcome
         zenzaiModelPath = resolveActiveZenzaiModelPath()
         self.zenzaiAvailable = (ggmlBackendDevices.count > 0) && (zenzaiModelPath != nil)
+        recoverFromGPUCrashRecord()
     }
 
     /// 現在の設定を返す
     ///
     /// 保存済みプロファイルと利用可能なキーマップと入力テーブルとバックエンド情報を束ねる
     ///
+    /// 起動時のGPUクラッシュ回復による保存が失敗している間は、ディスクではなくメモリ上のプロファイルを返す
+    ///
     /// - Returns: CurrentConfigを含むレスポンスを返す
     /// - Note: 読み込みに失敗した場合は失敗応答を返す
     func getCurrentConfig() -> Hazkey_ResponseEnvelope {
         let profiles: [Hazkey_Config_Profile]
-        do {
-            profiles = try Self.loadConfig()
-        } catch {
-            return Hazkey_ResponseEnvelope.with {
-                $0.status = .failed
-                $0.errorMessage = "\(error)"
+        if gpuCrashRecoveryUnsaved {
+            profiles = self.profiles
+        } else {
+            do {
+                profiles = try Self.loadConfig()
+            } catch {
+                return Hazkey_ResponseEnvelope.with {
+                    $0.status = .failed
+                    $0.errorMessage = "\(error)"
+                }
             }
         }
 
@@ -403,6 +418,7 @@ class HazkeyServerConfig {
             $0.availableTables = inputTables
             $0.availableZenzaiBackendDevices = zenzaiDevices
             $0.zenzaiGpuProbeFallback = zenzaiGPUFallbackActive(backendProbeOutcome)
+            $0.zenzaiGpuCrashFallback = gpuCrashFallbackActive
             $0.profiles = profiles
         }
         return Hazkey_ResponseEnvelope.with {
@@ -642,8 +658,6 @@ class HazkeyServerConfig {
         state: HazkeyServerState? = nil
     ) throws {
         let normalizedProfiles = try Self.normalizeProfiles(newProfiles)
-        let configDir = Self.getConfigDirectory()
-        let configPath = configDir.appendingPathComponent("config.json")
 
         // 未保存の学習データは、入力した時点で有効だったプロファイルに属する
         // そのため、currentProfile (つまりmemoryDirectory()) が旧プロファイルのディレクトリを指している間に保存する
@@ -662,6 +676,40 @@ class HazkeyServerConfig {
             }
         }
 
+        try Self.writeNormalizedProfiles(normalizedProfiles)
+
+        profiles = normalizedProfiles
+        gpuCrashRecoveryUnsaved = false
+        guard let firstProfile = normalizedProfiles.first else {
+            throw ConfigError.emptyProfiles
+        }
+        currentProfile = firstProfile
+        if !firstProfile.zenzaiBackendDeviceName.isEmpty
+            && firstProfile.zenzaiBackendDeviceName != "CPU"
+        {
+            gpuCrashFallbackActive = false
+        }
+        zenzaiModelPath = resolveActiveZenzaiModelPath()
+        zenzaiAvailable = !ggmlBackendDevices.isEmpty && zenzaiModelPath != nil
+
+        if let state = state {
+            state.reinitializeConfiguration()
+        }
+
+        configRevision &+= 1
+
+        // ニューラル変換を無効にした場合も次の推論を待たずに解除する
+        applyGPUKeepalive()
+    }
+
+    /// 正規化済みプロファイル列をJSONへ変換して[config.json]へ書き込む
+    ///
+    /// - Parameter normalizedProfiles: 正規化済みのプロファイル列
+    /// - Throws: サイズ上限超過またはファイル書き込みの失敗
+    private static func writeNormalizedProfiles(_ normalizedProfiles: [Hazkey_Config_Profile]) throws {
+        let configDir = getConfigDirectory()
+        let configPath = configDir.appendingPathComponent("config.json")
+
         try FileManager.default.createDirectory(
             at: configDir, withIntermediateDirectories: true, attributes: nil)
 
@@ -679,30 +727,87 @@ class HazkeyServerConfig {
             withJSONObject: jsonObjects, options: [.prettyPrinted, .sortedKeys])
         // loadConfig()は上限以上のconfig.jsonを読まないため、保存に成功しても次回起動時に既定設定へ戻ってしまう
         // ジャーナルを書き始める前に拒否し、既存の設定とリビジョンを変更しない
-        guard jsonData.count < Self.configFileSizeLimit else {
-            throw ConfigError.configTooLarge(size: jsonData.count, limit: Self.configFileSizeLimit)
+        guard jsonData.count < configFileSizeLimit else {
+            throw ConfigError.configTooLarge(size: jsonData.count, limit: configFileSizeLimit)
         }
 
-        try Self.writePrivateConfig(jsonData, to: configPath)
+        try writePrivateConfig(jsonData, to: configPath)
 
         hazkeyLog("Config saved to: \(configPath.path)")
+    }
 
+    /// 前回のGPU推論中のクラッシュ記録を読み取り、該当プロファイルを[CPU]へ戻す
+    ///
+    /// 非空の記録はそのデバイス名のプロファイルだけを対象とし、空または不正な記録は[CPU]以外を選ぶ全プロファイルを対象とする
+    ///
+    /// 1件以上書き換えた場合は設定の保存を試み、先頭プロファイルを書き換えた場合だけ通知フラグを立てる
+    ///
+    /// 保存に失敗してもセッション中は[CPU]へ切り替え、次の設定保存が成功するまでメモリ上のプロファイルを返す
+    func recoverFromGPUCrashRecord() {
+        guard let crashedDevice = consumeGPUCrashRecord() else {
+            return
+        }
+        var updatedProfiles = profiles
+        var rewrittenCount = 0
+        var firstProfileRewritten = false
+        for index in updatedProfiles.indices {
+            let deviceName = updatedProfiles[index].zenzaiBackendDeviceName
+            let shouldResetToCPU =
+                crashedDevice.isEmpty
+                ? (!deviceName.isEmpty && deviceName != "CPU")
+                : (deviceName == crashedDevice && deviceName != "CPU")
+            if shouldResetToCPU {
+                updatedProfiles[index].zenzaiBackendDeviceName = "CPU"
+                rewrittenCount += 1
+                if index == updatedProfiles.startIndex {
+                    firstProfileRewritten = true
+                }
+            }
+        }
+        guard rewrittenCount > 0 else {
+            hazkeyLog(
+                "[GPUCrashGuard] Crash record '\(crashedDevice)' matched no GPU profile; keeping config unchanged."
+            )
+            return
+        }
+        let normalizedProfiles = (try? Self.normalizeProfiles(updatedProfiles)) ?? updatedProfiles
         profiles = normalizedProfiles
-        guard let firstProfile = normalizedProfiles.first else {
-            throw ConfigError.emptyProfiles
+        if let firstProfile = normalizedProfiles.first {
+            currentProfile = firstProfile
         }
-        currentProfile = firstProfile
-        zenzaiModelPath = resolveActiveZenzaiModelPath()
-        zenzaiAvailable = !ggmlBackendDevices.isEmpty && zenzaiModelPath != nil
-
-        if let state = state {
-            state.reinitializeConfiguration()
+        if firstProfileRewritten {
+            gpuCrashFallbackActive = true
         }
+        do {
+            try Self.writeNormalizedProfiles(normalizedProfiles)
+            gpuCrashRecoveryUnsaved = false
+            hazkeyLog(
+                "[GPUCrashGuard] Switched \(rewrittenCount) profile(s) to CPU after GPU crash (\(crashedDevice.isEmpty ? "unknown device" : crashedDevice))."
+            )
+        } catch {
+            gpuCrashRecoveryUnsaved = true
+            hazkeyLog(
+                "[GPUCrashGuard] Switched \(rewrittenCount) profile(s) to CPU in memory after GPU crash, but failed to save config: \(error)"
+            )
+        }
+    }
 
-        configRevision &+= 1
-
-        // ニューラル変換を無効にした場合も次の推論を待たずに解除する
-        applyGPUKeepalive()
+    /// GPU推論中のクラッシュ記録ガードで記録対象にするデバイス名を返す
+    ///
+    /// 現在のプロファイルでニューラル変換が有効かつ利用可能で、選択デバイスが[CPU]以外であり[ggmlBackendDevices]に含まれる場合だけ返す
+    ///
+    /// - Returns: ガード対象にするデバイス名、CPU実行時または無効時はnil
+    func gpuCrashGuardDeviceName() -> String? {
+        guard zenzaiAvailable, currentProfile.zenzaiEnable else {
+            return nil
+        }
+        let selectedName = currentProfile.zenzaiBackendDeviceName
+        guard !selectedName.isEmpty, selectedName != "CPU",
+            ggmlBackendDevices.contains(where: { $0.name == selectedName })
+        else {
+            return nil
+        }
+        return selectedName
     }
 
     /// config.jsonを保存する

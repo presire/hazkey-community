@@ -321,6 +321,15 @@ message CurrentConfig {
     // - Note: GPUが使われないまま気付かれない事態を防ぐため、設定GUIは~/.config/hazkey-community/envファイルで単一のVulkan ICDを固定するよう案内を表示する
     bool zenzai_gpu_probe_fallback = 10;
 
+    // GPUでの推論中にサーバが異常終了したため、起動時にバックエンドデバイスをCPUへ切り替えた場合はtrue
+    //
+    // GPUの処理中に異常終了したサーバは、終了の直前に状態ディレクトリへデバイス名を記録する
+    // 次の起動時にその記録を見つけると、そのデバイスを選んでいたプロファイルをCPUへ書き換えて保存する
+    // 現在のプロファイル (先頭) を書き換えた場合だけtrueにする
+    //
+    // - Note: GPUはバックエンドデバイスの一覧に残り、利用者が現在のプロファイルでGPUを選び直して保存すると、このフラグはfalseに戻る
+    bool zenzai_gpu_crash_fallback = 11;
+
     string xdg_config_home_path = 6;                                // サーバの設定ディレクトリ (通常は~/.config/hazkey-community)
 }
 

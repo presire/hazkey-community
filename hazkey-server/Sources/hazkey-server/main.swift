@@ -14,6 +14,7 @@ if CommandLine.arguments.contains("--probe-backends") {
 
 umask(0o077)
 HazkeyServerConfig.tightenPrivateDirectories()
+installGPUCrashGuard()
 
 do {
     // サーバを起動する

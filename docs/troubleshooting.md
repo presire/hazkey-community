@@ -8,7 +8,7 @@ NVIDIA GPUとAMD/Intel iGPUが同居する環境 (両方のVulkan ICDがイン�
 ([上流Issue #29](https://github.com/7ka-Hiira/hazkey/issues/29))  
 
 **原因**:  
-Zenzai初期化時にVulkan loaderがシステム内の全ICDをロードし、  
+ニューラル変換初期化時にVulkan loaderがシステム内の全ICDをロードし、  
 ベンダー混在の競合状態でSwiftランタイムのprecondition failure (`ud2`命令、SIGILL) が発生します。  
 
 SIGILLはtrap命令のため`do/catch`で捕捉できません。  
@@ -127,7 +127,7 @@ component XML (`${CMAKE_INSTALL_DATADIR}/ibus/component/ibus-hazkey-community.xm
 ## サーバに接続できない
 
 ```sh
-pgrep -af hazkey-community-server                    # 起動確認
+pgrep -af hazkey-community-server                         # 起動確認
 ls -la "$XDG_RUNTIME_DIR"/hazkey-community-server.*.sock  # ソケット確認
 ```
 
@@ -172,9 +172,35 @@ sudo semanage permissive -d hazkey_community_server_t
 
 <br>
 
-## ZenzaiのGPUデバイスが選択肢に出ない
+## ニューラル変換のGPUデバイスが選択肢に出ない
 
 - `vulkaninfo --summary`コマンドでGPUが列挙されるか確認してください。  
 - Vulkanドライバ導入後は、使用中のフレームワーク (およびサーバ) の再起動が必要です。  
-- CPUでもZenzaiは使用可能です。  
+- CPUでもニューラル変換は使用可能です。  
   バックエンドデバイスに[CPU]を選択してください。  
+
+<br>
+
+## GPUでの変換中にhazkey-community-serverが異常終了する
+
+旧世代のGPU (Radeon HD 7000 / HD 8000 / R7 200シリーズ等のGCN 1.0) では、  
+バックエンドデバイスにGPUを選択すると、Vulkanドライバがニューラル変換の推論中にクラッシュする場合があります。  
+
+起動時の隔離プローブはバックエンドの読み込みだけを確認するため、推論中のクラッシュは防げません。  
+
+**コミュニティ版の自動回避 (クラッシュ記録方式)**:  
+
+`hazkey-community-server`は、GPUで推論している間にクラッシュした場合、  
+終了の直前に`~/.local/state/hazkey-community/zenzai_gpu_crash`へデバイス名を書き残します。  
+
+次の起動時にこのファイルがある場合、  
+そのデバイスを選択したプロファイルのバックエンドデバイスを[CPU]へ書き換えて保存し、ファイルを削除します。  
+
+現在のプロファイルを切り替えた場合は、設定画面 ([AI]タブ) に、CPUへ切り替えたことを伝える警告バナーが表示されます。  
+
+- 自動ではGPUへ戻りません。  
+  ユーザが手動で[AI]タブでGPUを選択し直して保存すると、再びGPUを使用します。  
+- 最初の1回のクラッシュは防げないため、その時に入力中だった文字は失われます。  
+- メモリ不足等でOSに強制終了された場合、推論の処理がスタックを使い切って異常終了した場合、  
+  GPUのハングで画面全体が固まった場合は、記録されないことがあります。  
+- GPUの選択中に、GPUと無関係な不具合で変換中にクラッシュした場合も、CPUへ切り替わります。  

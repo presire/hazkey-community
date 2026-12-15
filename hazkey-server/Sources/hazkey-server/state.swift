@@ -119,6 +119,24 @@ private enum LearningHistoryError: Error {
     case tooManyDeletionEntries
 }
 
+/// ニューラル変換オプションからクラッシュ記録ガードのデバイス名を決める
+///
+/// [zenzaiMode]が[.off]の場合はガードを張らずnilを返す
+///
+/// - Parameters:
+///   - zenzaiMode: 変換要求へ渡すニューラル変換オプション
+///   - config: バックエンド設定を保持するサーバ設定
+/// - Returns: ガード対象にするデバイス名、無効またはCPU実行時はnil
+private func gpuCrashGuardDeviceName(
+    for zenzaiMode: ConvertRequestOptions.ZenzaiMode,
+    config: HazkeyServerConfig
+) -> String? {
+    if case .off = zenzaiMode {
+        return nil
+    }
+    return config.gpuCrashGuardDeviceName()
+}
+
 /// 学習メモリの1エントリを完全に識別するキー
 ///
 /// 学習メモリは読み・表記・左右の品詞ID (CID) の組ごとに1行を保存するため、重複排除と存在確認にこの4要素を使う
@@ -829,8 +847,12 @@ extension HazkeySharedResources {
         warmupText.insertAtCursorPosition("あ", inputStyle: .direct)
 
         do {
-            _ = try converter.withSession(warmupSessionID) {
-                converter.requestCandidates(warmupText, options: options)
+            _ = try withGPUCrashGuard(
+                deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
+            ) {
+                try converter.withSession(warmupSessionID) {
+                    converter.requestCandidates(warmupText, options: options)
+                }
             }
         } catch {
             return Hazkey_ResponseEnvelope.with {
@@ -2241,8 +2263,12 @@ class HazkeyServerState {
         var options = baseConvertRequestOptions
         options.zenzaiMode = request.zenzaiMode
         do {
-            _ = try converter.recordNagamochiCorrection(
-                candidate, replacing: request.replaced, options: options)
+            _ = try withGPUCrashGuard(
+                deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
+            ) {
+                try converter.recordNagamochiCorrection(
+                    candidate, replacing: request.replaced, options: options)
+            }
         } catch {
             shared.reportNagamochiCorrectionFailure(error)
         }
@@ -2925,10 +2951,13 @@ class HazkeyServerState {
             _ = ZenzInferencePerf.shared.consumeElapsedNanoseconds()
             _ = ZenzInferencePerf.shared.consumeCounters()
         }
+        let guardDeviceName = gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
         guard
             var converted = withConversionSession({
-                converter.requestCandidates(
-                    sendFullReading ? composingText.value : copiedComposingText, options: options)
+                withGPUCrashGuard(deviceName: guardDeviceName) {
+                    converter.requestCandidates(
+                        sendFullReading ? composingText.value : copiedComposingText, options: options)
+                }
             })
         else {
             // セッションは接続終了時にのみ削除され、単一スレッドのサーバループが終了済みセッションで変換することもないが、

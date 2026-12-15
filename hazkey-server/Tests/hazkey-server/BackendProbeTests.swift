@@ -1,5 +1,6 @@
 import Foundation
 import Glibc
+import CHazkeyLinux
 import KanaKanjiConverterModule
 import XCTest
 
@@ -231,4 +232,253 @@ final class BackendProbeTests: XCTestCase {
         XCTAssertFalse(zenzaiGPUFallbackActive(nil))
         XCTAssertFalse(zenzaiGPUFallbackActive(.success))
     }
+
+    // MARK: GPUクラッシュ記録ガード
+
+    /// GPUクラッシュ記録ガードの検証用に、テスト実行ファイル自身を子プロセスとして起動して結果を待つ
+    ///
+    /// 子は[testGPUCrashGuardChildEntry]だけを実行し、親の環境をそのまま引き継ぐ
+    ///
+    /// 期限の10秒を超えた場合は終了を要求し、終わらなければ強制終了して失敗を記録する
+    ///
+    /// - Parameters:
+    ///   - caseName: 子で実行するケース名
+    ///   - record: 子が記録ファイルに使うパス
+    ///   - file: 失敗を記録するファイル
+    ///   - line: 失敗を記録する行
+    /// - Returns: 子の終了理由と終了状態、起動または待機に失敗した場合はnil
+    private func runGPUCrashGuardChildProcess(
+        caseName: String,
+        record: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> (reason: Process.TerminationReason, status: Int32)? {
+        guard let executable = resolveSelfExecutablePath() else {
+            XCTFail("failed to resolve test executable path", file: file, line: line)
+            return nil
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["hazkey_server_tests.BackendProbeTests/testGPUCrashGuardChildEntry"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["HAZKEY_GPU_CRASH_GUARD_CHILD"] = caseName
+        environment["HAZKEY_GPU_CRASH_GUARD_RECORD"] = record.path
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            XCTFail("failed to launch GPU crash guard child: \(error)", file: file, line: line)
+            return nil
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while process.isRunning {
+            if ContinuousClock.now >= deadline {
+                process.terminate()
+                let graceDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+                while process.isRunning && ContinuousClock.now < graceDeadline {
+                    usleep(10_000)
+                }
+                if process.isRunning {
+                    _ = kill(process.processIdentifier, SIGKILL)
+                    let killDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+                    while process.isRunning && ContinuousClock.now < killDeadline {
+                        usleep(10_000)
+                    }
+                }
+                XCTFail(
+                    "GPU crash guard child (\(caseName)) did not exit in time",
+                    file: file, line: line)
+                return nil
+            }
+            usleep(10_000)
+        }
+        return (process.terminationReason, process.terminationStatus)
+    }
+
+    /// GPUクラッシュ記録ガードの子プロセスとしてケースを実行する
+    ///
+    /// 環境変数[HAZKEY_GPU_CRASH_GUARD_CHILD]と[HAZKEY_GPU_CRASH_GUARD_RECORD]が無い場合はスキップする
+    ///
+    /// - Throws: 通常のテスト実行では[XCTSkip]
+    func testGPUCrashGuardChildEntry() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let caseName = environment["HAZKEY_GPU_CRASH_GUARD_CHILD"],
+            let recordPath = environment["HAZKEY_GPU_CRASH_GUARD_RECORD"]
+        else {
+            throw XCTSkip("GPUクラッシュ記録ガードの親テストからだけ実行する")
+        }
+        switch caseName {
+        case "a":
+            signal(SIGABRT, SIG_DFL)
+            if hazkey_gpu_crash_guard_install(recordPath) != 0 { _exit(90) }
+            _ = try? withGPUCrashGuard(deviceName: "Vulkan0") {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            _ = raise(SIGABRT)
+            _exit(91)
+        case "b":
+            var action = sigaction()
+            action.__sigaction_handler.sa_handler = gpuCrashGuardTestAbortHandler
+            action.sa_flags = 0
+            sigemptyset(&action.sa_mask)
+            if sigaction(SIGABRT, &action, nil) != 0 { _exit(92) }
+            if hazkey_gpu_crash_guard_install(recordPath) != 0 { _exit(93) }
+            withGPUCrashGuard(deviceName: "Vulkan0") {
+                withGPUCrashGuard(deviceName: "Vulkan0") {}
+                Thread { abort() }.start()
+                // ワーカーのabort()を待つ間はガードを維持し、期限は親側の10秒に任せる
+                while true { _ = sleep(60) }
+            }
+            _exit(94)
+        case "c":
+            let page = mmap(nil, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+            guard let page, Int(bitPattern: page) != -1 else { _exit(95) }
+            gpuCrashGuardTestFaultAddress = page
+            var action = sigaction()
+            action.__sigaction_handler.sa_sigaction = gpuCrashGuardTestSegfaultHandler
+            action.sa_flags = SA_SIGINFO
+            sigemptyset(&action.sa_mask)
+            if sigaction(SIGSEGV, &action, nil) != 0 { _exit(96) }
+            if hazkey_gpu_crash_guard_install(recordPath) != 0 { _exit(97) }
+            withGPUCrashGuard(deviceName: "Vulkan1") {
+                page.storeBytes(of: UInt8(1), as: UInt8.self)
+            }
+            _exit(98)
+        default:
+            _exit(99)
+        }
+    }
+
+    /// ガード区間内の致命的シグナルだけが記録ファイルを残すことを子プロセスで確かめる
+    ///
+    /// 例外で区間を抜けた後のSIGABRTは記録せず、入れ子の内側を抜けた後も外側の区間は記録する
+    ///
+    /// 別スレッドのabort()が元のカスタムSIGABRTハンドラへ直接連鎖することを確かめ、
+    /// 元のSA_SIGINFOハンドラが元のフォルトアドレスを受け取ることも確認する
+    func testGPUCrashGuardWritesRecordOnlyInsideGuard() throws {
+        let root = try TestTempRoot.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recordA = root.appendingPathComponent("guard-a")
+        let recordB = root.appendingPathComponent("guard-b")
+        let recordC = root.appendingPathComponent("guard-c")
+
+        let statusA = runGPUCrashGuardChildProcess(caseName: "a", record: recordA)
+        if let statusA {
+            XCTAssertEqual(statusA.reason, .uncaughtSignal)
+            XCTAssertEqual(statusA.status, SIGABRT)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recordA.path))
+
+        let statusB = runGPUCrashGuardChildProcess(caseName: "b", record: recordB)
+        if let statusB {
+            XCTAssertEqual(statusB.reason, .exit)
+            XCTAssertEqual(statusB.status, 43)
+        }
+        XCTAssertEqual(try String(contentsOf: recordB, encoding: .utf8), "Vulkan0")
+
+        let statusC = runGPUCrashGuardChildProcess(caseName: "c", record: recordC)
+        if let statusC {
+            XCTAssertEqual(statusC.reason, .exit)
+            XCTAssertEqual(statusC.status, 42)
+        }
+        XCTAssertEqual(try String(contentsOf: recordC, encoding: .utf8), "Vulkan1")
+    }
+
+    /// 起動時の回復で記録と一致するプロファイルだけがCPUへ切り替わり、記録削除と通知フラグ更新が行われることを確かめる
+    ///
+    /// 先頭以外だけ一致する記録では通知フラグを立てず、空の記録では全GPUプロファイルをCPUへ切り替えることも確認する
+    ///
+    /// 先頭がCPUのまま別項目を保存しても通知フラグは残り、GPUを選び直して保存すると戻ることもあわせて確認する
+    func testRecoverFromGPUCrashRecordSwitchesProfilesToCPU() throws {
+        func withScenario(
+            devices: [String],
+            crashRecord: Data,
+            verify: (HazkeyServerConfig, URL) throws -> Void
+        ) throws {
+            try TestXDG.withTemporary { _ in
+                let initialProfiles = devices.enumerated().map { index, device in
+                    var profile = HazkeyServerConfig.genDefaultConfig()
+                    profile.profileName = "Profile\(index)"
+                    profile.zenzaiBackendDeviceName = device
+                    return profile
+                }
+                try HazkeyServerConfig().saveConfig(initialProfiles)
+
+                let recordURL = gpuCrashRecordURL()
+                try FileManager.default.createDirectory(
+                    at: recordURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try crashRecord.write(to: recordURL)
+
+                let recovered = HazkeyServerConfig()
+                try verify(recovered, recordURL)
+            }
+        }
+
+        try withScenario(devices: ["Vulkan0", "Vulkan1"], crashRecord: Data("Vulkan0".utf8)) {
+            recovered, recordURL in
+            XCTAssertEqual(recovered.profiles.map(\.zenzaiBackendDeviceName), ["CPU", "Vulkan1"])
+            XCTAssertEqual(recovered.currentProfile.zenzaiBackendDeviceName, "CPU")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: recordURL.path))
+            XCTAssertTrue(recovered.getCurrentConfig().currentConfig.zenzaiGpuCrashFallback)
+            XCTAssertEqual(
+                try HazkeyServerConfig.loadConfig().map(\.zenzaiBackendDeviceName),
+                ["CPU", "Vulkan1"])
+
+            var keptCPU = recovered.profiles
+            keptCPU[0].useRichSuggestion = !keptCPU[0].useRichSuggestion
+            try recovered.saveConfig(keptCPU)
+            XCTAssertTrue(recovered.getCurrentConfig().currentConfig.zenzaiGpuCrashFallback)
+
+            var reselected = recovered.profiles
+            reselected[0].zenzaiBackendDeviceName = "Vulkan0"
+            try recovered.saveConfig(reselected)
+            XCTAssertFalse(recovered.getCurrentConfig().currentConfig.zenzaiGpuCrashFallback)
+        }
+
+        try withScenario(devices: ["Vulkan1", "Vulkan0"], crashRecord: Data("Vulkan0".utf8)) {
+            recovered, recordURL in
+            XCTAssertEqual(recovered.profiles.map(\.zenzaiBackendDeviceName), ["Vulkan1", "CPU"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: recordURL.path))
+            XCTAssertFalse(recovered.getCurrentConfig().currentConfig.zenzaiGpuCrashFallback)
+            XCTAssertEqual(
+                try HazkeyServerConfig.loadConfig().map(\.zenzaiBackendDeviceName),
+                ["Vulkan1", "CPU"])
+        }
+
+        try withScenario(devices: ["Vulkan0", "Vulkan1"], crashRecord: Data()) {
+            recovered, recordURL in
+            XCTAssertEqual(recovered.profiles.map(\.zenzaiBackendDeviceName), ["CPU", "CPU"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: recordURL.path))
+            XCTAssertTrue(recovered.getCurrentConfig().currentConfig.zenzaiGpuCrashFallback)
+            XCTAssertEqual(
+                try HazkeyServerConfig.loadConfig().map(\.zenzaiBackendDeviceName),
+                ["CPU", "CPU"])
+        }
+    }
+}
+
+/// SIGSEGVハンドラの検証で期待するフォルトアドレス
+private nonisolated(unsafe) var gpuCrashGuardTestFaultAddress: UnsafeMutableRawPointer?
+
+/// 元のカスタムSIGABRTハンドラで、終了コード43で終了する
+private let gpuCrashGuardTestAbortHandler: @convention(c) (Int32) -> Void = { _ in
+    _exit(43)
+}
+
+/// 元のSA_SIGINFOハンドラとしてフォルトの種類とアドレスを確認し、結果を終了コードで返す
+private func gpuCrashGuardTestSegfaultHandler(
+    _ signalNumber: Int32,
+    _ info: UnsafeMutablePointer<siginfo_t>?,
+    _ context: UnsafeMutableRawPointer?
+) {
+    _ = signalNumber
+    _ = context
+    guard let info else { _exit(43) }
+    if info.pointee.si_code == SEGV_ACCERR,
+        info.pointee._sifields._sigfault.si_addr == gpuCrashGuardTestFaultAddress {
+        _exit(42)
+    }
+    _exit(43)
 }

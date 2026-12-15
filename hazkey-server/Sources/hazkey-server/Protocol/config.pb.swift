@@ -671,9 +671,9 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `zenzaiCpuTiledMatmul`. Subsequent reads from it will return its default value.
   mutating func clearZenzaiCpuTiledMatmul() {_uniqueStorage()._zenzaiCpuTiledMatmul = nil}
 
-  /// ニューラル変換に使うGPU (Vulkan) をスリープさせないかどうか
+  /// ニューラル変換に使用するGPU (Vulkan) をスリープさせないかどうか
   ///
-  /// - Note: デフォルトはOFF。デバイスにVulkanのGPUを選択しているときだけ有効
+  /// - Note: デフォルトはOFF。デバイスにVulkanのGPUを選択している時のみ有効
   /// - Note: 環境変数GGML_VK_KEEPALIVE (正の値) を設定している場合は、この設定に関わらず常に有効
   var zenzaiGpuKeepalive: Bool {
     get {_storage._zenzaiGpuKeepalive ?? false}
@@ -687,7 +687,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// GPUをスリープさせないために叩く間隔 (秒)
   ///
   /// - Note: デフォルトは3秒。範囲は1〜60秒
-  /// - Note: GPUがスリープするまでの時間 (多くのGPUで5秒) より短くする
+  /// - Note: GPUがスリープするまでの時間 (例: Radeon RX 550では5秒) より短くする
   var zenzaiGpuKeepaliveSeconds: Int32 {
     get {_storage._zenzaiGpuKeepaliveSeconds ?? 0}
     set {_uniqueStorage()._zenzaiGpuKeepaliveSeconds = newValue}
@@ -1290,6 +1290,15 @@ nonisolated struct Hazkey_Config_CurrentConfig: Sendable {
   ///
   /// - Note: GPUが使われないまま気付かれない事態を防ぐため、設定GUIは~/.config/hazkey-community/envファイルで単一のVulkan ICDを固定するよう案内を表示する
   var zenzaiGpuProbeFallback: Bool = false
+
+  /// GPUでの推論中にサーバが異常終了したため、起動時にバックエンドデバイスをCPUへ切り替えた場合はtrue
+  ///
+  /// GPUの処理中に異常終了したサーバは、終了の直前に状態ディレクトリへデバイス名を記録する
+  /// 次の起動時にその記録を見つけると、そのデバイスを選んでいたプロファイルをCPUへ書き換えて保存する
+  /// 現在のプロファイル (先頭) を書き換えた場合だけtrueにする
+  ///
+  /// - Note: GPUはバックエンドデバイスの一覧に残り、利用者が現在のプロファイルでGPUを選び直して保存すると、このフラグはfalseに戻る
+  var zenzaiGpuCrashFallback: Bool = false
 
   /// サーバの設定ディレクトリ (通常は~/.config/hazkey-community)
   var xdgConfigHomePath: String = String()
@@ -2343,7 +2352,7 @@ nonisolated extension Hazkey_Config_ReloadZenzaiModel: SwiftProtobuf.Message, Sw
 
 nonisolated extension Hazkey_Config_CurrentConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".CurrentConfig"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_hashes\0\u{1}profiles\0\u{3}available_keymaps\0\u{3}available_tables\0\u{4}\u{2}xdg_config_home_path\0\u{3}available_zenzai_backend_devices\0\u{3}zenzai_model_available\0\u{3}zenzai_model_path\0\u{3}zenzai_gpu_probe_fallback\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_hashes\0\u{1}profiles\0\u{3}available_keymaps\0\u{3}available_tables\0\u{4}\u{2}xdg_config_home_path\0\u{3}available_zenzai_backend_devices\0\u{3}zenzai_model_available\0\u{3}zenzai_model_path\0\u{3}zenzai_gpu_probe_fallback\0\u{3}zenzai_gpu_crash_fallback\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2360,6 +2369,7 @@ nonisolated extension Hazkey_Config_CurrentConfig: SwiftProtobuf.Message, SwiftP
       case 8: try { try decoder.decodeSingularBoolField(value: &self.zenzaiModelAvailable) }()
       case 9: try { try decoder.decodeSingularStringField(value: &self.zenzaiModelPath) }()
       case 10: try { try decoder.decodeSingularBoolField(value: &self.zenzaiGpuProbeFallback) }()
+      case 11: try { try decoder.decodeSingularBoolField(value: &self.zenzaiGpuCrashFallback) }()
       default: break
       }
     }
@@ -2393,6 +2403,9 @@ nonisolated extension Hazkey_Config_CurrentConfig: SwiftProtobuf.Message, SwiftP
     if self.zenzaiGpuProbeFallback != false {
       try visitor.visitSingularBoolField(value: self.zenzaiGpuProbeFallback, fieldNumber: 10)
     }
+    if self.zenzaiGpuCrashFallback != false {
+      try visitor.visitSingularBoolField(value: self.zenzaiGpuCrashFallback, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2405,6 +2418,7 @@ nonisolated extension Hazkey_Config_CurrentConfig: SwiftProtobuf.Message, SwiftP
     if lhs.zenzaiModelAvailable != rhs.zenzaiModelAvailable {return false}
     if lhs.zenzaiModelPath != rhs.zenzaiModelPath {return false}
     if lhs.zenzaiGpuProbeFallback != rhs.zenzaiGpuProbeFallback {return false}
+    if lhs.zenzaiGpuCrashFallback != rhs.zenzaiGpuCrashFallback {return false}
     if lhs.xdgConfigHomePath != rhs.xdgConfigHomePath {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true

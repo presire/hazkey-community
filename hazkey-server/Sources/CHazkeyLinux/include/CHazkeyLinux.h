@@ -14,6 +14,9 @@ int hazkey_spawn_probe(const char *path, char *const argv[], pid_t *pid);
 int hazkey_wait_exit_code(int status);
 int hazkey_wait_signal(int status);
 int hazkey_sealed_memfd(const char *name, const void *data, size_t length);
+int hazkey_gpu_crash_guard_install(const char *record_path);
+void hazkey_gpu_crash_guard_enter(const char *device_name);
+void hazkey_gpu_crash_guard_leave(void);
 #ifdef __cplusplus
 }
 #endif

@@ -182,7 +182,7 @@ private final class CPUBackendDirectoryCache: @unchecked Sendable {
     }
 }
 
-/// CPUライブラリだけを私有の一時ディレクトリへリンクし、失敗時は読み込みを禁止する
+/// CPUライブラリのみを私有の一時ディレクトリへリンクし、失敗時は読み込みを禁止する
 func cpuOnlyBackendDirectory(
     baseDirectory: String? = nil,
     fileManager: FileManager = .default
@@ -232,9 +232,9 @@ func cpuOnlyBackendDirectory(
     return stagingDirectory.path
 }
 
-/// 第2段階のフォールバックとしてVulkanなしのCPUデバイスだけを読み込む
+/// 第2段階のフォールバックとしてVulkanなしのCPUデバイスのみを読み込む
 ///
-/// cpuOnlyBackendDirectory()が作成したVulkanなしのディレクトリからバックエンドを再読み込みし、他のGPUプラグインが存在する場合も考慮してCPUデバイスだけを残す
+/// cpuOnlyBackendDirectory()が作成したVulkanなしのディレクトリからバックエンドを再読み込みし、他のGPUプラグインが存在する場合も考慮してCPUデバイスのみを残す
 ///
 /// ディレクトリを作成できない場合のみ空配列を返してモデルを完全に無効化する
 ///
@@ -319,5 +319,102 @@ func loadZenzaiDevicesSafely() -> (devices: [GGMLBackendDevice], probeOutcome: B
                 + "using CPU backends only."
         )
         return (cpuOnlyZenzaiDevices(), outcome)
+    }
+}
+
+/// GPU推論中のクラッシュを記録するファイルのURLを返す
+///
+/// 状態ディレクトリ直下の[zenzai_gpu_crash]を指す
+///
+/// - Returns: 記録ファイルのURL
+func gpuCrashRecordURL() -> URL {
+    HazkeyServerConfig.getStateDirectory().appendingPathComponent("zenzai_gpu_crash")
+}
+
+/// 状態ディレクトリを用意して致命的シグナルのクラッシュ記録ガードを登録する
+///
+/// 1回の異常終了を記録へ残し、次の起動時にCPUへ切り替えられるようにする
+///
+/// 失敗してもサーバの起動は継続し、ログのみを残す
+func installGPUCrashGuard() {
+    let stateDirectory = HazkeyServerConfig.getStateDirectory()
+    do {
+        try FileManager.default.createDirectory(
+            at: stateDirectory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+    } catch {
+        hazkeyLog("[GPUCrashGuard] Failed to create state directory \(stateDirectory.path): \(error)")
+        return
+    }
+    HazkeyServerConfig.tightenPrivateDirectory(stateDirectory)
+    guard hazkey_gpu_crash_guard_install(gpuCrashRecordURL().path) == 0 else {
+        hazkeyLog("[GPUCrashGuard] Failed to install crash guard: \(errno)")
+        return
+    }
+}
+
+/// GPUを使用する処理をクラッシュ記録の対象区間で囲む
+///
+/// [deviceName]がnilの場合はガードを張らずに[body]をそのまま実行する
+///
+/// - Parameters:
+///   - deviceName: クラッシュ時に記録するデバイス名
+///   - body: ガード区間内で実行する処理
+/// - Returns: [body]の戻り値
+/// - Throws: [body]が投げたエラー
+func withGPUCrashGuard<T>(deviceName: String?, _ body: () throws -> T) rethrows -> T {
+    guard let deviceName else {
+        return try body()
+    }
+    deviceName.withCString { hazkey_gpu_crash_guard_enter($0) }
+    defer { hazkey_gpu_crash_guard_leave() }
+    return try body()
+}
+
+/// 前回のGPU推論中のクラッシュ記録を読み取って削除する
+///
+/// 記録ファイルが無い場合や状態を取得できない場合、およびパスがディレクトリの場合は削除せずnilを返す
+///
+/// ファイルは存在するが、空、または、シンボリックリンク・非正規ファイル・サイズ超過・UTF-8でない場合は、内容を信用せず削除のみを行い、空文字列を返す
+/// それ以外の場合は、前後の空白と改行を除いたデバイス名を返す
+///
+/// - Returns: 記録されたデバイス名、記録なしまたは参照不能時はnil、内容が信用できない記録は空文字列
+func consumeGPUCrashRecord() -> String? {
+    let url = gpuCrashRecordURL()
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+        let err = errno
+        if err == ENOENT || err == ENOTDIR {
+            return nil
+        }
+        hazkeyLog("[GPUCrashGuard] Failed to inspect crash record: \(err)")
+        return nil
+    }
+    if (info.st_mode & S_IFMT) == S_IFDIR {
+        hazkeyLog("[GPUCrashGuard] Crash record path is a directory; ignoring.")
+        return nil
+    }
+    let data: Data
+    do {
+        data = try readValidatedFileData(at: url, limit: 4096)
+    } catch {
+        let code = (error as? POSIXError)?.code
+        if code == .ENOENT || code == .ENOTDIR { return nil }
+        hazkeyLog("[GPUCrashGuard] Discarding unreadable crash record: \(error)")
+        removeGPUCrashRecord(at: url)
+        return ""
+    }
+    removeGPUCrashRecord(at: url)
+    guard let text = String(data: data, encoding: .utf8) else {
+        hazkeyLog("[GPUCrashGuard] Discarding crash record with invalid UTF-8")
+        return ""
+    }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// クラッシュ記録ファイルを削除する
+private func removeGPUCrashRecord(at url: URL) {
+    if unlink(url.path) != 0, errno != ENOENT {
+        hazkeyLog("[GPUCrashGuard] Failed to remove crash record: \(errno)")
     }
 }
