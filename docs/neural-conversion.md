@@ -396,7 +396,7 @@ Q5_K・Q6_K等で量子化した重みの行列積を、llama.cppのtiledとい�
 #### 変換時間に占めるニューラル推論の割合
 
 変換 (候補の生成) にかかる時間のうち、ニューラル推論が占める割合は、モデルと実行環境によって異なります。  
-割合は環境により大きく変わるため、固定の数値は示しません。　　
+割合は環境により大きく変わるため、固定の数値は示しません。  
 
 以下は、計測例です。  
 
@@ -438,7 +438,7 @@ Q5_K・Q6_K等で量子化した重みの行列積を、llama.cppのtiledとい�
 <br>
 
 上の表と同じ条件で計測するには、ソースツリーの`hazkey-server/benchmark/zenzai_benchmark.py`の`latency`サブコマンドを使用します。  
-ビルドしたサーバを、利用者の設定と学習データから隔離した一時ディレクトリで起動して計測します。(稼働中のサーバには触れません)  
+インストールしたサーバ、またはビルドしたサーバを、利用者の設定と学習データから隔離した一時ディレクトリで起動して計測します。(稼働中のサーバには触れません)  
 
 Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
 以下のコマンドでインストールします。  
@@ -462,11 +462,34 @@ sudo apt install protobuf-compiler python3-protobuf
 ```
 
 計測は以下のコマンドで実行します。  
+計測に使用するHazkey Communityは、インストール先に応じて指定します。  
 
 ```sh
+# パッケージ (/usr) へインストールした場合 (/usr/localの場合は--prefix /usr/local)
+python3 hazkey-server/benchmark/zenzai_benchmark.py latency --prefix /usr
+
+# /opt等へインストールした場合 (CMAKE_INSTALL_PREFIXに指定した値)
+python3 hazkey-server/benchmark/zenzai_benchmark.py latency --prefix /opt/hazkey-community
+
+# ビルドツリーのサーバを使用する場合
 python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
 ```
 
+- `--prefix`と`--build-dir`を省略すると、ソースツリーの`build/`、`/usr`、`/usr/local`の順に探します。  
+  
+  `--prefix`または`--build-dir`を指定した場合は、指定した場所のみを探します。  
+- 例えば、サーバは、インストール先の以下のディレクトリから探します。  
+  - `lib64/hazkey-community/`  
+  - `lib/hazkey-community/`  
+  - `lib/<アーキテクチャ>/hazkey-community/` (Debian / Ubuntu)  
+  
+  変換辞書は、サーバと同じインストール先の`share/hazkey-community/Dictionary`を使用します。  
+  (別の変換辞書は`--dictionary`で指定した場合だけ使用します)  
+  
+  ビルドツリーのサーバは、ソースツリーの変換辞書と`<ビルドディレクトリ>/bin`の共有ライブラリを使用します。  
+- 見つからない場合は、探した場所を表示します。  
+  `--server`・`--lib-dir`・`--dictionary`で、サーバ・共有ライブラリ・変換辞書を個別に指定することもできます。  
+- 計測ではソースツリーの`protocol/`を使用してサーバと通信するため、インストールしたバージョンと同じタグのソースツリーで実行してください。  
 - 計測するデバイスは、サーバが利用できるもの (CPUとVulkanのデバイス) から自動で選択します。  
   GPU / iGPUが無い環境やVulkanバックエンドを使用できない環境では、CPUのみを計測します。  
 - モデルは`~/.local/share/hazkey-community/zenzai/models`から探し、存在しないモデルの列は省略します。  
@@ -488,7 +511,7 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
 
 #### 長い読みの変換時間 (azooKeyとの比較)
 
-長い読みを一括入力した後、スペースキーで1回変換するまでの時間を、azooKeyと比較しました。  
+長い読みを一括入力した後、スペースキーで1回変換するまでの時間を、azooKeyと比較しています。  
 辞書で作成した候補をモデルでまとめて評価し、食い違った箇所だけを直します。  
 
 **スペースキー1回の変換にかかる時間 (CPU)**  
@@ -536,9 +559,10 @@ Pythonのprotobufパッケージと`protoc`コマンドが必要です。
 (インストール方法は、「[変換時間に占めるニューラル推論の割合](#変換時間に占めるニューラル推論の割合)」を参照)  
 
 ```sh
-python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading --build-dir build
+python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading
 ```
 
+- 計測するHazkey Communityの指定 (`--prefix`・`--build-dir`) は、`latency`と同じです。  
 - 読みは`hazkey-server/benchmark/long_readings.tsv`を使用します。  
 - CPUに加えて、利用できるVulkanのデバイス (GPU / iGPU) ごとに表を出力します。  
   (`--devices`オプションで計測するデバイスを指定できます)  
@@ -576,46 +600,57 @@ CPUバックエンドは、起動時にCPUの命令セットに合う実装 (SSE
 
 ### 計測結果の報告 (report)
 
-インストール済みのパッケージで計測して、結果を開発者へ報告するためのサブコマンドです。  
-環境情報 (CPU・GPU・Mesaのバージョン・電力の状態) とCPUと全てのVulkanデバイスの`latency`を1回で計測して、  
-Markdownのレポートを出力します。  
+インストールしたHazkey Communityで計測して、結果を開発者へ報告するためのサブコマンドです。  
+環境情報 (CPU・GPU・Mesaのバージョン・電力の状態) の取得と、CPUと全てのVulkanデバイスでの`latency`の計測を1回で行い、Markdownのレポートを出力します。  
 
-報告いただいたCPU・GPU / iGPUの世代を基に、その世代と周辺の世代に向けた変換処理のスループット最適化を検討します。  
+報告いただいたCPU・GPU / iGPUの世代を基に、その世代と周辺の世代に向けて、AzooKeyKanaKanjiConverterとllama.cppの変換処理のスループットの最適化を検討します。  
+古い世代に限らず、新しいCPU・GPU / iGPUでも使用できます。  
 
 ```sh
 python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
 ```
 
+計測が完了したら、「[GitHub Issueへの報告](#github-issueへの報告)」の手順で報告してください。  
+
 | オプション | 内容 |
 |:---|:---|
-| `--quick` | 短時間版<br>(先頭40読み・最大3モデル・融合OFFの計測を省略) |
+| `--quick` | 短時間版<br>(先頭40読み・最大3モデル・融合OFFの計測を省略)<br><br>`--model`を指定した場合は、指定したモデルを全て計測 |
 | `--output <保存するレポートファイルのパス>` | レポートの保存先<br>(デフォルト：`~/hazkey-benchmark-report.md`) |
 | `--json <保存する計測値ファイルのパス>` | 生の計測値を保存 |
 | `--model <計測するモデルファイルのパス>` | 計測するモデル (複数指定可)<br><br>省略時は下記の候補のうち、<br>`~/.local/share/hazkey-community/zenzai/models`にあるもの |
-| `--devices CPU,Vulkan0` | 計測するデバイス<br>(カンマ区切り。省略時はCPUと全てのVulkanデバイス) |
+| `--devices CPU,Vulkan0` | 計測するデバイス<br>(カンマ区切り。省略時はCPUと全てのVulkanデバイス)<br><br>デバイス名は、計測の開始時に標準エラーへ表示される「利用できるデバイス」で確認 |
+| `--limit-readings <読みの数>` | 使用する読みの数 (動作確認用)<br>(先頭の2件は慣らしとして集計から除くため、3以上を指定) |
+| `--prefix <インストール先>` | `/usr`・`/usr/local`以外へインストールしたHazkey Communityを計測<br>(`CMAKE_INSTALL_PREFIX`オプションに指定した値) |
+| `--build-dir <ビルドディレクトリ>` | ビルドツリーのサーバを計測 |
 | `--keep` | 計測に使用した一時ディレクトリ (サーバのログと証跡) を残す |
 
 <br>
 
-- ソースツリー (`hazkey-server/benchmark/`と`protocol/`)・Pythonのprotobufパッケージおよび`protoc`コマンドが必要です。  
-  (インストール方法は、[README.md](../README.md#ベンチマーク)を参照)  
+#### 計測の準備
+
+- ソースツリー (`hazkey-server/benchmark/`と`protocol/`)・Pythonのprotobufパッケージ・`protoc`コマンドが必要です。  
+  コマンドは、ソースツリーのルートディレクトリで実行します。  
   
-  サーバ・ライブラリ・辞書は、インストール済みのパッケージから自動で検出します。  
-- 計測の前に、設定画面の[AI]タブでモデルを1つ以上ダウンロードしてください。  
+  インストール方法と、サーバ・ライブラリ・辞書の検出方法は、「[変換時間に占めるニューラル推論の割合](#変換時間に占めるニューラル推論の割合)」の`latency`と同じです。  
+  (`report`は、`--build-dir`を指定しない限り、ソースツリーの`build/`を探しません)  
+- 設定画面の[AI]タブで、モデルを1つ以上ダウンロードしてください。  
   `--model`を省略すると、下記のモデルのうち、ダウンロード済みのモデルを計測します。  
   
-  `zenz-v3.2-small` / `zenz-v3.2-xsmall`  
-  `jinen-v2-small` / `jinen-v2-xsmall` (Q4_K_M・Q5_K_M・Q8_0・f16)  
-  `Nagamochi Stage2 (Q5_K_M)`  
+  - `zenz-v3.2-small` / `zenz-v3.2-xsmall`  
+  - `jinen-v2-small` / `jinen-v2-xsmall` (Q4_K_M・Q5_K_M・Q8_0・f16)  
+  - `Nagamochi Stage2 (Q5_K_M)`  
 - AC電源に接続し、電力プロファイルを`balanced`または`performance`にして、他の重い処理を止めてから実行してください。  
   バッテリー駆動・`power-saver`・高負荷・CPUのみへの縮退のいずれかの場合は、レポートの冒頭に警告が出ます。  
 - 所要時間は、`--quick`で約4分、`--quick`なしで約20分です。  
   (Ryzen 9 9900X・Core i7-8550Uでの実測)  
+  
   `--quick`なしは、全てのモデルを135読みずつ計測し、Vulkanは融合OFF (`GGML_VK_DISABLE_FUSION=1`) も計測するため、  
   モデルが多い環境や遅いGPUでは30分を超える場合があります。  
-  
   進捗 (`[3/9]`等) は標準エラーに表示されます。  
-- レポートの環境の各項目は、次の判断に使用します。  
+
+#### レポートの内容
+
+- 環境の各項目は、次の判断に使用します。  
 
   | 項目 | 用途 |
   |:---|:---|
@@ -626,33 +661,37 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
 
 - GPUのdeviceIDとMesaのバージョンは、`vulkaninfo`コマンド (`vulkan-tools`パッケージ) で取得します。  
   無くても計測できますが、該当の項目は「vulkaninfo なし」または「不明」になります。  
+- 計測条件には、実行したコマンド・入力の間隔・推論回数の上限・条件付けと、  
+  値を設定した環境変数 (`GGML_`・`HAZKEY_ZENZAI_`・`RADV_`・`ANV_`・`MESA_`で始まるものと、Vulkan Loaderの`VK_DRIVER_FILES`等) を記録します。  
+  環境変数を変えて計測した複数のレポートは、この項目で見分けます。  
+- 結果の各セルには、推論1回あたりの時間と、モデルへ送ったトークン1個あたりの時間も載せます。  
+  推論1回あたりの時間は、GPU / iGPUへの命令の発行と同期の固定費、トークン1個あたりの時間は、演算とメモリ帯域の目安です。  
+  (どちらも推論の合計時間を割った値のため、トークン1個あたりの時間にも固定費が含まれます)  
+- 計測前後のクロックの表は、計測中にCPU / GPUのクロックが上がっていたかを確認するためのものです。  
+  `scaling_cur_freq`等は瞬時値のため、計測の前後に待機状態へ戻っていると低い値になります。  
+  電力プロファイルとガバナーの設定と合わせて読んでください。  
 - 失敗した組み合わせは、原因とサーバのログの末尾20行をレポートに載せます。  
   失敗した時と`--keep`を指定した時は、一時ディレクトリ (`/tmp/hzrep-*`) を残し、そのパスを標準エラーに表示します。  
-- レポートでは、ホームディレクトリのパス・ユーザー名・ホスト名を`<HOME>`・`<USER>`・`<HOST>`へ置き換えます。  
-  機種は`/sys/class/dmi/id/`の`sys_vendor`と`product_name`だけを読み、シリアル番号等は読みません。  
-  GitHubのissueへ貼り付ける前に、ログの末尾やパスに公開したくない情報が無いか確認してください。  
-- メモリの種類・速度・チャネル数 (例: DDR4-2400のデュアルチャネル) は自動で取得できないため、分かる場合はissueへ書き添えてください。  
-  iGPUはメモリ帯域の影響を強く受けます。  
+- ホームディレクトリのパス・ユーザ名・ホスト名は、`<HOME>`・`<USER>`・`<HOST>`へ置き換えます。  
+  機種は、`/sys/class/dmi/id/`の`sys_vendor`と`product_name`のみを読み、シリアル番号等は読みません。  
 
 <br>
 
 レポートの例を次に示します。  
 
 > [!NOTE]
-> `--devices CPU --limit-readings 5 --model zenz-v3.2-small.gguf`で計測した例です。  
+> `--devices CPU --limit-readings 5 --model ~/.local/share/hazkey-community/zenzai/models/zenz-v3.2-small.gguf`で計測した例です。  
 > 通常は、モデル名に`.gguf`が付かず、読みは`--quick`で40件になります。  
 > Vulkanのデバイスとモデルごとの列・行も増えます。  
-> 
-> Hazkey Communityのバージョンは、サーバをパッケージから検出できないと「不明」になります。  
 
 <br>
 
 ````markdown
 # hazkey Zenzai 計測レポート
 
-- 計測日時 : 2026-12-12 20:10
-- スクリプト : zenzai_benchmark.py (commit e5f6c56)
-- 読み : 5件 (--quick)
+- 計測日時 : 2026-12-18 01:21
+- スクリプト : zenzai_benchmark.py (commit f26fbbe)
+- 読み : 5件
 
 ## 環境
 
@@ -667,20 +706,32 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
 | Vulkan GPU0 | AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (deviceID 0x13c0, radv, Mesa 24.3.3, api 1.3.296) |
 | Python | 3.13.16 |
 | Mesa | Mesa 24.3.3 |
-| 電力プロファイル | balanced |
+| 電力プロファイル | performance |
 | AC電源 | 不明 (ACの情報なし) |
-| CPUのガバナー | powersave |
-| 負荷平均 (1分) | 0.67 |
+| CPUのガバナー | performance |
+| 負荷平均 (1分) | 0.68 |
 | 利用できるデバイス | Vulkan0 (AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)), CPU (AMD Ryzen 9 9900X 12-Core Processor) |
 | GPUプローブのフォールバック | なし |
+
+## 計測条件
+
+| 項目 | 値 |
+|:---|:---|
+| コマンド | `zenzai_benchmark.py report --devices CPU --limit-readings 5 --model ~/.local/share/hazkey-community/zenzai/models/zenz-v3.2-small.gguf` |
+| 環境変数 | なし |
+| 入力の間隔 | 60[ms] |
+| 推論回数の上限 | 8 |
+| 慣らしの読み | 2件 |
+| 条件付け | 話題 : 日常の話題、文体 : です・ます調、好み : 一般的な表記 |
 
 ## 結果
 
 各セルは、p50 / 平均 / p90 [ms]と候補生成の時間に占める推論の割合です。  
+推論がある場合は、推論1回あたりとモデルへ送ったトークン1個あたりの推論の時間も載せます。  
 
 | 構成 | zenz-v3.2-small.gguf |
 |:---|---:|
-| CPU | 3.4 / 4.2 / 9.1[ms]<br>(推論 41[%]) |
+| CPU | 2.9 / 3.3 / 7.7[ms]<br>(推論 44[%])<br>(推論1回 1.90[ms]、1トークン 0.537[ms]) |
 
 ### 計測前後のクロック
 
@@ -697,22 +748,188 @@ load_tensors:   CPU_Mapped model buffer size =    70.26 MiB
 ```
 ````
 
-<ins>このファイルの内容を、GitHub Issueに添付してください。</ins>  
-<ins>個人情報は一切含めておりません。</ins>  
+<br>
 
-ユーザ自身が分かる場合は、次の情報をGitHub Issueに書き添えていただければ幸いです。(自動取得不可)  
+#### 目的別の計測例
+
+GPU / iGPUの型番によって変換が遅い場合に、遅い箇所を開発者が特定するための計測例です。  
+結果は、「[GitHub Issueへの報告](#github-issueへの報告)」の手順で報告してください。  
+
+- 計測条件を変える環境変数は、コマンドを実行するシェルで指定します。  
+  (`~/.config/hazkey-community/env`の設定は、計測では読まれません)  
+- `export`した環境変数は、同じシェルで以降に実行する計測にも引き継がれます。  
+  別の条件で計測する前に、`unset`で外してください。  
+
+**1. GPU / iGPUを1台に絞った標準の報告**  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+        --devices CPU,Vulkan0 \
+        --output ~/hazkey-report-vulkan0.md
+```
+
+- 同じPCのCPUの結果が比較の基準になります。  
+  GPU / iGPUがCPUより遅い場合も、その結果自体が最適化の手掛かりになります。  
+- `--quick`を付けないため、融合OFFの行も計測します。  
+  融合OFFの方が速い場合は、その型番で要素演算の融合が合っていません。  
+
+**2. 量子化の種類ごとの差**  
+
+量子化の種類 (Q4_K_M・Q5_K_M・Q8_0・f16) によって、GPU / iGPU上で使用される計算処理が異なります。  
+特定の種類だけが遅い場合は、その種類の計算処理を最適化の対象にします。  
+
+(計測する量子化のモデルは、事前に設定画面の[AI]タブでダウンロードしてください)  
+
+```sh
+export MODEL=$HOME/.local/share/hazkey-community/zenzai/models
+
+python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+        --quick             \
+        --devices Vulkan0   \
+        --model $MODEL/jinen-v2-small-Q4_K_M.gguf \
+        --model $MODEL/jinen-v2-small-Q5_K_M.gguf \
+        --model $MODEL/jinen-v2-small-Q8_0.gguf   \
+        --model $MODEL/jinen-v2-small-f16.gguf    \
+        --output ~/hazkey-report-quant.md
+```
+
+- `--model`には、モデルのフルパスを指定します。  
+  (相対パスは、モデルのディレクトリではなく、コマンドを実行したディレクトリが基準になります)  
+
+**3. 計算処理の切り替えによる比較**  
+
+環境変数でllama.cppのVulkanバックエンドの計算処理を切り替えて、何も付けない場合と比較します。  
+速くなる組み合わせがあれば、その型番ではデフォルトの計算処理が合っていません。  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+        --quick           \
+        --devices Vulkan0 \
+        --output ~/hazkey-report-base.md
+
+export GGML_VK_DISABLE_MMVQ=1
+
+python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+        --quick           \
+        --devices Vulkan0 \
+        --output ~/hazkey-report-no-mmvq.md
+```
+
+| 環境変数 | 切り替える内容 |
+|:---|:---|
+| `GGML_VK_DISABLE_MMVQ=1` | 量子化した行列とベクトルの積で、整数の内積 (MMVQ) を使用しない |
+| `GGML_VK_FORCE_MMVQ=1` | 同じ積で、整数の内積 (MMVQ) を常に使用する |
+| `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1` | 整数の内積の命令を使用しない |
+| `GGML_VK_DISABLE_F16=1` | 16ビット浮動小数点数の演算を使用しない |
+| `GGML_VK_DISABLE_FUSION=1` | 要素演算の融合を使用しない<br>(`--quick`なしの`report`は、この行を自動で計測します) |
+
+- 比較するレポートは、同じオプション (`--quick`・`--devices`・`--model`) で計測してください。  
+- 保存先のファイル名にも環境変数名を入れると、複数のレポートを区別しやすくなります。  
+
+**4. CPUの推論スレッド数を変えた比較**  
+
+コア数の少ないCPUでは、CPUとGPU / iGPUのどちらが速いかがスレッド数によって変わります。  
+
+```sh
+export HAZKEY_ZENZAI_CPU_THREADS=4
+
+python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+        --quick               \
+        --devices CPU,Vulkan0 \
+        --output ~/hazkey-report-cpu4.md
+```
+
+- 環境変数`HAZKEY_ZENZAI_CPU_THREADS`は、`1〜8`を指定します。  
+- CPUの命令セットごとの比較は、「[CPU: 1回の復号の目安](#cpu-1回の復号の目安)」の`cpu-decode`を使用します。  
+
+**5. 長い読みの一括変換**  
+
+打鍵ごとの変換と、長い読みの一括変換では、GPU / iGPU上で使用される計算処理が異なります。  
+
+```sh
+python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading \
+        --devices CPU,Vulkan0 \
+        --json ~/hazkey-long-vulkan0.json
+
+export GGML_VK_DISABLE_COOPMAT=1
+
+python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading \
+        --devices Vulkan0
+```
+
+- `GGML_VK_DISABLE_COOPMAT=1`は、行列演算ユニット (cooperative matrix) を使用しません。  
+  対応するGPU (Radeon RX 7000シリーズ・Intel Arc・GeForce RTX等) でのみ違いが出ます。  
+- `long-reading`の出力は標準出力の表で、計測条件は記録されません。  
+
+**計測時の注意**  
+
+- 同じコマンドを2回実行して、p90の差が大きい場合は、負荷や電源の状態を見直してから計測し直してください。  
+- 計測では読みを続けて入力するため、しばらく操作しなかった後の最初の変換の遅れ (GPUの省電力状態からの復帰) は結果に現れません。  
+  この遅れは、[GPUのスリープを防ぐ](#gpuのスリープを防ぐ)で解消できる場合があります。  
+
+<br>
+
+#### 開発者から依頼された場合: 演算ごとの内訳
+
+開発者から依頼された場合のみ、演算ごとの所要時間を計測して、GitHub Issueへ記載してください。  
+演算ごとに時刻を取得するため、所要時間は通常の計測より長くなり、他のレポートとは比較できません。  
+
+```sh
+export MODEL=$HOME/.local/share/hazkey-community/zenzai/models
+export GGML_VK_PERF_LOGGER=1
+export GGML_VK_PERF_LOGGER_FREQUENCY=10
+
+python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+        --quick             \
+        --limit-readings 10 \
+        --devices Vulkan0   \
+        --model $MODEL/zenz-v3.2-small.gguf \
+        --keep              \
+        --output ~/hazkey-report-perf-logger.md
+```
+
+計測が完了すると、残した一時ディレクトリのパスが標準エラーに表示されます。  
+そのディレクトリのサーバログから、最後の内訳を取り出します。  
+
+```sh
+awk '/^Vulkan Timings:/{b="";f=1} f{b=b $0 "\n"} /^Total time:/{f=0;last=b} END{printf "%s",last}' \
+    /tmp/hzrep-XXXXXXXX/run1/server.log
+```
+
+- 内訳は、モデルの計算を10回行うごとに1つ出力されます。  
+  上記のコマンドは、最後の1つ (数十行) だけを取り出します。  
+- 出力の各行は、`演算名 (行列の大きさ): 回数 x 1回の平均[us] = 合計[us] (GFLOPS/s)`の形式です。  
+  同じ演算でも、行列の大きさ (`n=1`は打鍵ごとの1トークン、`n=33`等はまとめて送ったトークン数) ごとに分かれるため、遅い組み合わせを特定できます。  
+
+<br>
+
+#### GitHub Issueへの報告
+
+計測の方法に応じて、以下をGitHub Issueへ添付または貼り付けてください。  
+
+| 計測の方法 | 添付・貼り付けるもの |
+|:---|:---|
+| `report`<br>(目的別の計測例の1〜4を含む) | 出力されたレポートのファイル |
+| `long-reading`<br>(目的別の計測例の5) | 出力された表と、実行したコマンド (環境変数を含む)<br>(計測条件が記録されないため) |
+| 演算ごとの内訳 | `awk`で取り出した内訳の部分のみ<br>(サーバログの全体は大きいため不要) |
+
+<ins>`report`のレポートでは、ホームディレクトリのパス・ユーザ名・ホスト名を置き換えて出力しています。</ins>  
+ただし、全ての個人情報を取り除くものではありません。  
+
+レポート・JSON・ログの抜粋・コマンドを貼り付ける前に、ログの末尾やパスに公開したくない情報が無いか確認してください。  
+
+以下は自動で取得できないため、分かる範囲でGitHub Issueに書き添えていただければ幸いです。  
 
 - メモリの種類・速度・チャネル数 (例: DDR4-2400デュアルチャネル、LPDDR4x-4266オンボード)  
-
-- 計測前後のクロックの表は、計測中にCPU / GPUのクロックが上がっていたかを確認するためのものです。  
-  `scaling_cur_freq`等は瞬時値のため、計測の前後に待機状態へ戻っていると低い値になります。  
-  電力プロファイルとガバナーの設定と合わせて読んでください。  
+  iGPUはメモリ帯域の影響を強く受けます。  
+- ノートPCの場合は、内蔵GPUと単体GPU (dGPU) を切り替える構成 (ハイブリッドグラフィックス) か否か  
+- Hazkey Communityのバージョン (パッケージ以外でインストールしたため、レポートで「不明」になった場合)  
 
 <br>
 
 ### GPU / iGPUの対応状況
 
-llama.cppのVulkanバックエンドは、Vulkan 1.2に加えて、16ビットストレージ (`storageBuffer16BitAccess`) を必要とします。  
+llama.cppランタイムのVulkanバックエンドは、Vulkan 1.2に加えて、16ビットストレージ (`storageBuffer16BitAccess`) を必要とします。  
 <ins>条件を満たさないデバイスは起動時に除外され、CPUバックエンドで動作します。</ins>  
 
 | 種類 | 使用できる見込み | 使用不可 |

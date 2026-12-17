@@ -535,8 +535,15 @@ sudo apt install protobuf-compiler python3-protobuf
 計測は以下のコマンドで実行します。  
 
 ```sh
+# パッケージ (/usr) へインストールした場合 (/usr/localの場合は--prefix /usr/local)
+python3 hazkey-server/benchmark/zenzai_benchmark.py latency --prefix /usr
+python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading --prefix /usr
+
+# /opt等へインストールした場合 (CMAKE_INSTALL_PREFIXに指定した値)
+python3 hazkey-server/benchmark/zenzai_benchmark.py latency --prefix /opt/hazkey-community
+
+# ビルドツリーのサーバを使用する場合
 python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
-python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading --build-dir build
 
 ninja -C build hazkey-decode-bench
 python3 hazkey-server/benchmark/zenzai_benchmark.py cpu-decode --bench build/bin/hazkey-decode-bench

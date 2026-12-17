@@ -1,20 +1,33 @@
 #!/usr/bin/env python3
 """
 @file zenzai_benchmark.py
-@brief 候補生成の所要時間とニューラル推論 (Zenzai) の性能を計測する
+@brief 候補生成の所要時間とニューラル推論の性能を計測する
 
 サブコマンドで4つの計測を使い分ける
-latency は、readings.tsvの読みを1文字ずつ入力して、候補生成1回あたりの平均所要時間とニューラル推論の割合を求める
-long-reading は、long_readings.tsvの長い読み (30〜75文字) を一括入力して、通常変換1回の所要時間を求める
-cpu-decode は、hazkey-decode-benchをCPUの命令セットごとに実行して、1回の復号の時間を求める
-report は、インストール済みの環境を自動検出してlatencyと同じ計測を行い、環境情報と結果をGitHub issueへ貼れるMarkdownのレポートにまとめる
+
+latency:
+readings.tsvの読みを1文字ずつ入力して、候補生成1回あたりの平均所要時間とニューラル推論の割合を求める
+
+long-reading:
+long_readings.tsvの長い読み (30〜75文字) を一括入力して、通常変換1回の所要時間を求める
+
+cpu-decode:
+hazkey-decode-benchをCPUの命令セットごとに実行して、1回の復号の時間を求める
+
+report:
+インストール済みの環境を自動検出してlatencyと同じ計測を行い、環境情報と結果をGitHub issueへ貼れるMarkdownのレポートにまとめる
 
 latencyとlong-readingとreportは、ビルドしたhazkey-serverを一時ルートで別プロセスとして起動する
 一時ルートにはXDGの各ディレクトリを作り、稼働中のサーバ・利用者の設定・学習データには触れない
 所要時間は、サーバが[HAZKEY_PERF_EVIDENCE]の指すファイルへ書く証跡 (1行1件のJSON) から集計する
 
-使い方 : zenzai_benchmark.py {latency,long-reading,cpu-decode,report} [オプション] (オプションは各サブコマンドの--helpを参照)
-終了コード : 0 = 計測成功、1 = 計測に失敗した組み合わせがある (cpu-decodeはhazkey-decode-benchが無い、または全セルが失敗)、2 = 準備の失敗 (サーバ・protobuf・モデル・読みが無い、cpu-decodeでは起こらない)
+使い方:
+zenzai_benchmark.py {latency,long-reading,cpu-decode,report} [オプション] (オプションは各サブコマンドの--helpを参照)
+
+終了コード:
+0 = 計測成功
+1 = 計測に失敗した組み合わせがある (cpu-decodeはhazkey-decode-benchが無い、または全セルが失敗)
+2 = 準備の失敗 (サーバ・protobuf・モデル・読みが無い、cpu-decodeでは起こらない)
 """
 
 import argparse
@@ -25,6 +38,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -65,18 +79,19 @@ REPORT_QUICK_PRIORITY = ("zenz-v3.2-small", "jinen-v2-small (Q5_K_M)", "jinen-v2
 REPORT_QUICK_MODEL_LIMIT = 3        # --quickで計測するモデルの上限
 REPORT_QUICK_READINGS = 40          # --quickで使う読みの数
 REPORT_FUSION_OFF_ENV = {"GGML_VK_DISABLE_FUSION": "1"}  # Vulkanの要素演算の融合を無効にする環境変数
-REPORT_INSTALLED_DIRS = (  # パッケージがサーバを置くディレクトリ (Debian系のmultiarchはglobで探す)
-    "/usr/lib64/hazkey-community",
-    "/usr/lib/hazkey-community",
-    "/usr/lib/*/hazkey-community",
-)
-REPORT_INSTALLED_DICTIONARIES = (  # パッケージが変換辞書を置くディレクトリ
-    "/usr/share/hazkey-community/Dictionary",
-    "/usr/share/hazkey/Dictionary",
-)
+INSTALL_PREFIXES = ("/usr", "/usr/local")  # 自動で探すインストール先 (パッケージとCMakeの既定)
+INSTALL_LIB_DIRS = ("lib64", "lib", "lib/*")  # <prefix>の下でサーバを置くディレクトリ (Debian系のmultiarchはglobで探す)
+INSTALL_DICTIONARY = "share/hazkey-community/Dictionary"  # <prefix>の下の変換辞書
+SOURCE_DICTIONARY = os.path.join(REPO_ROOT, "hazkey-server/azooKey_dictionary_storage/Dictionary")
+DEFAULT_BUILD_DIR = os.path.join(REPO_ROOT, "build")  # latencyとlong-readingが最初に探すビルドディレクトリ
 REPORT_MINUTES_PER_RUN = 3.0        # 所要時間の概算に使う、1組み合わせあたりの分数 (読み135件)
 REPORT_FULL_READINGS = 135          # 概算の基準にする読みの数
 REPORT_DEFAULT_OUTPUT = "~/hazkey-benchmark-report.md"  # レポートの既定の保存先
+REPORT_ENV_PREFIXES = ("GGML_", "HAZKEY_ZENZAI_", "RADV_", "ANV_", "MESA_")  # 計測条件に記録する環境変数の接頭辞
+REPORT_ENV_NAMES = (  # 計測条件に記録するVulkan Loaderの環境変数
+    "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES",
+    "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE",
+)
 
 # latency
 LATENCY_MODELS = [  # 文書の表と同じ並びの既定モデル (表示名, ファイル名)
@@ -225,22 +240,31 @@ class Server:
             # 計測条件を変えるための指定 (例 : Vulkanの融合の無効化) を、固定の設定より優先する
             env.update(extra_env)
         with open(self.log_path, "wb") as log:
-            self.proc = subprocess.Popen([server_path], env=env, stdout=log, stderr=subprocess.STDOUT,
-                                         start_new_session=True)
+            try:
+                self.proc = subprocess.Popen([server_path], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                             start_new_session=True)
+            except OSError as error:
+                # 実行権限が無いなどで起動できない場合も、呼び出し側が扱う起動失敗にそろえる
+                raise RuntimeError(f"サーバを起動できませんでした : {error}") from error
         socket_path = os.path.join(dirs["runtime"], f"hazkey-community-server.{os.getuid()}.sock")
         deadline = time.monotonic() + SERVER_START_TIMEOUT_SEC
-        while self.sock is None:
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"サーバが起動しませんでした (ログ : {self.log_path})")
-            if os.path.exists(socket_path):
-                try:
-                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    sock.connect(socket_path)
-                    self.sock = sock
-                    break
-                except OSError:
-                    sock.close()
-            time.sleep(0.1)
+        try:
+            while self.sock is None:
+                if self.proc.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"サーバが起動しませんでした (ログ : {self.log_path})")
+                if os.path.exists(socket_path):
+                    try:
+                        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        sock.connect(socket_path)
+                        self.sock = sock
+                        break
+                    except OSError:
+                        sock.close()
+                time.sleep(0.1)
+        except BaseException:
+            # 呼び出し側はstopを呼べないため、起動待ちで失敗したサーバはここで止める
+            self.stop()
+            raise
 
     def call(self, request):
         """
@@ -382,27 +406,15 @@ def find_server(build_dir):
     Returns:
         実行ファイルのパス、見つからない場合はNone
     """
+    # CMakeがインストールする場所 (swift-build/<SWIFT_BUILD_TYPE>/) を先に探す
+    swift_build = os.path.join(build_dir, "hazkey-server", "swift-build")
+    found = first_existing([os.path.join(swift_build, build_type, "hazkey-server") for build_type in ("release", "debug")])
+    if found:
+        return found
     # ディレクトリ名の[]をglobの文字クラスとして解釈させない
-    pattern = os.path.join(glob.escape(build_dir), "hazkey-server/swift-build/out/Products/Release-*/hazkey-server")
+    pattern = os.path.join(glob.escape(swift_build), "out/Products/Release-*/hazkey-server")
     matches = sorted(glob.glob(pattern))
     return matches[0] if matches else None
-
-
-def locate_server(args):
-    """
-    @brief 引数からhazkey-serverの実行ファイルを決める
-
-    Args:
-        args: コマンドライン引数
-
-    Returns:
-        実行ファイルのパス、見つからない場合は標準エラーへ書いてNone
-    """
-    server_path = args.server or find_server(args.build_dir)
-    if server_path is None or not os.path.isfile(server_path):
-        print("hazkey-serverが見つかりません (--build-dirか--serverを指定してください)", file=sys.stderr)
-        return None
-    return server_path
 
 
 def resolve_models(args, default_models):
@@ -505,6 +517,21 @@ def base_config(server, infer_limit, model_path, device):
     return config, profile
 
 
+def add_install_options(parser, server_help):
+    """
+    @brief 計測に使うサーバ・共有ライブラリ・変換辞書を指定するオプションを追加する
+
+    Args:
+        parser: 追加先のArgumentParser
+        server_help: hazkey-serverを探す順の説明
+    """
+    parser.add_argument("--prefix", help="インストール先 (/opt/hazkey-community等、CMAKE_INSTALL_PREFIXの値)")
+    parser.add_argument("--build-dir", help="CMakeのビルドディレクトリ (指定時はその配下のサーバを優先)")
+    parser.add_argument("--server", help=f"hazkey-serverの実行ファイル ({server_help})")
+    parser.add_argument("--lib-dir", help="llama.cppの共有ライブラリの場所 (既定はサーバの場所から決める)")
+    parser.add_argument("--dictionary", help="変換辞書のディレクトリ (既定はサーバと同じインストール先から探す)")
+
+
 def add_server_options(parser, model_help):
     """
     @brief latencyとlong-readingに共通する、サーバとモデルを指定するオプションを追加する
@@ -513,11 +540,7 @@ def add_server_options(parser, model_help):
         parser: 追加先のArgumentParser
         model_help: --modelの説明
     """
-    parser.add_argument("--build-dir", default=os.path.join(REPO_ROOT, "build"), help="CMakeのビルドディレクトリ")
-    parser.add_argument("--server", help="hazkey-serverの実行ファイル (既定はビルドディレクトリから探す)")
-    parser.add_argument("--lib-dir", help="llama.cppの共有ライブラリの場所 (既定は<ビルドディレクトリ>/bin)")
-    parser.add_argument("--dictionary",
-                        default=os.path.join(REPO_ROOT, "hazkey-server/azooKey_dictionary_storage/Dictionary"))
+    add_install_options(parser, "既定はソースツリーのbuild/、無ければ/usrと/usr/localのインストール先から探す")
     parser.add_argument("--models-dir", default=os.path.expanduser(DEFAULT_MODELS_DIR))
     parser.add_argument("--model", action="append", default=[], help=model_help)
     parser.add_argument("--devices", help="計測するデバイス名をカンマ区切りで指定 (既定はサーバが利用できる全デバイス)")
@@ -618,6 +641,8 @@ class DetailedSummary:
     inference_ratio: float  # 候補生成の合計に対するニューラル推論の合計の比 (0〜1)
     inference_count: int    # ニューラル推論の回数の合計
     values: list            # 候補生成1回ごとの所要時間 (ミリ秒、報告用の生値)
+    inference_ms: float = 0.0  # ニューラル推論の所要時間の合計 (ミリ秒)
+    fed_tokens: int = 0        # ニューラル推論でモデルへ送ったトークン数の合計
 
 
 def percentile(values, fraction):
@@ -656,7 +681,7 @@ def summarize_detail(events, first_seq):
     """
     values = []
     total = inference = 0.0
-    inference_count = 0
+    inference_count = fed_tokens = 0
     for event in events:
         if event.get("type") != "getCandidates" or event.get("seq", 0) < first_seq:
             continue
@@ -666,7 +691,9 @@ def summarize_detail(events, first_seq):
         values.append(stages["candidate_generation_ms"])
         total += stages["candidate_generation_ms"]
         inference += stages.get("zenzai_inference_ms", 0.0)
-        inference_count += event.get("counters", {}).get("zenzai_inference_count", 0)
+        counters = event.get("counters", {})
+        inference_count += counters.get("zenzai_inference_count", 0)
+        fed_tokens += counters.get("zenzai_fed_tokens", 0)
     if not values or total <= 0:
         return None
     return DetailedSummary(
@@ -679,6 +706,8 @@ def summarize_detail(events, first_seq):
         inference_ratio=inference / total,
         inference_count=inference_count,
         values=values,
+        inference_ms=inference,
+        fed_tokens=fed_tokens,
     )
 
 
@@ -796,7 +825,10 @@ def latency_run_one(pb, args, server_path, readings, model_path, device, root, e
     Returns:
         (SummaryまたはDetailedSummary、問題の説明) の組、計測に成功した場合の説明はNone
     """
-    server = Server(pb, server_path, args.lib_dir, args.dictionary, root, extra_env=extra_env)
+    try:
+        server = Server(pb, server_path, args.lib_dir, args.dictionary, root, extra_env=extra_env)
+    except RuntimeError as error:
+        return None, str(error)
     try:
         latency_configure(server, args, model_path, device)
         interval = args.interval_ms / 1000
@@ -830,31 +862,35 @@ def latency_main(args):
     Returns:
         終了コード (0 = 計測成功、1 = 失敗した組み合わせがある、2 = 準備の失敗)
     """
-    args.lib_dir = args.lib_dir or os.path.join(args.build_dir, "bin")
-    server_path = locate_server(args)
-    if server_path is None:
-        return 2
-    readings = load_readings(args.readings)
-    if args.limit > 0:
-        readings = readings[:args.limit]
-
-    models = resolve_models(args, LATENCY_MODELS)
-    if not models:
-        print("計測できるモデルがありません", file=sys.stderr)
-        return 2
-
-    warn_high_load()
-
     work_dir = tempfile.mkdtemp(prefix="hzlat-")
     failed = False
     try:
+        server_path = resolve_installation(args, work_dir, build_first=True)
+        if server_path is None:
+            return 2
+        readings = load_readings(args.readings)
+        if args.limit > 0:
+            readings = readings[:args.limit]
+
+        models = resolve_models(args, LATENCY_MODELS)
+        if not models:
+            print("計測できるモデルがありません", file=sys.stderr)
+            return 2
+
+        warn_high_load()
+
         try:
             pb = load_protocol(os.path.join(work_dir, "protocol"))
         except (RuntimeError, subprocess.CalledProcessError) as error:
             print(error, file=sys.stderr)
             return 2
 
-        devices, available = select_devices(pb, args, server_path, work_dir)
+        try:
+            devices, available = select_devices(pb, args, server_path, work_dir)
+        except RuntimeError as error:
+            print(f"デバイスの確認に失敗しました : {error}", file=sys.stderr)
+            failed = True
+            return 2
 
         cells = {}
         row_labels = []
@@ -886,7 +922,8 @@ def latency_main(args):
         if summary is not None:
             print(f"\n読み{len(readings)}件、候補生成{summary.count}回の平均", file=sys.stderr)
     finally:
-        if args.keep:
+        # 失敗した時は、案内したログを読めるように残す
+        if args.keep or failed:
             print(f"ログと証跡 : {work_dir}", file=sys.stderr)
         else:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -1042,7 +1079,10 @@ def long_run_one(pb, args, server_path, readings, model_path, device, root):
     Returns:
         (読みごとの結果のリスト、問題の説明) の組、計測に成功した場合の説明はNone
     """
-    server = Server(pb, server_path, args.lib_dir, args.dictionary, root)
+    try:
+        server = Server(pb, server_path, args.lib_dir, args.dictionary, root)
+    except RuntimeError as error:
+        return [], str(error)
     results = []
     try:
         long_configure(server, args, model_path, device)
@@ -1075,35 +1115,39 @@ def long_main(args):
     Returns:
         終了コード (0 = 計測成功、1 = 失敗した組み合わせがある、2 = 準備の失敗)
     """
-    args.lib_dir = args.lib_dir or os.path.join(args.build_dir, "bin")
-    server_path = locate_server(args)
-    if server_path is None:
-        return 2
-    try:
-        readings = load_long_readings(args.readings)
-    except (OSError, ValueError) as error:
-        print(error, file=sys.stderr)
-        return 2
-    if not readings:
-        print("計測する読みがありません", file=sys.stderr)
-        return 2
-    models = resolve_models(args, LONG_MODELS)
-    if not models:
-        print("計測できるモデルがありません", file=sys.stderr)
-        return 2
-
-    warn_high_load()
-
     work_dir = tempfile.mkdtemp(prefix="hzlong-")
     failed = False
     all_results = []
     try:
+        server_path = resolve_installation(args, work_dir, build_first=True)
+        if server_path is None:
+            return 2
+        try:
+            readings = load_long_readings(args.readings)
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            return 2
+        if not readings:
+            print("計測する読みがありません", file=sys.stderr)
+            return 2
+        models = resolve_models(args, LONG_MODELS)
+        if not models:
+            print("計測できるモデルがありません", file=sys.stderr)
+            return 2
+
+        warn_high_load()
+
         try:
             pb = load_protocol(os.path.join(work_dir, "protocol"))
         except (RuntimeError, subprocess.CalledProcessError) as error:
             print(error, file=sys.stderr)
             return 2
-        devices, available = select_devices(pb, args, server_path, work_dir)
+        try:
+            devices, available = select_devices(pb, args, server_path, work_dir)
+        except RuntimeError as error:
+            print(f"デバイスの確認に失敗しました : {error}", file=sys.stderr)
+            failed = True
+            return 2
 
         # 計測する構成 (表示用のデバイス名、デバイス、列の見出し、モデルのパス)
         plan = []
@@ -1150,7 +1194,8 @@ def long_main(args):
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(all_results, f, ensure_ascii=False, indent=1)
     finally:
-        if args.keep:
+        # 失敗した時は、案内したログを読めるように残す
+        if args.keep or failed:
             print(f"ログと証跡 : {work_dir}", file=sys.stderr)
         else:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -1538,57 +1583,114 @@ def first_existing(paths, is_directory=False):
     return None
 
 
-def report_server_candidates(args):
+def build_dir_of(server_path):
     """
-    @brief reportが探すhazkey-serverの候補を優先順に返す
+    @brief ビルドツリーのサーバから、CMakeのビルドディレクトリを求める
+
+    Args:
+        server_path: hazkey-serverの実行ファイル
+
+    Returns:
+        ビルドディレクトリ、ビルドツリーのサーバでない場合はNone
+    """
+    path = os.path.abspath(server_path)
+    marker = os.sep + os.path.join("hazkey-server", "swift-build") + os.sep
+    index = path.rfind(marker)
+    return path[:index] if index > 0 else None
+
+
+def install_prefix_of(server_path):
+    """
+    @brief インストール済みのサーバから、インストール先 (<prefix>) を求める
+
+    サーバは<prefix>/lib64/hazkey-community/、<prefix>/lib/hazkey-community/、
+    <prefix>/lib/<multiarch>/hazkey-community/のいずれかに置かれる
+
+    Args:
+        server_path: hazkey-serverの実行ファイル
+
+    Returns:
+        インストール先、インストール済みの配置でない場合はNone
+    """
+    server_dir = os.path.dirname(os.path.abspath(server_path))
+    if os.path.basename(server_dir) != "hazkey-community":
+        return None
+    lib_dir = os.path.dirname(server_dir)
+    parent = os.path.dirname(lib_dir)
+    if os.path.basename(lib_dir) not in ("lib", "lib64") and os.path.basename(parent) == "lib":
+        return os.path.dirname(parent)
+    return parent
+
+
+def installed_server_candidates(prefixes):
+    """
+    @brief インストール先ごとに、サーバの実行ファイルの候補を返す
+
+    Args:
+        prefixes: インストール先のリスト
+
+    Returns:
+        候補のパスのリスト (存在しないものも含む)
+    """
+    candidates = []
+    for prefix in prefixes:
+        for lib_dir in INSTALL_LIB_DIRS:
+            pattern = os.path.join(prefix, lib_dir, "hazkey-community")
+            # インストール先の名前の[]をglobの文字クラスとして解釈させない
+            matches = sorted(glob.glob(os.path.join(glob.escape(prefix), lib_dir, "hazkey-community")))
+            for directory in matches or [pattern]:
+                candidates.append(os.path.join(directory, "hazkey-community-server"))
+    return candidates
+
+
+def server_candidates(args, build_first):
+    """
+    @brief 探すhazkey-serverの候補を優先順に返す
 
     Args:
         args: コマンドライン引数
+        build_first: --build-dirを省略した時も、ソースツリーのbuild/を最初に探す場合はTrue
 
     Returns:
         候補のパスのリスト (存在しないものも含む)
     """
     if args.server:
         return [os.path.abspath(os.path.expanduser(args.server))]
-    candidates = []
     if args.build_dir:
-        found = find_server(os.path.expanduser(args.build_dir))
+        # 指定したビルドに無ければ、インストール済みのサーバへは進まずに失敗させる
+        build_dir = os.path.abspath(os.path.expanduser(args.build_dir))
+        found = find_server(build_dir)
+        return [found or os.path.join(build_dir, "hazkey-server", "swift-build", "release", "hazkey-server")]
+    if args.prefix:
+        return installed_server_candidates([os.path.abspath(os.path.expanduser(args.prefix))])
+    candidates = []
+    if build_first:
+        found = find_server(DEFAULT_BUILD_DIR)
         if found:
             candidates.append(os.path.abspath(found))
-    for pattern in REPORT_INSTALLED_DIRS:
-        for directory in sorted(glob.glob(pattern)) or [pattern]:
-            candidates.append(os.path.join(directory, "hazkey-community-server"))
-    return candidates
+    return candidates + installed_server_candidates(INSTALL_PREFIXES)
 
 
-def detect_report_server(args):
+def dictionary_candidates(args, server_path):
     """
-    @brief 候補のうち実在するhazkey-serverを返す
+    @brief 探す変換辞書のディレクトリの候補を優先順に返す
+
+    サーバと同じインストール先 (ビルドツリーのサーバはソースツリー) の辞書だけを使う
+    別の辞書は計測条件が変わるため、--dictionaryで明示した場合に限る
 
     Args:
         args: コマンドライン引数
+        server_path: hazkey-serverの実行ファイル
 
     Returns:
-        実行ファイルのパス、見つからない場合はNone
-    """
-    return first_existing(report_server_candidates(args))
-
-
-def detect_report_dictionary(args):
-    """
-    @brief 変換辞書のディレクトリを決める
-
-    Args:
-        args: コマンドライン引数
-
-    Returns:
-        辞書のディレクトリ、見つからない場合はNone
+        候補のパスのリスト (存在しないものも含む)
     """
     if args.dictionary:
-        path = os.path.expanduser(args.dictionary)
-        return path if os.path.isdir(path) else None
-    source = os.path.join(REPO_ROOT, "hazkey-server/azooKey_dictionary_storage/Dictionary")
-    return first_existing(list(REPORT_INSTALLED_DICTIONARIES) + [source], is_directory=True)
+        return [os.path.expanduser(args.dictionary)]
+    if build_dir_of(server_path):
+        return [SOURCE_DICTIONARY]
+    prefix = install_prefix_of(server_path)
+    return [os.path.join(prefix, INSTALL_DICTIONARY)] if prefix else []
 
 
 def flatten_lib_dir(libllama_dir, target):
@@ -1621,7 +1723,21 @@ def flatten_lib_dir(libllama_dir, target):
     return len(links)
 
 
-def resolve_report_lib_dir(args, server_path, work_dir):
+def has_llama_libs(directory):
+    """
+    @brief llama.cppの共有ライブラリがディレクトリの直下にあるかを返す
+
+    Args:
+        directory: 調べるディレクトリ
+
+    Returns:
+        libggmlかlibllamaの共有ライブラリがあればTrue
+    """
+    escaped = glob.escape(directory)
+    return bool(glob.glob(os.path.join(escaped, "libggml*.so*")) or glob.glob(os.path.join(escaped, "libllama.so*")))
+
+
+def resolve_lib_dir(args, server_path, work_dir):
     """
     @brief llama.cppの共有ライブラリのディレクトリを決める
 
@@ -1636,14 +1752,13 @@ def resolve_report_lib_dir(args, server_path, work_dir):
     if args.lib_dir:
         path = os.path.expanduser(args.lib_dir)
         return path if os.path.isdir(path) else None
-    if args.build_dir:
-        build_bin = os.path.join(os.path.expanduser(args.build_dir), "bin")
-        escaped = glob.escape(build_bin)
-        if glob.glob(os.path.join(escaped, "libggml*.so*")) or glob.glob(os.path.join(escaped, "libllama.so*")):
-            return build_bin
+    # 選んだサーバに対応する共有ライブラリだけを使う
+    build_dir = build_dir_of(server_path)
+    if build_dir:
+        build_bin = os.path.join(build_dir, "bin")
+        return build_bin if has_llama_libs(build_bin) else None
     server_dir = os.path.dirname(os.path.abspath(server_path))
-    escaped = glob.escape(server_dir)
-    if glob.glob(os.path.join(escaped, "libggml*.so*")) or glob.glob(os.path.join(escaped, "libllama.so*")):
+    if has_llama_libs(server_dir):
         return server_dir
     libllama = os.path.join(server_dir, "libllama")
     if os.path.isdir(libllama):
@@ -1651,6 +1766,48 @@ def resolve_report_lib_dir(args, server_path, work_dir):
         flatten_lib_dir(libllama, target)
         return target
     return None
+
+
+def resolve_installation(args, work_dir, build_first):
+    """
+    @brief 計測に使うサーバ・変換辞書・共有ライブラリを決める
+
+    決めた変換辞書と共有ライブラリは、args.dictionaryとargs.lib_dirへ設定する
+
+    Args:
+        args: コマンドライン引数
+        work_dir: 一時ルートの親ディレクトリ
+        build_first: --build-dirを省略した時も、ソースツリーのbuild/を最初に探す場合はTrue
+
+    Returns:
+        サーバの実行ファイル、見つからない場合は標準エラーへ書いてNone
+    """
+    candidates = server_candidates(args, build_first)
+    server_path = first_existing(candidates)
+    if server_path is None:
+        print("hazkey-serverが見つかりません", file=sys.stderr)
+        for candidate in candidates:
+            print(f"  探した場所 : {sanitize_text(candidate)}", file=sys.stderr)
+        print("--prefix (インストール先)、--build-dir (ビルドディレクトリ)、--server のいずれかを指定してください",
+              file=sys.stderr)
+        return None
+    candidates = dictionary_candidates(args, server_path)
+    dictionary = first_existing(candidates, is_directory=True)
+    if dictionary is None:
+        print("変換辞書が見つかりません", file=sys.stderr)
+        for candidate in candidates:
+            print(f"  探した場所 : {sanitize_text(candidate)}", file=sys.stderr)
+        print("--dictionaryで辞書のディレクトリを指定してください", file=sys.stderr)
+        return None
+    lib_dir = resolve_lib_dir(args, server_path, work_dir)
+    if lib_dir is None:
+        print("llama.cppの共有ライブラリが見つかりません (--lib-dirで指定してください)", file=sys.stderr)
+        return None
+    args.dictionary = dictionary
+    args.lib_dir = lib_dir
+    print(f"hazkey-server : {sanitize_text(server_path)}", file=sys.stderr)
+    print(f"辞書 : {sanitize_text(dictionary)}", file=sys.stderr)
+    return server_path
 
 
 def read_vulkan_summary():
@@ -1874,21 +2031,28 @@ def detect_hazkey_version(server_path):
     Returns:
         バージョン、分からない場合は不明
     """
-    queries = []
-    if shutil.which("rpm"):
-        queries.append(["rpm", "-qf", server_path, "--queryformat", "%{VERSION}"])
-        queries.extend(["rpm", "-q", "--queryformat", "%{VERSION}", name]
-                       for name in ("fcitx5-hazkey-community", "hazkey-community-server", "ibus-hazkey-community"))
-    if shutil.which("dpkg-query"):
-        queries.extend(["dpkg-query", "-W", "-f=${Version}", name]
-                       for name in ("fcitx5-hazkey-community", "hazkey-community-server", "ibus-hazkey-community"))
-    for command in queries:
+    def query(command):
         try:
             result = subprocess.run(command, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            continue
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
+            return None
+        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+    # 共存する別のインストールの版を載せないため、選んだ実行ファイルを含むパッケージだけを調べる
+    path = os.path.realpath(server_path)
+    if shutil.which("rpm"):
+        version = query(["rpm", "-qf", path, "--queryformat", "%{VERSION}"])
+        if version:
+            return version
+    if shutil.which("dpkg-query"):
+        # -Sはパターン検索のため、パスが完全に一致する行の所有パッケージだけを使う
+        for line in (query(["dpkg-query", "-S", path]) or "").splitlines():
+            packages, separator, owned_path = line.rpartition(": ")
+            if not separator or owned_path != path or packages.startswith("diversion "):
+                continue
+            version = query(["dpkg-query", "-W", "-f=${Version}", packages.split(",")[0].strip()])
+            if version:
+                return version
     return "不明"
 
 
@@ -1936,7 +2100,7 @@ def collect_environment(server_path, devices_text, fallback):
     mesa = ", ".join(infos) if infos else (read_mesa_package_version() or "不明")
     ac_text = "不明 (ACの情報なし)" if ac_online is None else ("AC接続" if ac_online else "バッテリー駆動")
     rows = [
-        ("hazkeyのバージョン", detect_hazkey_version(server_path)),
+        ("Hazkey Communityのバージョン", detect_hazkey_version(server_path)),
         ("OS", read_os_pretty_name()),
         ("機種", read_machine_model()),
         ("カーネル", os.uname().release),
@@ -2194,12 +2358,48 @@ def report_format_cell(summary):
         summary: DetailedSummary、Noneは計測していないことを表す
 
     Returns:
-        p50 / 平均 / p90 [ms] と推論の割合の文字列、計測していない場合は -
+        p50 / 平均 / p90 [ms] と推論の割合の文字列、推論がある場合は推論1回とトークン1個あたりの時間を添える
+        計測していない場合は -
     """
     if summary is None:
         return "-"
-    return (f"{summary.p50_ms:.1f} / {summary.average_ms:.1f} / {summary.p90_ms:.1f}[ms]"
+    cell = (f"{summary.p50_ms:.1f} / {summary.average_ms:.1f} / {summary.p90_ms:.1f}[ms]"
             f"<br>(推論 {summary.inference_ratio * 100:.0f}[%])")
+    if summary.inference_count > 0:
+        cell += f"<br>(推論1回 {summary.inference_ms / summary.inference_count:.2f}[ms]"
+        if summary.fed_tokens > 0:
+            cell += f"、1トークン {summary.inference_ms / summary.fed_tokens:.3f}[ms]"
+        cell += ")"
+    return cell
+
+
+def report_conditions(args, environ=None):
+    """
+    @brief レポートに載せる計測条件を集める
+
+    環境変数を変えて計測した複数のレポートを見分けるため、性能に関わる環境変数の値も記録する
+    秘密の情報を載せないよう、記録する環境変数は接頭辞と名前で限る
+
+    Args:
+        args: コマンドライン引数
+        environ: 環境変数の辞書、Noneの場合はos.environ
+
+    Returns:
+        (項目名, 値) のリスト
+    """
+    environ = os.environ if environ is None else environ
+    names = sorted(name for name in environ
+                   if name.startswith(REPORT_ENV_PREFIXES) or name in REPORT_ENV_NAMES)
+    variables = ", ".join(f"`{name}={environ[name]}`" for name in names) or "なし"
+    command = " ".join(["zenzai_benchmark.py"] + [shlex.quote(item) for item in getattr(args, "command_line", [])])
+    return [
+        ("コマンド", f"`{command}`"),
+        ("環境変数", variables),
+        ("入力の間隔", f"{args.interval_ms:g}[ms]"),
+        ("推論回数の上限", str(args.infer_limit)),
+        ("慣らしの読み", f"{args.warmup}件"),
+        ("条件付け", f"話題 : {args.topic}、文体 : {args.style}、好み : {args.preference}"),
+    ]
 
 
 def format_value_table(rows):
@@ -2286,7 +2486,8 @@ def git_short_commit():
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
-def build_report(rows, warnings, runs, models, log_excerpts, quick, reading_count, json_path=None):
+def build_report(rows, warnings, runs, models, log_excerpts, quick, reading_count, json_path=None,
+                 conditions=None):
     """
     @brief レポートのMarkdownを組み立てる
 
@@ -2299,6 +2500,7 @@ def build_report(rows, warnings, runs, models, log_excerpts, quick, reading_coun
         quick: --quickで計測したかどうか
         reading_count: 使った読みの数
         json_path: 生データの保存先、保存しない場合はNone
+        conditions: 計測条件の (項目名, 値) のリスト、Noneの場合は載せない
 
     Returns:
         Markdownのレポートの文字列
@@ -2328,9 +2530,15 @@ def build_report(rows, warnings, runs, models, log_excerpts, quick, reading_coun
     lines.append("")
     lines.append(format_value_table([(label, safe(value)) for label, value in rows]))
     lines.append("")
+    if conditions:
+        lines.append("## 計測条件")
+        lines.append("")
+        lines.append(format_value_table([(label, safe(value)) for label, value in conditions]))
+        lines.append("")
     lines.append("## 結果")
     lines.append("")
-    lines.append("セルは p50 / 平均 / p90 [ms] と、候補生成の時間に占める推論の割合")
+    lines.append("各セルは、p50 / 平均 / p90 [ms]と候補生成の時間に占める推論の割合です。  ")
+    lines.append("推論がある場合は、推論1回あたりとモデルへ送ったトークン1個あたりの推論の時間も載せます。  ")
     lines.append("")
     row_labels = []
     for run in runs:
@@ -2372,11 +2580,16 @@ def build_report(rows, warnings, runs, models, log_excerpts, quick, reading_coun
         lines.append("")
         lines.append(f"生データ : {safe(json_path)}")
     lines.append("")
-    lines.append("このファイルの内容をそのまま GitHub issue に貼ってください。個人情報は含めていません")
+    lines.append("このファイルを GitHub issue に添付してください。  ")
+    lines.append("ホームディレクトリのパス・ユーザー名・ホスト名は置き換えていますが、全ての個人情報を取り除くものではありません。  ")
+    lines.append("添付する前に、ログの末尾やパスに公開したくない情報が無いか確認してください。")
     lines.append("")
     lines.append("分かる場合は、次の情報を issue に書き添えてください (自動では取得できません)")
     lines.append("")
     lines.append("- メモリの種類・速度・チャネル数 (例: DDR4-2400 デュアルチャネル、LPDDR4x-4266 オンボード)")
+    lines.append("- ノートPCの場合は、内蔵GPUと単体GPUを切り替える構成 (ハイブリッドグラフィックス) か否か")
+    if dict(rows).get("Hazkey Communityのバージョン") == "不明":
+        lines.append("- Hazkey Communityのバージョン (パッケージから検出できなかったため)")
     return "\n".join(lines) + "\n"
 
 
@@ -2406,33 +2619,13 @@ def report_main(args):
     Returns:
         終了コード (0 = 計測成功、1 = 失敗した組み合わせがある、2 = 準備の失敗)
     """
-    server_path = detect_report_server(args)
-    if server_path is None:
-        print("hazkey-serverが見つかりません", file=sys.stderr)
-        for candidate in report_server_candidates(args):
-            print(f"  探した場所 : {sanitize_text(candidate)}", file=sys.stderr)
-        print("インストール済みのパッケージを確認するか、--serverか--build-dirを指定してください", file=sys.stderr)
-        return 2
-    dictionary = detect_report_dictionary(args)
-    if dictionary is None:
-        print("変換辞書が見つかりません", file=sys.stderr)
-        for candidate in list(REPORT_INSTALLED_DICTIONARIES) + [
-                os.path.join(REPO_ROOT, "hazkey-server/azooKey_dictionary_storage/Dictionary")]:
-            print(f"  探した場所 : {sanitize_text(candidate)}", file=sys.stderr)
-        print("--dictionaryで辞書のディレクトリを指定してください", file=sys.stderr)
-        return 2
-    print(f"hazkey-server : {sanitize_text(server_path)}", file=sys.stderr)
-    print(f"辞書 : {sanitize_text(dictionary)}", file=sys.stderr)
     work_dir = tempfile.mkdtemp(prefix="hzrep-")
     # --keepのときは成功時も残し、失敗時は下でkeep_dirをtrueにして残す
     keep_dir = bool(args.keep)
     try:
-        lib_dir = resolve_report_lib_dir(args, server_path, work_dir)
-        if lib_dir is None:
-            print("llama.cppの共有ライブラリが見つかりません (--lib-dirで指定してください)", file=sys.stderr)
+        server_path = resolve_installation(args, work_dir, build_first=False)
+        if server_path is None:
             return 2
-        args.lib_dir = lib_dir
-        args.dictionary = dictionary
         try:
             pb = load_protocol(os.path.join(work_dir, "protocol"))
         except (RuntimeError, subprocess.CalledProcessError) as error:
@@ -2450,7 +2643,12 @@ def report_main(args):
 
         warn_high_load()
         probe_details = {}
-        devices, available = select_devices(pb, args, server_path, work_dir, probe_details)
+        try:
+            devices, available = select_devices(pb, args, server_path, work_dir, probe_details)
+        except RuntimeError as error:
+            keep_dir = True
+            print(f"デバイスの確認に失敗しました : {error}", file=sys.stderr)
+            return 2
         runs = build_report_runs(models, devices, available, args.quick)
         print(f"計測 : {len(runs)}通り (モデル{len(models)}件 × デバイス{len(devices)}件、読み{len(readings)}件)",
               file=sys.stderr)
@@ -2483,7 +2681,9 @@ def report_main(args):
         json_path = None
         if args.json:
             json_path = os.path.abspath(os.path.expanduser(args.json))
-        report = build_report(rows, warnings, runs, models, log_excerpts, args.quick, len(readings), json_path)
+        conditions = report_conditions(args)
+        report = build_report(rows, warnings, runs, models, log_excerpts, args.quick, len(readings), json_path,
+                              conditions)
         output = os.path.abspath(os.path.expanduser(args.output))
         os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
         with open(output, "w", encoding="utf-8") as f:
@@ -2495,6 +2695,7 @@ def report_main(args):
                 "quick": args.quick,
                 "readings": len(readings),
                 "environment": rows,
+                "conditions": conditions,
                 "warnings": warnings,
                 "runs": [asdict(run) for run in runs],
                 "log_excerpts": log_excerpts,
@@ -2574,10 +2775,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
     description = "インストール済みの環境を自動検出して計測し、GitHub issueへ貼れるMarkdownのレポートを作る"
     report = subparsers.add_parser("report", help=description, description=description)
-    report.add_argument("--build-dir", help="CMakeのビルドディレクトリ (指定時はその配下のサーバを優先)")
-    report.add_argument("--server", help="hazkey-serverの実行ファイル (既定はインストール先から探す)")
-    report.add_argument("--lib-dir", help="llama.cppの共有ライブラリの場所 (既定はサーバの隣のlibllama)")
-    report.add_argument("--dictionary", help="変換辞書のディレクトリ (既定はインストール先から探す)")
+    add_install_options(report, "既定は/usrと/usr/localのインストール先から探す")
     report.add_argument("--models-dir", default=os.path.expanduser(DEFAULT_MODELS_DIR))
     report.add_argument("--model", action="append", default=[],
                         help="計測するモデルのファイル (複数指定可、既定はモデルディレクトリにある既定の候補)")
@@ -2599,6 +2797,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     report.set_defaults(func=report_main)
 
     args = parser.parse_args(argv)
+    args.command_line = list(sys.argv[1:] if argv is None else argv)  # レポートの計測条件に載せる引数
     if args.command == "cpu-decode" and (args.threads < 1 or args.iters < 1):
         decode.error("--threadsと--itersには1以上を指定してください")
     return args

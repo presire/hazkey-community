@@ -9,6 +9,7 @@
 終了コード : 0 = 全て成功、1 = 失敗またはエラーがある
 """
 
+import io
 import os
 import sys
 import tempfile
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zenzai_benchmark  # noqa: E402
 
 
-def candidates_event(seq, generation_ms, inference_ms=0.0, draft_ms=0.0, inference_count=0):
+def candidates_event(seq, generation_ms, inference_ms=0.0, draft_ms=0.0, inference_count=0, fed_tokens=0):
     """
     @brief 候補生成1回分の証跡を作る
 
@@ -30,6 +31,7 @@ def candidates_event(seq, generation_ms, inference_ms=0.0, draft_ms=0.0, inferen
         inference_ms: ニューラル推論の所要時間 (ミリ秒)、0の場合は記録しない
         draft_ms: ドラフト生成の所要時間 (ミリ秒)、0の場合は記録しない
         inference_count: ニューラル推論の回数
+        fed_tokens: モデルへ送ったトークン数
 
     Returns:
         証跡のJSONを辞書にしたもの
@@ -40,7 +42,7 @@ def candidates_event(seq, generation_ms, inference_ms=0.0, draft_ms=0.0, inferen
     if draft_ms:
         stages["zenzai_draft_ms"] = draft_ms
     return {"seq": seq, "type": "getCandidates", "stages": stages,
-            "counters": {"zenzai_inference_count": inference_count}}
+            "counters": {"zenzai_inference_count": inference_count, "zenzai_fed_tokens": fed_tokens}}
 
 
 class CandidateLatencyTests(unittest.TestCase):
@@ -266,11 +268,16 @@ class ReportTests(unittest.TestCase):
             server = os.path.join(products, "hazkey-server")
             open(server, "w", encoding="utf-8").close()
             self.assertEqual(zenzai_benchmark.find_server(build_dir), server)
+            installed = os.path.join(build_dir, "hazkey-server/swift-build/release/hazkey-server")
+            os.makedirs(os.path.dirname(installed))
+            open(installed, "w", encoding="utf-8").close()
+            self.assertEqual(zenzai_benchmark.find_server(build_dir), installed)
+            server = installed
             build_bin = os.path.join(build_dir, "bin")
             os.makedirs(build_bin)
             open(os.path.join(build_bin, "libllama.so.1"), "w", encoding="utf-8").close()
             args = zenzai_benchmark.argparse.Namespace(lib_dir=None, build_dir=build_dir)
-            self.assertEqual(zenzai_benchmark.resolve_report_lib_dir(args, server, base), build_bin)
+            self.assertEqual(zenzai_benchmark.resolve_lib_dir(args, server, base), build_bin)
 
     def test_first_existing_skips_missing_candidates(self):
         """
@@ -282,15 +289,39 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(zenzai_benchmark.first_existing([os.path.join(base, "none"), existing]), existing)
             self.assertIsNone(zenzai_benchmark.first_existing([os.path.join(base, "none")]))
             self.assertEqual(zenzai_benchmark.first_existing([base, existing], is_directory=True), base)
-            args = zenzai_benchmark.argparse.Namespace(server=existing, build_dir=None)
-            self.assertEqual(zenzai_benchmark.detect_report_server(args), existing)
-            expected = zenzai_benchmark.REPORT_INSTALLED_DIRS
-            zenzai_benchmark.REPORT_INSTALLED_DIRS = []
-            try:
-                self.assertIsNone(zenzai_benchmark.detect_report_server(
-                    zenzai_benchmark.argparse.Namespace(server=None, build_dir=None)))
-            finally:
-                zenzai_benchmark.REPORT_INSTALLED_DIRS = expected
+
+    def test_resolve_installation_finds_server_dictionary_and_libraries_under_prefix(self):
+        """
+        @brief --prefixのインストール先から、サーバ・同じインストール先の辞書・平坦化した共有ライブラリを決める
+        """
+        with tempfile.TemporaryDirectory() as base:
+            prefix = os.path.join(base, "[opt]", "hazkey-community")
+            server_dir = os.path.join(prefix, "lib", "x86_64-linux-gnu", "hazkey-community")
+            os.makedirs(os.path.join(server_dir, "libllama", "backends"))
+            server = os.path.join(server_dir, "hazkey-community-server")
+            for path in (server, os.path.join(server_dir, "libllama", "libllama.so.1"),
+                         os.path.join(server_dir, "libllama", "backends", "libggml-cpu-haswell.so")):
+                open(path, "w", encoding="utf-8").close()
+            dictionary = os.path.join(prefix, "share", "hazkey-community", "Dictionary")
+            os.makedirs(dictionary)
+            args = zenzai_benchmark.argparse.Namespace(prefix=prefix, build_dir=None, server=None, lib_dir=None,
+                                                       dictionary=None)
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(zenzai_benchmark.resolve_installation(args, base, build_first=True), server)
+            self.assertEqual(zenzai_benchmark.install_prefix_of(server), prefix)
+            self.assertEqual(args.dictionary, dictionary)
+            self.assertEqual(sorted(os.listdir(args.lib_dir)), ["libggml-cpu-haswell.so", "libllama.so.1"])
+
+            # 指定した場所に無ければ、他のインストール先や別の辞書へ進まない
+            for missing in (dict(prefix=os.path.join(base, "none")), dict(build_dir=os.path.join(base, "none"))):
+                missing_args = zenzai_benchmark.argparse.Namespace(**{**vars(args), "prefix": None,
+                                                                      "dictionary": None, **missing})
+                with mock.patch("sys.stderr", io.StringIO()):
+                    self.assertIsNone(zenzai_benchmark.resolve_installation(missing_args, base, build_first=True))
+            os.rmdir(dictionary)
+            args.dictionary = None
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertIsNone(zenzai_benchmark.resolve_installation(args, base, build_first=True))
 
     def test_machine_model_joins_dmi_values_and_rejects_placeholders(self):
         """
@@ -305,13 +336,19 @@ class ReportTests(unittest.TestCase):
 
     def test_report_cell_and_environment_table(self):
         """
-        @brief レポートのセルがp50・平均・p90と推論の割合になり、表の値をエスケープする
+        @brief レポートのセルがp50・平均・p90と推論の割合、推論1回とトークン1個あたりの時間になり、表の値をエスケープする
         """
-        summary = zenzai_benchmark.DetailedSummary(
-            count=100, average_ms=6.2, p50_ms=5.0, p90_ms=9.0, p99_ms=12.0, max_ms=15.0,
-            inference_ratio=0.5, inference_count=50, values=[5.0])
+        events = [
+            candidates_event(1, 100.0, 90.0, inference_count=9, fed_tokens=90),
+            candidates_event(2, 4.0, 2.0, inference_count=1, fed_tokens=4),
+            candidates_event(3, 6.0, 4.0, inference_count=3, fed_tokens=12),
+        ]
+        summary = zenzai_benchmark.summarize_detail(events, first_seq=2)
+        self.assertEqual((summary.inference_ms, summary.inference_count, summary.fed_tokens), (6.0, 4, 16))
         self.assertEqual(zenzai_benchmark.report_format_cell(summary),
-                         "5.0 / 6.2 / 9.0[ms]<br>(推論 50[%])")
+                         "5.0 / 5.0 / 5.8[ms]<br>(推論 60[%])<br>(推論1回 1.50[ms]、1トークン 0.375[ms])")
+        baseline = zenzai_benchmark.summarize_detail([candidates_event(1, 2.0)], first_seq=1)
+        self.assertEqual(zenzai_benchmark.report_format_cell(baseline), "2.0 / 2.0 / 2.0[ms]<br>(推論 0[%])")
         self.assertEqual(zenzai_benchmark.report_format_cell(None), "-")
         table = zenzai_benchmark.format_value_table([("OS", "a|b"), ("CPU", "x\ny")])
         self.assertEqual(table.splitlines(), [
@@ -320,6 +357,31 @@ class ReportTests(unittest.TestCase):
             "| OS | a\\|b |",
             "| CPU | x y |",
         ])
+
+    def test_report_conditions_record_only_performance_variables(self):
+        """
+        @brief 計測条件に性能に関わる環境変数だけを載せ、レポートでは伏せ字にする
+        """
+        args = zenzai_benchmark.parse_args(["report", "--quick", "--output", "/home/tester/out.md"])
+        environ = {"GGML_VK_DISABLE_MMVQ": "1", "HAZKEY_ZENZAI_CPU_THREADS": "4",
+                   "VK_DRIVER_FILES": "/home/tester/icd.json", "GITHUB_TOKEN": "secret", "HOME": "/home/tester"}
+        conditions = dict(zenzai_benchmark.report_conditions(args, environ))
+        self.assertEqual(conditions["環境変数"], "`GGML_VK_DISABLE_MMVQ=1`, `HAZKEY_ZENZAI_CPU_THREADS=4`, "
+                                               "`VK_DRIVER_FILES=/home/tester/icd.json`")
+        self.assertEqual(conditions["コマンド"], "`zenzai_benchmark.py report --quick --output /home/tester/out.md`")
+        self.assertEqual(dict(zenzai_benchmark.report_conditions(args, {}))["環境変数"], "なし")
+        with mock.patch.object(zenzai_benchmark.os.path, "expanduser", return_value="/home/tester"), \
+                mock.patch.object(zenzai_benchmark.getpass, "getuser", return_value="tester"):
+            report = zenzai_benchmark.build_report([("OS", "test")], [], [], [], [], True, 1,
+                                                   conditions=list(conditions.items()))
+        self.assertIn("## 計測条件", report)
+        self.assertIn("<HOME>/icd.json", report)
+        self.assertNotIn("tester", report)
+        self.assertNotIn("secret", report)
+        # バージョンの書き添えは、パッケージから検出できなかった時だけ求める
+        self.assertNotIn("- Hazkey Communityのバージョン", report)
+        unknown = zenzai_benchmark.build_report([("Hazkey Communityのバージョン", "不明")], [], [], [], [], True, 1)
+        self.assertIn("- Hazkey Communityのバージョン", unknown)
 
     def test_power_warnings_detect_battery_saver_and_load(self):
         """
@@ -423,7 +485,7 @@ class ReportTests(unittest.TestCase):
 
     def test_mesa_package_version_falls_back(self):
         """
-        @brief Mesaの版がvulkaninfoから取れないとき、rpmの失敗後に別パッケージやdpkgへ切り替える
+        @brief Mesaのバージョンがvulkaninfoから取れないとき、rpmの失敗後に別パッケージやdpkgへ切り替え、Hazkey Communityのバージョンはパスが一致するパッケージから取る
         """
         def fake_run(command, **kwargs):
             self.assertIn("timeout", kwargs)
@@ -445,6 +507,20 @@ class ReportTests(unittest.TestCase):
                                side_effect=lambda name: "/usr/bin/dpkg-query" if name == "dpkg-query" else None), \
                 mock.patch.object(zenzai_benchmark.subprocess, "run", side_effect=dpkg_run):
             self.assertEqual(zenzai_benchmark.read_mesa_package_version(), "25.0.3-1 (mesa-vulkan-drivers)")
+
+        # Hazkey Communityのバージョンは、パスが完全に一致する行のパッケージだけから取る
+        server = "/opt/h[1]/hazkey-community-server"
+
+        def owner_run(command, **kwargs):
+            if command[1] == "-S":
+                return mock.Mock(returncode=0, stdout=f"other: /opt/h1/hazkey-community-server\nhazkey:amd64: {server}")
+            return mock.Mock(returncode=0, stdout="0.2.51" if command[-1] == "hazkey:amd64" else "9.9.9")
+
+        with mock.patch.object(zenzai_benchmark.shutil, "which",
+                               side_effect=lambda name: "/usr/bin/dpkg-query" if name == "dpkg-query" else None), \
+                mock.patch.object(zenzai_benchmark.os.path, "realpath", side_effect=lambda path: path), \
+                mock.patch.object(zenzai_benchmark.subprocess, "run", side_effect=owner_run):
+            self.assertEqual(zenzai_benchmark.detect_hazkey_version(server), "0.2.51")
 
 
 if __name__ == "__main__":
