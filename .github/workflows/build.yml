@@ -470,7 +470,7 @@ jobs:
           version="${ref_name%%[!0-9.]*}"
           case "$version" in
             [0-9]*.[0-9]*.[0-9]* ) ;;
-            * ) version="0.2.51" ;;
+            * ) version="0.2.52" ;;
           esac
 
           if [ "$PACKAGE_TYPE" = "deb" ]; then
