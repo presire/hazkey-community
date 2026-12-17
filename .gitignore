@@ -19,5 +19,14 @@
 
 /media/InputSample.mp4
 
+/specifications/Communication_Interface/flow
+/specifications/Communication_Interface/work
+
 /specifications/Conversion_Flow/flow
 /specifications/Conversion_Flow/work
+
+/specifications/File_Format_Definition/flow
+/specifications/File_Format_Definition/work
+
+/specifications/Functional_Overview/drawio
+/specifications/Functional_Overview/mock
