@@ -256,16 +256,42 @@ final class SymbolCandidatePromotionTests: XCTestCase {
         XCTAssertEqual(count, .surfaceCount(Self.readingLength))
     }
 
-    /// 上限外の補助記号は先頭ページの後ろへ回し、他の注入候補は動かさず順序を保つ
-    func testLeftoversGoAfterFirstPageAndBeforeEmoji() {
+    /// 上限外の補助記号は最初の部分読み候補の直前 (無ければ先頭ページの後ろ) へ回し、他の注入候補は動かさず順序を保つ
+    func testLeftoversGoBeforeFirstPartialReading() {
         let dictionary = (0..<12).map { String(Unicode.Scalar(0x2190 + $0)!) }
-        let entries = words(["a", "b", "c", "d", "e", "f", "g", "h", "i"]) + [emoji("😀")]
-        let result = promote(entries, tier: .a, dictionary: dictionary)
+        let partial = converter("p", rubyCount: 2)
+        let result = promote(words(["a", "b", "c", "d"]) + [partial, emoji("😀")], tier: .a, dictionary: dictionary)
         XCTAssertEqual(
             result.clientCandidates.map(\.text),
+            ["a", "b", "c"] + dictionary.prefix(6) + ["d"] + dictionary.suffix(6) + ["p", "😀"])
+
+        // 保護範囲の中の部分読み候補は境界にしない
+        let protectedPartial = promote(
+            [converter("x", rubyCount: 1)] + words(["a", "b", "c", "d"]) + [partial], tier: .a, dictionary: dictionary)
+        XCTAssertEqual(
+            protectedPartial.clientCandidates.map(\.text),
+            ["x", "a", "b"] + dictionary.prefix(6) + ["c", "d"] + dictionary.suffix(6) + ["p"])
+
+        // 部分読み候補が1ページ目にあれば、上限外の記号と絵文字もページの中で、その直前に入れる
+        let inPage = promote(
+            words(["a", "b", "c", "d"]) + [partial, converter("q", rubyCount: 1), emoji("😀")],
+            pageSize: 12, tier: .a, dictionary: dictionary)
+        let placed = CandidatePlacement.moveEmojiBeforePartialReadings(
+            clientCandidates: inPage.clientCandidates, serverCandidates: inPage.serverCandidates,
+            liveTextIndex: -1, readingLength: Self.readingLength)
+        XCTAssertEqual(placed.clientCandidates.map(\.text), placed.serverCandidates.map(Self.text))
+        XCTAssertEqual(
+            placed.clientCandidates.map(\.text),
+            ["a", "b", "c"] + dictionary.prefix(6) + ["d"] + dictionary.suffix(6) + ["😀", "p", "q"])
+
+        // 部分読み候補が無い場合は、先頭ページより後ろかつ最初の絵文字の前に入れる
+        let fullOnly = promote(
+            words(["a", "b", "c", "d", "e", "f", "g", "h", "i"]) + [emoji("😀")], tier: .a, dictionary: dictionary)
+        XCTAssertEqual(
+            fullOnly.clientCandidates.map(\.text),
             ["a", "b", "c"] + dictionary.prefix(6) + ["d", "e", "f", "g", "h", "i"] + dictionary.suffix(6) + ["😀"])
 
-        // 絵文字が早い位置にあっても、上限外の記号はページの外 (index 9以降) に入れる
+        // 部分読み候補が無ければ、絵文字が早い位置にあっても、上限外の記号はページの外 (index 9以降) に入れる
         let earlyEmoji = [emoji("😀")] + words(["a", "b", "c", "d", "e", "f", "g", "h"])
         let early = promote(earlyEmoji, tier: .a, dictionary: dictionary).clientCandidates.map(\.text)
         XCTAssertEqual(early.firstIndex(of: dictionary[6]), 9)
@@ -285,5 +311,35 @@ final class SymbolCandidatePromotionTests: XCTestCase {
             tier: .b, dictionary: ["☆"])
         XCTAssertEqual(
             injected.clientCandidates.map(\.text), ["今日", "京", "きょう", "☆", "→", "2026年11月16日", "2026-11-16"])
+    }
+
+    // MARK: 絵文字の位置
+
+    /// 絵文字は元の順のまま最初の部分読み候補の直前へ移り、部分読み候補が無ければ動かない
+    func testEmojiMovesBeforeFirstPartialReading() {
+        func place(_ entries: [Entry], live: Int32 = -1) -> [String] {
+            let result = CandidatePlacement.moveEmojiBeforePartialReadings(
+                clientCandidates: entries.map(\.client), serverCandidates: entries.map(\.server),
+                liveTextIndex: live, readingLength: Self.readingLength)
+            XCTAssertEqual(result.clientCandidates.map(\.text), result.serverCandidates.map(Self.text))
+            return result.clientCandidates.map(\.text)
+        }
+        let partials = [converter("p", rubyCount: 2), converter("q", rubyCount: 1)]
+        XCTAssertEqual(
+            place(words(["a", "b", "c", "d"]) + partials + [emoji("😀"), emoji("😺")]),
+            ["a", "b", "c", "d", "😀", "😺", "p", "q"])
+
+        // 先頭3件の中の部分読み候補は境界にせず、1ページ目でも保護範囲の後ろの部分読み候補の直前へ移す
+        XCTAssertEqual(
+            place([partials[0]] + words(["a", "b"]) + [partials[1], emoji("😀")]),
+            ["p", "a", "b", "😀", "q"])
+
+        // ライブ変換の候補までは保護する
+        XCTAssertEqual(
+            place(words(["a", "b", "c"]) + [partials[0]] + words(["d"]) + [partials[1], emoji("😀")], live: 4),
+            ["a", "b", "c", "p", "d", "😀", "q"])
+
+        // 部分読み候補が無ければ動かさない
+        XCTAssertEqual(place(words(["a", "b", "c", "d"]) + [emoji("😀")]), ["a", "b", "c", "d", "😀"])
     }
 }

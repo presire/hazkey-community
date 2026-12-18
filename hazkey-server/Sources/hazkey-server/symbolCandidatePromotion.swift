@@ -44,7 +44,9 @@ enum SymbolCandidatePromotion {
     ///
     /// Bティアでは、挿入位置から連続する普通の語の候補 (isProtectedOrdinaryWord) をさらに飛ばす。ただし挿入位置がページ内の場合は、1記号分の枠を先頭ページに残すよう、飛ばす件数をpageSize - 1 - 挿入位置までとする
     ///
-    /// 上限を超えた補助記号辞書の記号は、繰り上げ後の候補数がpageSize以上の場合に限り、既存の表記と重複しないものだけを、先頭ページより後ろかつ最初の絵文字候補の前 (絵文字が無ければ末尾) へ追加する
+    /// 上限を超えた補助記号辞書の記号は、繰り上げ後の候補数がpageSize以上の場合に限り、既存の表記と重複しないものだけを、繰り上げた記号より後ろで最初の部分読み候補 (CandidatePlacement.firstPartialReadingIndex(in:readingLength:from:)) の直前へ追加する
+    ///
+    /// 部分読み候補が無い場合は、先頭ページより後ろかつ最初の絵文字候補の前 (絵文字が無ければ末尾) へ追加する
     ///
     /// - Parameters:
     ///   - clientCandidates: 注入を終えたクライアント向けの候補列 (学習注釈を付け終えたもの)
@@ -84,14 +86,7 @@ enum SymbolCandidatePromotion {
         }
 
         // 挿入位置は、先頭protectedCount件・ライブ変換の候補・先頭の誤字訂正候補群の直後のうち最も後ろ
-        let typoGroupEnd: Int = {
-            guard let first = serverCandidates.firstIndex(where: isTypoCorrection) else { return 0 }
-            var end = first
-            while end < count && isTypoCorrection(serverCandidates[end]) { end += 1 }
-            return end
-        }()
-        let protectedEnd = min(
-            count, max(protectedCount, liveTextIndex < 0 ? 0 : Int(liveTextIndex) + 1, typoGroupEnd))
+        let protectedEnd = CandidatePlacement.protectedEnd(of: serverCandidates, liveTextIndex: liveTextIndex)
 
         // 保護範囲の候補と、動かさない注入候補 (.fromConverter以外) の表記は、繰り上げも追加もしない
         var excludedKeys = Set<[Unicode.Scalar]>()
@@ -173,13 +168,17 @@ enum SymbolCandidatePromotion {
             newServer.append(serverCandidates[index])
         }
 
-        // 上限を超えた補助記号辞書の記号は、先頭ページより後ろに限って追加する
+        // 上限を超えた補助記号辞書の記号は、最初の部分読み候補の直前へ追加する
         if newServer.count >= pageSize {
             var existingKeys = Set(newClient.map { scalarKey($0.text) })
             let leftovers = dictionarySymbols.filter { existingKeys.insert(scalarKey($0)).inserted }
             if !leftovers.isEmpty {
                 let position: Int
-                if let firstEmoji = newServer.firstIndex(where: isEmoji) {
+                if let partialReading = CandidatePlacement.firstPartialReadingIndex(
+                    in: newServer, readingLength: readingLength, from: insertionIndex + choices.count)
+                {
+                    position = partialReading
+                } else if let firstEmoji = newServer.firstIndex(where: isEmoji) {
                     position = min(max(pageSize, insertionIndex, firstEmoji), newServer.count)
                 } else {
                     position = newServer.count
@@ -221,11 +220,6 @@ enum SymbolCandidatePromotion {
             && !SymbolCandidateClassifier.isKanaOnly(converted.text)
             && !SymbolCandidateClassifier.isSymbol(converted.text)
             && !client.hasLearningEntry_p
-    }
-
-    private static func isTypoCorrection(_ candidate: DisplayedCandidate) -> Bool {
-        if case .fromTypoCorrection = candidate { return true }
-        return false
     }
 
     private static func isEmoji(_ candidate: DisplayedCandidate) -> Bool {

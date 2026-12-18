@@ -47,7 +47,7 @@ enum DisplayedCandidate {
     case fromKanaNumberProvider(word: String, composingCount: ComposingCount)
     /// EmojiCandidateProviderが注入するEmoji 17.0直接変換候補
     ///
-    /// 確定時は一致した正規化クエリのprefix (composingCount) のみを消費して、後続の読みは組成に残す
+    /// 確定時はカーソルまでの読み (composingCount) のみを消費して、右側の読みは組成に残す
     ///
     /// 学習は行わず、学習削除では削除件数0として扱う
     case fromEmoji(word: String, composingCount: ComposingCount)
@@ -2404,7 +2404,7 @@ class HazkeyServerState {
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
             if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromEmoji(_, let composingCount):
-            // 絵文字直接変換候補は一致した正規化クエリのprefixだけを消費し、後続suffixは保持する
+            // 絵文字直接変換候補はカーソルまでの読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れないため、共有dirtyフラグは変更しない (他の接続に永続化待ちの学習がある可能性がある)
             if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         case .fromPostalCode(_, let composingCount):
@@ -3287,7 +3287,7 @@ class HazkeyServerState {
 
         // === Emoji 17.0 直接候補の注入 ===
         // extended_emoji設定が有効な通常変換 (is_suggest == false) のみ
-        // 変換エンジンの主候補の後、日付/数値の後処理の前に追加する
+        // ここでは末尾に追加し、記号の繰り上げの後に最初の部分読み候補の直前へ移す
         // appendedTextsと文字列完全一致で重複排除し、liveText/liveTextIndexは変更せず、学習注釈も付けない
         // テキストはバイト列のまま保持する
         if !is_suggest, serverConfig.currentProfile.extendedEmojiEffective,
@@ -3298,17 +3298,16 @@ class HazkeyServerState {
                 for item in emojiItems {
                     guard !appendedTexts.contains(item.text) else { continue }
                     appendedTexts.insert(item.text)
-                    // 一致した正規化クエリの長さを、残りpreeditと同じ候補のprefix確定の両方に使用する
+                    // 絵文字辞書は読み全体の完全一致で引くため、カーソルまでの読み全体を消費する
+                    // 正規化したクエリの文字数は元の読みとずれることがあるため、元の読みの文字数を使う
                     // 長さはかなの文字数のため、キー入力の要素数 (ローマ字入力では一致しない) ではなく表層の文字数で確定する
-                    let matchedCount = item.query.count
-                    let remaining = String(
-                        fullHiraganaPreedit.dropFirst(min(matchedCount, fullHiraganaPreedit.count)))
+                    let remaining = String(fullHiraganaPreedit.dropFirst(hiraganaPreeditLen))
                     var clientCandidate = Hazkey_Commands_CandidatesResult.Candidate()
                     clientCandidate.text = item.text
                     clientCandidate.subHiragana = remaining
                     serverCandidates.append(
                         .fromEmoji(
-                            word: item.text, composingCount: .surfaceCount(matchedCount)))
+                            word: item.text, composingCount: .surfaceCount(hiraganaPreeditLen)))
                     clientCandidates.append(clientCandidate)
                 }
             }
@@ -3318,6 +3317,7 @@ class HazkeyServerState {
         // 組成中のひらがなが相対日付トリガーワード (きょう、きのう等) に完全一致し、かつ変換エンジンが漢字表現 (今日、昨日等) を返した場合、
         // 書式化した日付文字列 (yyyy年M月d日、yyyy-MM-ddなど) を注入する
         // completePrefixとのindex対応のためserverCandidatesに、wireシリアライズのためclientCandidatesにも、漢字表現の直後に候補を挿入する
+        // ライブ変換の候補より前に挿入した場合は、liveTextIndexを挿入した件数だけずらす
         //
         // フォールバック (synthesizeKanjiWhenMissing):
         // 変換エンジンが漢字アンカーを出さず (例: さきおとつい → 一昨昨日がない)、トリガーが明示的に有効化している場合は、合成アンカーと日付文字列を両リストの末尾に追加する
@@ -3368,6 +3368,9 @@ class HazkeyServerState {
                             at: insertAt)
                         clientCandidates.insert(clientCandidate, at: insertAt)
                         insertedCount += 1
+                    }
+                    if Int32(kanjiIndex + 1) <= candidatesResult.liveTextIndex {
+                        candidatesResult.liveTextIndex += Int32(insertedCount)
                     }
                 } else if trigger.synthesizeKanjiWhenMissing {
                     // フォールバック経路: 変換エンジンが漢字アンカーを返さず、このトリガーが合成を有効化している
@@ -3528,6 +3531,16 @@ class HazkeyServerState {
             clientCandidates = promoted.clientCandidates
             serverCandidates = promoted.serverCandidates
             candidatesResult.liveTextIndex = promoted.liveTextIndex
+        }
+
+        // === 絵文字を最初の部分読み候補の直前へ移す (後処理) ===
+        // 記号の繰り上げの後に行うため、絵文字は補助記号辞書の残りの記号の後ろになる
+        if !is_suggest {
+            (clientCandidates, serverCandidates) = CandidatePlacement.moveEmojiBeforePartialReadings(
+                clientCandidates: clientCandidates,
+                serverCandidates: serverCandidates,
+                liveTextIndex: candidatesResult.liveTextIndex,
+                readingLength: hiraganaPreeditLen)
         }
 
         if let hiddenLiveCandidate {

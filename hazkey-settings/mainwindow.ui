@@ -941,6 +941,10 @@ Unavailable while direct input is enabled.</string>
              </item>
               <item row="1" column="0">
                <widget class="QCheckBox" name="extendedEmojiConversion">
+                <property name="toolTip">
+                 <string>Adds Emoji 17 emoji to normal conversion candidates.
+They appear just before the first candidate that converts only part of the reading.</string>
+                </property>
                 <property name="text">
                  <string>Extended Emoji</string>
                 </property>
@@ -948,6 +952,10 @@ Unavailable while direct input is enabled.</string>
               </item>
               <item row="3" column="0">
                <widget class="QCheckBox" name="symbolConversion">
+                <property name="toolTip">
+                 <string>Moves symbols up in normal conversion candidates and adds symbols from the supplementary symbol dictionary.
+Symbols beyond the limit appear just before the first candidate that converts only part of the reading.</string>
+                </property>
                 <property name="text">
                  <string>Symbol</string>
                 </property>
