@@ -306,7 +306,7 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 # 任意のCPU設定は、上記で読み込んだ環境変数からhazkey-serverが読み取る
-# HAZKEY_ZENZAI_CPU_THREADS=1..8
+# HAZKEY_ZENZAI_CPU_THREADS=1..8 (GPUでは使用せず、常に1スレッド)
 # HAZKEY_ZENZAI_DEADLINE_MS=0..2000 ("0"は期限なし)
 
 # Vulkan ICDの選択は、システムのVulkan Loaderの標準探索へ委ねる

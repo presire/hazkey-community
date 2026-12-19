@@ -54,7 +54,7 @@ hazkey-community-serverの起動時、ラッパースクリプトがこのファ
 |:---|:---|:---|
 | **`VK_DRIVER_FILES`** | 使用するVulkan ICDの明示指定<br>(設定するとhazkey-community-serverはバックエンド安全確認プローブを省略してこの指定をそのまま使用する。<br>マルチGPU環境のSIGILL回避にもなる) | ICDのJSONパス<br>(例: `/usr/share/vulkan/icd.d/nvidia_icd.json`)<br><br>実在名は、`ls /usr/share/vulkan/icd.d/`コマンドで確認 |
 | **`VK_ICD_FILENAMES`** | 同上 (Vulkan loader向けの別名)<br>`VK_DRIVER_FILES`と同じ値を指定する | 同上 |
-| **`HAZKEY_ZENZAI_CPU_THREADS`** | ニューラル変換 CPU推論のスレッド数 | `1`〜`8`<br>未設定・無効値時はデフォルト動作 |
+| **`HAZKEY_ZENZAI_CPU_THREADS`** | ニューラル変換 CPU推論のスレッド数<br>(GPU / iGPUで推論するときは、この指定に関わらず1スレッドで動作する) | `1`〜`8`<br>未設定・無効値時はデフォルト動作 |
 | **`HAZKEY_ZENZAI_DEADLINE_MS`** | ニューラル変換 CPU推論1回の上限時間 (ミリ秒) | `0`〜`2000`<br>`0`は期限なし<br><br>超過時はニューラル変換なしにフォールバック |
 | **`HAZKEY_ZENZAI_MODEL`** | ニューラル変換モデルファイル (`zenzai.gguf`) の明示指定 (上級者向け) | 実在する通常ファイルのパス |
 | **`HAZKEY_DICTIONARY`** | 辞書ディレクトリの明示指定 (上級者向け) | 実在するディレクトリのパス |
