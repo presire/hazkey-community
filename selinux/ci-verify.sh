@@ -40,8 +40,17 @@ case "$ID" in
         RUNTIME_TYPE=user_tmp_t
         ;;
     opensuse-leap|opensuse-tumbleweed)
-        zypper -n install selinux-policy-targeted checkpolicy policycoreutils make gawk \
-            selinux-tools setools-console cmake ninja
+        # コンテナイメージがミラーのリポジトリより新しいと、イメージ側のライブラリと版が合わず、依存関係を解決できずに終了コード4になる
+        # (例: イメージのlibselinux1-3.12.1に対して、リポジトリのselinux-tools-3.12はlibselinux1 = 3.12を要求する)
+        # 使い捨てのコンテナのため、1回目に失敗したときはメタデータを取り直し、ダウングレードを許可して自動で解決する
+        # 取り直しや再インストールに失敗したとき (ミラーの同期途中など) は、ここで止める
+        # (「A || { B && C; }」の形では、Bが失敗してもset -eで止まらない)
+        PACKAGES="selinux-policy-targeted checkpolicy policycoreutils make gawk selinux-tools setools-console cmake ninja"
+        # shellcheck disable=SC2086
+        if ! zypper -n install $PACKAGES; then
+            zypper -n refresh --force
+            zypper -n install --allow-downgrade --force-resolution $PACKAGES
+        fi
         STORE=targeted
         EXPECTED_FLAVOR=redhat
         RUNTIME_TYPE=user_tmp_t
