@@ -447,7 +447,7 @@ struct SpinboxDefaults {
     /** @brief 1ページに表示する候補数の既定値 */
     static constexpr int NUM_CANDIDATES_PER_PAGE = 10;
     /** @brief Zenzai推論制限の既定値 */
-    static constexpr int ZENZAI_INFERENCE_LIMIT = 100;
+    static constexpr int ZENZAI_INFERENCE_LIMIT = 10;
     /** @brief ZenzaiのGPUスリープ防止を叩く間隔 (秒) の既定値 */
     static constexpr int ZENZAI_GPU_KEEPALIVE_SECONDS = 3;
 };

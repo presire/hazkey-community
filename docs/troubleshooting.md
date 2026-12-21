@@ -191,7 +191,7 @@ sudo semanage permissive -d hazkey_community_server_t
 **コミュニティ版の自動回避 (クラッシュ記録方式)**:  
 
 `hazkey-community-server`は、GPUで推論している間にクラッシュした場合、  
-終了の直前に`~/.local/state/hazkey-community/zenzai_gpu_crash`へデバイス名を書き残します。  
+終了の直前に`~/.local/state/hazkey-community/zenzai_gpu_crash`へデバイス名を保存します。  
 
 次の起動時にこのファイルがある場合、  
 そのデバイスを選択したプロファイルのバックエンドデバイスを[CPU]へ書き換えて保存し、ファイルを削除します。  
@@ -204,3 +204,49 @@ sudo semanage permissive -d hazkey_community_server_t
 - メモリ不足等でOSに強制終了された場合、推論の処理がスタックを使い切って異常終了した場合、  
   GPUのハングで画面全体が固まった場合は、記録されないことがあります。  
 - GPUの選択中に、GPUと無関係な不具合で変換中にクラッシュした場合も、CPUへ切り替わります。  
+
+<br>
+
+## 変換の遅れや異常終了の原因を調べる
+
+CPU / GPU / iGPUで、変換の遅れ・カクつき、`hazkey-community-server`の異常終了、GPUからCPUへの切り替え、  
+GPUとCPUで変換結果が異なる等の不具合が起きた場合は、  
+ソースツリーの`hazkey-server/benchmark/neural_diagnose.py`で原因の候補を調べることができます。  
+
+設定とデータを隔離した別のサーバを起動して計測するため、稼働中のサーバ・設定・学習データは変更しません。  
+
+```sh
+python3 hazkey-server/benchmark/neural_diagnose.py run
+```
+
+- ダウンロード済みの全てのモデルを、CPUと全てのGPU / iGPUで、同じ内容で計測します。  
+- 起動直後の変換、しばらく操作を止めた後の1打鍵目、2番目の候補で確定した直後の打鍵の所要時間と、  
+  その時のGPUの電源の状態・クロック・シェーダーのコンパイル数・CPUのクロック等を記録します。  
+- サーバの異常終了 (シグナル)・GPUからCPUへの切替・カーネルのログに出たGPUのリセット・GPUとCPUの変換結果の違いも記録します。  
+  (カーネルのログは、読む権限が無い場合は記録されません)  
+- 結果は`~/hazkey-neural-diagnose.md`と`~/hazkey-neural-diagnose.json.gz`に出力されます。  
+  GitHub Issueに両方を添付してください。  
+
+  (ホームディレクトリのパス・ユーザ名・ホスト名は置き換えて出力します)  
+- 所要時間はモデルとデバイスの数で変わります。  
+  (例: 6つのモデルをCPU・iGPU・単体GPUで計測した場合、`--quick`で約20〜30分)  
+
+  開始時に見込みの時間を、計測中に進捗を標準エラーへ表示します。  
+  計測中にPCがスリープしないよう、自動スリープと画面のロックを無効にしてください。  
+- 途中で[Ctrl] + [C]キーを押下した場合は、終わった所までの結果を出力します。  
+- Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
+  (インストール方法は、「[変換時間に占めるニューラル推論の割合](./neural-conversion.md#変換時間に占めるニューラル推論の割合)」を参照)  
+
+| オプション | 内容 |
+|:---|:---|
+| `--quick` | 短時間版 (読み・止める時間・回数を減らす) |
+| `--model <モデルファイルのパス>` | 計測するモデル (複数指定可)<br>(省略時はダウンロード済みの全てのモデル) |
+| `--devices CPU,Vulkan0` | 計測するデバイス (カンマ区切り)<br>(省略時はCPUと全てのGPU / iGPU) |
+| `--only startup` | 計測する試験 (`startup`・`idle`・`commit`、複数指定可) |
+| `--output <保存するレポートファイルのパス>` | レポートの保存先<br>(デフォルト：`~/hazkey-neural-diagnose.md`) |
+| `--prefix <インストール先>` | `/usr`・`/usr/local`以外へインストールしたHazkey Communityを計測 |
+| `--build-dir <ビルドディレクトリ>` | ビルドツリーのサーバを計測 |
+| `--keep` | 計測に使用した一時ディレクトリ (サーバのログ等) を残す |
+
+普段の使用中に起きるカクつきは、`follow`で記録できます。  
+手順は、`python3 hazkey-server/benchmark/neural_diagnose.py follow --setup`コマンドで表示されます。  

@@ -5,10 +5,10 @@
  * libllamaを直接呼び出し、hazkey-serverのZenzContextと同じコンテキスト設定で
  * llama_decodeの所要時間をトークン数ごとに計測する
  * 計測結果はTSVで標準出力へ書き出す
- * 利用者が自分の環境で[docs/neural-conversion.md]の「1回の復号の目安」を再計測するために使う
+ * 利用者が自分の環境で[docs/neural-conversion.md]の「1回の復号の目安」を再計測するために使用する
  *
- * ビルド : ninja hazkey-decode-bench (既定のビルド対象とインストール対象には含まれない)
- * 終了コード : 0 = 成功、1 = 引数または実行環境の誤り、2 = モデルの読込・計測の失敗、3 = 指定デバイスが存在しない
+ * ビルド: ninja hazkey-decode-bench (既定のビルド対象とインストール対象には含まれない)
+ * 終了コード: 0 = 成功、1 = 引数または実行環境の誤り、2 = モデルの読込・計測の失敗、3 = 指定デバイスが存在しない
  */
 
 #include <dlfcn.h>
@@ -31,7 +31,7 @@
 #include "ggml-backend.h"
 #include "llama.h"
 
-// hazkey-serverのZenzContextと同じ旧APIのllama_batch_initとllama_decodeを意図して使う
+// hazkey-serverのZenzContextと同じ旧APIのllama_batch_initとllama_decodeを意図して使用する
 // 計測値を実際のサーバの呼び出し経路と一致させるため、非推奨の警告は抑制する
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
@@ -56,7 +56,7 @@ constexpr int kGpuLayers = 999;        // GPUへ載せる層数 (全層)
  */
 enum class LogitsMode {
     Auto,  // 再帰型はlast、それ以外はall (サーバ側の要求に合わせる)
-    Last,  // 最後のトークンだけ
+    Last,  // 最後のトークンのみ
     All,   // 新しく入れた全トークン
 };
 
@@ -64,10 +64,10 @@ enum class LogitsMode {
  * @brief 計測条件を保持するコマンドライン引数の解析結果
  */
 struct Options {
-    bool listDevices = false;       // デバイス一覧だけを表示して終了するか
+    bool listDevices = false;       // デバイス一覧のみを表示して終了するか
     bool quiet = false;             // llamaとggmlのログを抑制するか
     LogitsMode logits = LogitsMode::Auto;  // logitsを要求する範囲
-    bool showHelp = false;          // 使い方を表示して終了するか
+    bool showHelp = false;          // 使用方法を表示して終了するか
     std::string libDir;             // バックエンドの共有ライブラリを探すディレクトリ
     std::string device = "CPU";     // 計測するデバイス名
     std::string modelPath;          // 計測するモデルのgguf
@@ -107,7 +107,7 @@ using ModelPtr = std::unique_ptr<llama_model, ModelDeleter>;
 using ContextPtr = std::unique_ptr<llama_context, ContextDeleter>;
 
 /**
- * @brief 使い方を標準エラー出力または標準出力へ表示する
+ * @brief 使用方法を標準エラー出力または標準出力へ表示する
  * @param out 出力先
  */
 void printUsage(FILE* out) {
@@ -290,10 +290,10 @@ std::string resolveLibDir(const Options& options) {
 }
 
 /**
- * @brief CPUバックエンドだけを読み込む
+ * @brief CPUバックエンドのみを読み込む
  *
- * ggml_backend_load_all_from_pathはVulkanなどのGPUバックエンドも読み込む
- * GPUドライバの組み合わせによっては読み込みだけでクラッシュする環境があるため、CPUの計測ではGPUバックエンドに触れない
+ * ggml_backend_load_all_from_pathはVulkan等のGPUバックエンドも読み込む
+ * GPUドライバの組み合わせによっては読み込みのみでクラッシュする環境があるため、CPUの計測ではGPUバックエンドに触れない
  * libggml-cpu-*.soのうち、実行CPUで最も高いスコアを返すものをggml本体と同じ規則で選ぶ
  *
  * @param libDir バックエンドの共有ライブラリを探すディレクトリ
@@ -311,7 +311,7 @@ bool loadCpuBackendOnly(const std::string& libDir) {
         if (name.rfind("libggml-cpu-", 0) != 0 || it->path().extension() != ".so") {
             continue;
         }
-        // スコアの取得だけが目的なので、読み込んだ共有ライブラリはすぐ閉じる
+        // スコアの取得のみが目的なので、読み込んだ共有ライブラリはすぐ閉じる
         void* handle = dlopen(it->path().c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (handle == nullptr) {
             continue;
@@ -348,7 +348,7 @@ void printDevices(FILE* out) {
 }
 
 /**
- * @brief 中央値などの統計値を求める
+ * @brief 中央値等の統計値を求める
  * @param samples 計測値(ミリ秒)、1件以上
  * @return 統計値
  */
@@ -406,7 +406,7 @@ std::vector<llama_token> tokenizeSamplePrompt(const llama_vocab* vocab) {
  *
  * 非再帰型モデルは、先頭のkPromptTokensトークンを処理した状態の続きへトークンを足す復号を計測する
  * 再帰型モデルは状態を持ち越さないため、毎回先頭から処理する復号を計測する
- * 計測する区間は、llama_decodeから、logitsの各行の先頭と末尾を読み出すまで
+ * 計測する区間は、llama_decodeからlogitsの各行の先頭と末尾を読み出すまで
  */
 class DecodeRunner {
 public:
@@ -492,8 +492,8 @@ private:
     }
 
     llama_context* ctx_;              // 計測対象のコンテキスト
-    BatchGuard& batch_;               // 復号に使う作業用バッチ
-    std::vector<llama_token> tokens_; // 計測に使うトークン列
+    BatchGuard& batch_;               // 復号に使用する作業用バッチ
+    std::vector<llama_token> tokens_; // 計測に使用するトークン列
     bool recurrent_;                  // 再帰型モデルか
     int vocabSize_;                   // 語彙数 (logitsの1行の要素数)
 };
@@ -620,7 +620,7 @@ int main(int argc, char** argv) {
         return kExitUsage;
     }
 
-    // GPUを使わない計測ではGPUバックエンドへ触れない
+    // GPUを使用しない計測ではGPUバックエンドへ触れない
     const bool cpuOnly = !options.listDevices && options.device == "CPU";
     if (cpuOnly) {
         loadCpuBackendOnly(libDir);

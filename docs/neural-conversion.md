@@ -408,7 +408,7 @@ Q5_K・Q6_K等で量子化した重みの行列積を、llama.cppのtiledとい�
 | Vulkan (iGPU) | 約17.1[ms]<br>(約85[%]) | 約8.7[ms]<br>(約67[%]) | 約12.3[ms]<br>(約78[%]) | 約8.3[ms]<br>(約68[%]) | 約31.0[ms]<br>(約92[%]) |
 | Vulkan (GPU) | 約16.9[ms]<br>(約83[%]) | 約8.4[ms]<br>(約70[%]) | 約14.0[ms]<br>(約80[%]) | 約9.3[ms]<br>(約71[%]) | 約33.1[ms]<br>(約92[%]) |
 
-- 参考として、Zenzai OFF (ニューラル推論なし) では、同じ条件で約1.3[ms]です。  
+- 参考として、ニューラル変換 OFFでは、同じ条件で約1.3[ms]です。  
 - xsmallモデルは推論が短いため、CPUでは推論の割合が約29[%]に下がります。  
   Vulkanでは、smallより所要時間は短くなりますが、この計測環境ではxsmallモデル同士で比べるとCPUの約2.1〜2.3倍かかります。  
 
@@ -437,7 +437,7 @@ Q5_K・Q6_K等で量子化した重みの行列積を、llama.cppのtiledとい�
 
 <br>
 
-上の表と同じ条件で計測するには、ソースツリーの`hazkey-server/benchmark/zenzai_benchmark.py`の`latency`サブコマンドを使用します。  
+上の表と同じ条件で計測するには、ソースツリーの`hazkey-server/benchmark/neural_benchmark.py`の`latency`サブコマンドを使用します。  
 インストールしたサーバ、またはビルドしたサーバを、利用者の設定と学習データから隔離した一時ディレクトリで起動して計測します。(稼働中のサーバには触れません)  
 
 Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
@@ -466,13 +466,13 @@ sudo apt install protobuf-compiler python3-protobuf
 
 ```sh
 # パッケージ (/usr) へインストールした場合 (/usr/localの場合は--prefix /usr/local)
-python3 hazkey-server/benchmark/zenzai_benchmark.py latency --prefix /usr
+python3 hazkey-server/benchmark/neural_benchmark.py latency --prefix /usr
 
 # /opt等へインストールした場合 (CMAKE_INSTALL_PREFIXに指定した値)
-python3 hazkey-server/benchmark/zenzai_benchmark.py latency --prefix /opt/hazkey-community
+python3 hazkey-server/benchmark/neural_benchmark.py latency --prefix /opt/hazkey-community
 
 # ビルドツリーのサーバを使用する場合
-python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
+python3 hazkey-server/benchmark/neural_benchmark.py latency --build-dir build
 ```
 
 - `--prefix`と`--build-dir`を省略すると、ソースツリーの`build/`、`/usr`、`/usr/local`の順に探します。  
@@ -546,7 +546,7 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
 | モデル | zenz-v3.2-small (Q5_K_M)<br>jinen-v2-small (Q5_K_M) |
 | CPU | AMD Ryzen 9 9900X (推論スレッド数：8) |
 | 入力 | 30〜75文字の自然な日本語の読み10種 |
-| 推論回数の上限 | 100 (デフォルト) |
+| 推論回数の上限 | 100 (長い読みの計測の既定値) |
 | 辞書 | システム辞書のみ |
 | その他の設定 | 文脈・条件付け・学習・デフォルトでOFFの機能は全てOFF |
 | 計測方法 | Hazkey Community：サーバの候補生成の所要時間 (`candidate_generation_ms`)<br>azooKey：変換エンジンのCLIツール (`anco evaluate`) で計測した変換1回の所要時間 |
@@ -554,12 +554,12 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py latency --build-dir build
 
 <br>
 
-Hazkey Communityの値は、`zenzai_benchmark.py`の`long-reading`サブコマンドで計測できます。  
+Hazkey Communityの値は、`neural_benchmark.py`の`long-reading`サブコマンドで計測できます。  
 Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
 (インストール方法は、「[変換時間に占めるニューラル推論の割合](#変換時間に占めるニューラル推論の割合)」を参照)  
 
 ```sh
-python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading
+python3 hazkey-server/benchmark/neural_benchmark.py long-reading
 ```
 
 - 計測するHazkey Communityの指定 (`--prefix`・`--build-dir`) は、`latency`と同じです。  
@@ -591,7 +591,7 @@ CPUバックエンドは、起動時にCPUの命令セットに合う実装 (SSE
 > - 1トークンは打鍵ごとの追加入力、6トークンは数文字分をまとめて入力した場合に相当します。  
 >
 > 自分の環境で計測するには、`ninja hazkey-decode-bench`コマンドを実行し、計測ツールをビルドしてから、  
-> ソースツリーの`hazkey-server/benchmark/zenzai_benchmark.py cpu-decode`を実行します。  
+> ソースツリーの`hazkey-server/benchmark/neural_benchmark.py cpu-decode`を実行します。  
 > 
 > 実行中のCPUが対応しない命令セットの列は計測せず、`-`になります。  
 > GPU / iGPUは使用しないため、GPU / iGPUが無い環境でも計測できます。  
@@ -607,7 +607,7 @@ CPUバックエンドは、起動時にCPUの命令セットに合う実装 (SSE
 古い世代に限らず、新しいCPU・GPU / iGPUでも使用できます。  
 
 ```sh
-python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
+python3 hazkey-server/benchmark/neural_benchmark.py report --quick
 ```
 
 計測が完了したら、「[GitHub Issueへの報告](#github-issueへの報告)」の手順で報告してください。  
@@ -689,8 +689,8 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
 ````markdown
 # hazkey Zenzai 計測レポート
 
-- 計測日時 : 2026-12-18 01:21
-- スクリプト : zenzai_benchmark.py (commit f26fbbe)
+- 計測日時 : 2026-12-21 07:44
+- スクリプト : neural_benchmark.py (commit XXXXXXX)
 - 読み : 5件
 
 ## 環境
@@ -703,21 +703,22 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
 | カーネル | 6.12.0-160000.42-default |
 | CPU | AMD Ryzen 9 9900X 12-Core Processor (24論理コア) |
 | メモリ | 60.2 GiB |
+| Vulkan GPU1 | AMD Radeon RX 550 Series (RADV POLARIS11) (deviceID 0x67ff, radv, Mesa 24.3.3, api 1.3.296) |
 | Vulkan GPU0 | AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (deviceID 0x13c0, radv, Mesa 24.3.3, api 1.3.296) |
 | Python | 3.13.16 |
 | Mesa | Mesa 24.3.3 |
 | 電力プロファイル | performance |
 | AC電源 | 不明 (ACの情報なし) |
 | CPUのガバナー | performance |
-| 負荷平均 (1分) | 0.68 |
-| 利用できるデバイス | Vulkan0 (AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)), CPU (AMD Ryzen 9 9900X 12-Core Processor) |
+| 負荷平均 (1分) | 0.97 |
+| 利用できるデバイス | Vulkan0 (AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)), Vulkan1 (AMD Radeon RX 550 Series (RADV POLARIS11)), CPU (AMD Ryzen 9 9900X 12-Core Processor) |
 | GPUプローブのフォールバック | なし |
 
 ## 計測条件
 
 | 項目 | 値 |
 |:---|:---|
-| コマンド | `zenzai_benchmark.py report --devices CPU --limit-readings 5 --model ~/.local/share/hazkey-community/zenzai/models/zenz-v3.2-small.gguf` |
+| コマンド | `neural_benchmark.py report --devices CPU --limit-readings 5 --model <HOME>/.local/share/hazkey-community/zenzai/models/zenz-v3.2-small.gguf` |
 | 環境変数 | なし |
 | 入力の間隔 | 60[ms] |
 | 推論回数の上限 | 8 |
@@ -731,18 +732,19 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report --quick
 
 | 構成 | zenz-v3.2-small.gguf |
 |:---|---:|
-| CPU | 2.9 / 3.3 / 7.7[ms]<br>(推論 44[%])<br>(推論1回 1.90[ms]、1トークン 0.537[ms]) |
+| CPU | 3.0 / 3.3 / 7.6[ms]<br>(推論 43[%])<br>(推論1回 1.85[ms]、1トークン 0.524[ms]) |
 
 ### 計測前後のクロック
 
-| 計測 | CPU最大 [MHz] | CPU平均 [MHz] |
-|:---|---:|---:|
-| CPU / zenz-v3.2-small.gguf | 614 → 614 | 614 → 614 |
+| 計測 | CPU最大 [MHz] | CPU平均 [MHz] | card1 (pp_dpm_sclk) [MHz] | card2 (pp_dpm_sclk) [MHz] |
+|:---|---:|---:|---:|---:|
+| CPU / zenz-v3.2-small.gguf | 5571 → 5595 | 3410 → 3595 | 214 → 214 | 600 → 600 |
 
 ## サーバログの抜粋
 
 ```
 ggml_vulkan: 0 = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (radv) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 65536 | int dot: 1 | matrix cores: none
+ggml_vulkan: 1 = AMD Radeon RX 550 Series (RADV POLARIS11) (radv) | uma: 0 | rebar: 1 | fp16: 0 | bf16: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
 load_backend: loaded CPU backend from /tmp/hzrep-XXXXXXXX/lib/libggml-cpu-zen4.so
 load_tensors:   CPU_Mapped model buffer size =    70.26 MiB
 ```
@@ -763,7 +765,7 @@ GPU / iGPUの型番によって変換が遅い場合に、遅い箇所を開発�
 **1. GPU / iGPUを1台に絞った標準の報告**  
 
 ```sh
-python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+python3 hazkey-server/benchmark/neural_benchmark.py report \
         --devices CPU,Vulkan0 \
         --output ~/hazkey-report-vulkan0.md
 ```
@@ -783,7 +785,7 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report \
 ```sh
 export MODEL=$HOME/.local/share/hazkey-community/zenzai/models
 
-python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+python3 hazkey-server/benchmark/neural_benchmark.py report \
         --quick             \
         --devices Vulkan0   \
         --model $MODEL/jinen-v2-small-Q4_K_M.gguf \
@@ -802,14 +804,14 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report \
 速くなる組み合わせがあれば、その型番ではデフォルトの計算処理が合っていません。  
 
 ```sh
-python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+python3 hazkey-server/benchmark/neural_benchmark.py report \
         --quick           \
         --devices Vulkan0 \
         --output ~/hazkey-report-base.md
 
 export GGML_VK_DISABLE_MMVQ=1
 
-python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+python3 hazkey-server/benchmark/neural_benchmark.py report \
         --quick           \
         --devices Vulkan0 \
         --output ~/hazkey-report-no-mmvq.md
@@ -833,7 +835,7 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report \
 ```sh
 export HAZKEY_ZENZAI_CPU_THREADS=4
 
-python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+python3 hazkey-server/benchmark/neural_benchmark.py report \
         --quick               \
         --devices CPU,Vulkan0 \
         --output ~/hazkey-report-cpu4.md
@@ -847,13 +849,13 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py report \
 打鍵ごとの変換と、長い読みの一括変換では、GPU / iGPU上で使用される計算処理が異なります。  
 
 ```sh
-python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading \
+python3 hazkey-server/benchmark/neural_benchmark.py long-reading \
         --devices CPU,Vulkan0 \
         --json ~/hazkey-long-vulkan0.json
 
 export GGML_VK_DISABLE_COOPMAT=1
 
-python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading \
+python3 hazkey-server/benchmark/neural_benchmark.py long-reading \
         --devices Vulkan0
 ```
 
@@ -866,6 +868,7 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading \
 - 同じコマンドを2回実行して、p90の差が大きい場合は、負荷や電源の状態を見直してから計測し直してください。  
 - 計測では読みを続けて入力するため、しばらく操作しなかった後の最初の変換の遅れ (GPUの省電力状態からの復帰) は結果に現れません。  
   この遅れは、[GPUのスリープを防ぐ](#gpuのスリープを防ぐ)で解消できる場合があります。  
+  遅れの原因は、[診断スクリプト](./troubleshooting.md#変換の遅れや異常終了の原因を調べる)で調べることができます。  
 
 <br>
 
@@ -874,12 +877,15 @@ python3 hazkey-server/benchmark/zenzai_benchmark.py long-reading \
 開発者から依頼された場合のみ、演算ごとの所要時間を計測して、GitHub Issueへ記載してください。  
 演算ごとに時刻を取得するため、所要時間は通常の計測より長くなり、他のレポートとは比較できません。  
 
+[診断スクリプト](./troubleshooting.md#変換の遅れや異常終了の原因を調べる)の`run`は、GPU / iGPUごとに演算ごとの内訳の上位10件をレポートへ自動で載せます。  
+以下の手順は、特定のモデル・デバイスの内訳の全体が必要な場合に使用してください。  
+
 ```sh
 export MODEL=$HOME/.local/share/hazkey-community/zenzai/models
 export GGML_VK_PERF_LOGGER=1
 export GGML_VK_PERF_LOGGER_FREQUENCY=10
 
-python3 hazkey-server/benchmark/zenzai_benchmark.py report \
+python3 hazkey-server/benchmark/neural_benchmark.py report \
         --quick             \
         --limit-readings 10 \
         --devices Vulkan0   \
@@ -912,6 +918,7 @@ awk '/^Vulkan Timings:/{b="";f=1} f{b=b $0 "\n"} /^Total time:/{f=0;last=b} END{
 | `report`<br>(目的別の計測例の1〜4を含む) | 出力されたレポートのファイル |
 | `long-reading`<br>(目的別の計測例の5) | 出力された表と、実行したコマンド (環境変数を含む)<br>(計測条件が記録されないため) |
 | 演算ごとの内訳 | `awk`で取り出した内訳の部分のみ<br>(サーバログの全体は大きいため不要) |
+| 診断スクリプト (`neural_diagnose.py`) | 出力されたレポートのファイルと`.json.gz`のファイル |
 
 <ins>`report`のレポートでは、ホームディレクトリのパス・ユーザ名・ホスト名を置き換えて出力しています。</ins>  
 ただし、全ての個人情報を取り除くものではありません。  
