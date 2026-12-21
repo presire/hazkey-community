@@ -16,6 +16,7 @@
   <url type="bugtracker">https://github.com/presire/hazkey-community/issues</url>
   <url type="vcs-browser">https://github.com/presire/hazkey-community</url>
   <releases>
+    <release version="0.2.53" date="2026-12-21"/>
     <release version="0.2.52" date="2026-12-18"/>
     <release version="0.2.51" date="2026-12-11"/>
     <release version="0.2.50" date="2026-12-07"/>
