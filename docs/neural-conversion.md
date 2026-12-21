@@ -499,6 +499,15 @@ python3 hazkey-server/benchmark/neural_benchmark.py latency --build-dir build
 
 要求ごとに1行のJSONを記録し、候補生成の要求 (`getCandidates`) には、  
 候補生成の所要時間 (`candidate_generation_ms`) とニューラル推論の所要時間 (`zenzai_inference_ms`) が含まれます。  
+
+また、変換エンジンとllama.cppランタイムの段階ごとの所要時間と回数 (`stages`・`counters`) も記録します。  
+Vulkanで推論する場合は、GPUがタイムスタンプに対応していればGPU区間も記録します。  
+
+診断スクリプトは、これらを`run`では6つの層に、`follow`では変換サーバ内の5つの層にまとめて表示します。  
+([トラブルシューティングの「レポートの読み方」](./troubleshooting.md#レポートの読み方)を参照)  
+
+計測は、変換の処理を変更しませんが、時計の読み取りとGPUのタイムスタンプの記録の処理が加わります。  
+このため、誤字訂正のように時間の上限がある処理は、打ち切られるかどうかが変わる場合があります。  
 (`~/.config/hazkey-community/env`に`export HAZKEY_PERF_EVIDENCE=<ファイルのパス>`と記述して、サーバを再起動します)  
 
 - 出力先は、自分が所有する通常ファイル (存在しなければ新規作成される) にしてください。  
@@ -918,7 +927,8 @@ awk '/^Vulkan Timings:/{b="";f=1} f{b=b $0 "\n"} /^Total time:/{f=0;last=b} END{
 | `report`<br>(目的別の計測例の1〜4を含む) | 出力されたレポートのファイル |
 | `long-reading`<br>(目的別の計測例の5) | 出力された表と、実行したコマンド (環境変数を含む)<br>(計測条件が記録されないため) |
 | 演算ごとの内訳 | `awk`で取り出した内訳の部分のみ<br>(サーバログの全体は大きいため不要) |
-| 診断スクリプト (`neural_diagnose.py`) | 出力されたレポートのファイルと`.json.gz`のファイル |
+| 診断スクリプト (`neural_diagnose.py run`) | 出力されたレポートのファイルと`.json.gz`のファイル<br>(レポートに無い打鍵ごとの値は`.json.gz`に含まれます) |
+| 診断スクリプト (`neural_diagnose.py follow`) | 出力されたレポートのファイル (`~/hazkey-neural-follow.md`) |
 
 <ins>`report`のレポートでは、ホームディレクトリのパス・ユーザ名・ホスト名を置き換えて出力しています。</ins>  
 ただし、全ての個人情報を取り除くものではありません。  

@@ -856,7 +856,10 @@ extension HazkeySharedResources {
                 deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
             ) {
                 try converter.withSession(warmupSessionID) {
-                    converter.requestCandidates(warmupText, options: options)
+                    // ウォームアップのAKKC呼び出しをaux_の枠へ積む
+                    PerfProbe.akkcCall(.aux) {
+                        converter.requestCandidates(warmupText, options: options)
+                    }
                 }
             }
         } catch {
@@ -910,7 +913,10 @@ extension HazkeySharedResources {
         } catch {
             reportNagamochiCorrectionFailure(error)
         }
-        converter.discardNagamochiCorrectionHistoryCache()
+        // 訂正履歴のキャッシュ破棄をaux_の枠へ積む
+        PerfProbe.akkcCall(.aux) {
+            converter.discardNagamochiCorrectionHistoryCache()
+        }
         if serverConfig.currentProfile.useProfileIndependentHistoryEffective {
             let memoryDirectory = serverConfig.memoryDirectory()
             do {
@@ -1273,7 +1279,10 @@ extension HazkeySharedResources {
     /// - Note: 失敗はログだけに残し、学習データの削除は続ける
     func forgetNagamochiCorrections(_ terms: [(reading: String, surface: String)]) {
         do {
-            try converter.forgetNagamochiCorrections(terms, directory: serverConfig.memoryDirectory())
+            // 訂正履歴の削除をaux_の枠へ積む
+            _ = try PerfProbe.akkcCall(.aux) {
+                try converter.forgetNagamochiCorrections(terms, directory: serverConfig.memoryDirectory())
+            }
         } catch {
             reportNagamochiCorrectionFailure(error)
         }
@@ -2222,14 +2231,29 @@ class HazkeyServerState {
     /// - Note: 保留中の確定が無い場合は何もしない (冪等)
     func settlePendingCommit() {
         guard let snap = pendingCommit else { return }
+        // 保留中の確定の後処理の区間のみ[commit_settle_ms]へ積む
+        let perfProbe = PerfProbe.shared
+        let settleStartedAt = perfProbe?.now()
+        defer {
+            if let perfProbe, let settleStartedAt {
+                perfProbe.addStage(
+                    "commit_settle_ms", milliseconds: perfProbe.elapsedMilliseconds(since: settleStartedAt))
+            }
+        }
         pendingCommit = nil
         if let action = snap.learningAction {
             _ = withConversionSession {
                 if !action.isTypoCorrection {
-                    converter.setCompletedData(action.candidate)
+                    // 確定データの適用をaux_の枠へ積む
+                    PerfProbe.akkcCall(.aux) {
+                        converter.setCompletedData(action.candidate)
+                    }
                 }
                 if action.learns {
-                    converter.updateLearningData(action.candidate)
+                    // 学習の更新をaux_の枠へ積む
+                    PerfProbe.akkcCall(.aux) {
+                        converter.updateLearningData(action.candidate)
+                    }
                 }
                 converter.stopComposition()
             }
@@ -2281,8 +2305,11 @@ class HazkeyServerState {
             _ = try withGPUCrashGuard(
                 deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
             ) {
-                try converter.recordNagamochiCorrection(
-                    candidate, replacing: request.replaced, options: options)
+                // 訂正履歴の記録をaux_の枠へ積む
+                try PerfProbe.akkcCall(.aux) {
+                    try converter.recordNagamochiCorrection(
+                        candidate, replacing: request.replaced, options: options)
+                }
             }
         } catch {
             shared.reportNagamochiCorrectionFailure(error)
@@ -2346,8 +2373,15 @@ class HazkeyServerState {
                     correction: correction)
             } else {
                 _ = withConversionSession {
-                    converter.setCompletedData(completedCandidate)
-                    if learnsFromCandidate { converter.updateLearningData(completedCandidate) }
+                    // 確定データの適用と学習の更新をaux_の枠へ積む
+                    PerfProbe.akkcCall(.aux) {
+                        converter.setCompletedData(completedCandidate)
+                    }
+                    if learnsFromCandidate {
+                        PerfProbe.akkcCall(.aux) {
+                            converter.updateLearningData(completedCandidate)
+                        }
+                    }
                 }
                 // 学習メモリはサーバ全体で共有するため、学習データを更新しなかった確定でdirtyフラグを消してはならない
                 // 他の接続にある永続化待ちデータが失われる
@@ -2383,7 +2417,12 @@ class HazkeyServerState {
                 // 訂正候補は主変換の組成と対応しないため、setCompletedDataは呼ばず学習だけを更新する
                 // 主変換の未確定のラティスは使わないため、組成を停止して次回の再変換に備える
                 _ = withConversionSession {
-                    if learnsFromCandidate { converter.updateLearningData(correctedCandidate) }
+                    if learnsFromCandidate {
+                        // 訂正候補の学習の更新をaux_の枠へ積む
+                        PerfProbe.akkcCall(.aux) {
+                            converter.updateLearningData(correctedCandidate)
+                        }
+                    }
                     converter.stopComposition()
                 }
                 if learnsFromCandidate {
@@ -2818,8 +2857,6 @@ class HazkeyServerState {
         let candidateStartedAt = perfProbe?.now()
         var userDictionaryStartedAt = candidateStartedAt
         var userDictionaryFinishedAt = candidateStartedAt
-        var zenzaiInferenceNanoseconds: UInt64?
-        var zenzaiCounters: ZenzInferencePerfCounters?
         // 既にレスポンスへ出力した表記
         // 変換エンジンは、predictionResultsとmainResultsの各配列内では個別に重複排除するが、両配列間では同じ表記が重なることがある
         // (ユーザ辞書の単語が自身の最良ノードの予測としても現れる等)
@@ -2927,9 +2964,7 @@ class HazkeyServerState {
                     userDictionaryStartedAt: userDictionaryStartedAt,
                     userDictionaryFinishedAt: userDictionaryFinishedAt,
                     candidateStartedAt: candidateStartedAt,
-                    zenzai: zenzai,
-                    zenzaiInferenceNanoseconds: zenzaiInferenceNanoseconds,
-                    zenzaiCounters: zenzaiCounters)
+                    zenzai: zenzai)
             }
         }
 
@@ -2962,29 +2997,28 @@ class HazkeyServerState {
 
         var candidatesResult = Hazkey_Commands_CandidatesResult()
         let mainRequestStartedAt = ContinuousClock.now
-        if zenzai == "on" {
-            _ = ZenzInferencePerf.shared.consumeElapsedNanoseconds()
-            _ = ZenzInferencePerf.shared.consumeCounters()
-        }
         let guardDeviceName = gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
-        guard
-            var converted = withConversionSession({
-                withGPUCrashGuard(deviceName: guardDeviceName) {
+        let convertedResult = withConversionSession {
+            withGPUCrashGuard(deviceName: guardDeviceName) {
+                // 本変換のAKKC呼び出しを本変換の枠へ積む
+                PerfProbe.akkcCall(.main) {
                     converter.requestCandidates(
                         sendFullReading ? composingText.value : copiedComposingText, options: options)
                 }
-            })
-        else {
+            }
+        }
+        let mainRequestDurationMs = ContinuousClock.now - mainRequestStartedAt
+        if let perfProbe {
+            // 本変換の区間を[main_conversion_ms]へ積む
+            perfProbe.addStage(
+                "main_conversion_ms", milliseconds: PerfProbe.milliseconds(mainRequestDurationMs))
+        }
+        guard var converted = convertedResult else {
             // セッションは接続終了時にのみ削除され、単一スレッドのサーバループが終了済みセッションで変換することもないが、
             // 念のためトラップせず空リストを返す
             var emptyResult = Hazkey_Commands_CandidatesResult()
             emptyResult.liveTextIndex = -1
             return (emptyResult, [])
-        }
-        let mainRequestDurationMs = ContinuousClock.now - mainRequestStartedAt
-        if zenzai == "on" {
-            zenzaiInferenceNanoseconds = ZenzInferencePerf.shared.consumeElapsedNanoseconds()
-            zenzaiCounters = ZenzInferencePerf.shared.consumeCounters()
         }
         let fullHiraganaPreedit = composingText.value.toHiragana()
         let hiraganaPreedit = copiedComposingText.toHiragana()
@@ -3019,6 +3053,8 @@ class HazkeyServerState {
         // 直接入力を含む組成は読みが確定していないため対象外とする
         // 読み全体が一致するため、先頭の語をライブ変換の表記にして、確定では他の特殊候補と同じくカーソルまでの読みを消費する
         // 学習の注釈・学習・訂正履歴の対象外であり、注釈の読みは空にして位置だけを対応させる
+        // 完全一致の語の差し込みの区間を[exact_match_ms]へ積む
+        let exactMatchStartedAt = perfProbe?.now()
         if serverConfig.currentProfile.useUserDictionaryEffective,
             !copiedComposingText.input.contains(where: { $0.inputStyle == .direct })
         {
@@ -3063,6 +3099,10 @@ class HazkeyServerState {
                 candidatesResult.liveText = firstWord
                 candidatesResult.liveTextIndex = 0
             }
+        }
+        if let perfProbe, let exactMatchStartedAt {
+            perfProbe.addStage(
+                "exact_match_ms", milliseconds: perfProbe.elapsedMilliseconds(since: exactMatchStartedAt))
         }
 
         // prediction=disabledの場合、predictionResultsは空
@@ -3133,14 +3173,19 @@ class HazkeyServerState {
             )
         }
 
+        // 誤字訂正の区間を[typo_correction_ms]へ積む
+        let typoStartedAt = perfProbe?.now()
         let profile = serverConfig.currentProfile
         let inputReading = copiedComposingText.toHiragana()
         let allowsTrailingRomaji = !is_suggest
-        let typoEligible = profile.useTypoCorrectionEffective
+        let typoProfileEligible = profile.useTypoCorrectionEffective
             && !(is_suggest && profile.suggestionListMode == .suggestionListDisabled)
             && inputReading.count <= TypoCorrector.maxReadingLength
             && !copiedComposingText.input.contains(where: { $0.inputStyle == .direct })
-            && (!appliesTypoTimeBudget || mainRequestDurationMs <= typoTimeBudget)
+        // 予算で打ち切った要求を数えるため、主変換の予算超過を局所のフラグへ残す
+        let mainConversionOverBudget = appliesTypoTimeBudget && mainRequestDurationMs > typoTimeBudget
+        var typoBudgetCut = typoProfileEligible && mainConversionOverBudget
+        let typoEligible = typoProfileEligible && !mainConversionOverBudget
         if typoEligible {
             let triggers = TypoCorrector.triggers(
                 in: inputReading, allowsTrailingRomaji: allowsTrailingRomaji)
@@ -3180,6 +3225,8 @@ class HazkeyServerState {
                 for (index, variant) in variants.enumerated() {
                     // 訂正案の数は入力の長さとトリガーの数に応じて増えるため、打鍵時は評価に使う時間も予算で打ち切る
                     if appliesTypoTimeBudget && typoClock() - evaluationStartedAt >= typoEvaluationBudget {
+                        // 予算による打ち切りを記録する
+                        typoBudgetCut = true
                         break
                     }
                     while typoCorrectionSessionIDs.count <= index {
@@ -3188,7 +3235,10 @@ class HazkeyServerState {
                         shared.registerConversionSession(id)
                     }
                     let result = try? converter.withSession(typoCorrectionSessionIDs[index]) {
-                        converter.requestCandidates(variant.composingText, options: correctionOptions)
+                        // 誤字訂正のAKKC呼び出しをaux_の枠へ積む
+                        PerfProbe.akkcCall(.aux) {
+                            converter.requestCandidates(variant.composingText, options: correctionOptions)
+                        }
                     }
                     if let candidate = result.flatMap({ TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: variant.reading.count) }) {
                         evaluated.append((
@@ -3208,6 +3258,8 @@ class HazkeyServerState {
                         in: converted.mainResults, readingLength: hiraganaPreeditLen
                     ).map { Double($0.value) }
                 } else if appliesTypoTimeBudget && typoClock() - evaluationStartedAt >= typoEvaluationBudget {
+                    // 予算による打ち切りを記録する
+                    typoBudgetCut = true
                     // 打鍵時に評価の予算を使い切った場合は、基準値のための変換を追加せず、訂正を出さない
                     baselineValue = nil
                 } else {
@@ -3218,7 +3270,10 @@ class HazkeyServerState {
                     }
                     baselineValue = typoBaselineSessionID.flatMap { id in
                         (try? converter.withSession(id) {
-                            converter.requestCandidates(copiedComposingText, options: correctionOptions)
+                            // 誤字訂正の基準のAKKC呼び出しをaux_の枠へ積む
+                            PerfProbe.akkcCall(.aux) {
+                                converter.requestCandidates(copiedComposingText, options: correctionOptions)
+                            }
                         }).flatMap { TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: hiraganaPreeditLen) }
                             .map { Double($0.value) }
                     }
@@ -3280,10 +3335,28 @@ class HazkeyServerState {
                 }
             }
         }
+        // 予算で打ち切った要求を1回のみ数える
+        if typoBudgetCut {
+            perfProbe?.addCount("typo_budget_cut_count")
+        }
+        if let perfProbe, let typoStartedAt {
+            perfProbe.addStage(
+                "typo_correction_ms", milliseconds: perfProbe.elapsedMilliseconds(since: typoStartedAt))
+        }
 
         // ここで削除可能の注釈を付ける
         // 変換候補は全て出力済みであり、以下の注入処理は任意の位置にエントリを挿入して、annotationReadingsとの位置対応を崩すため
+        // 学習の注釈の区間を[learning_annotation_ms]へ積む
+        let annotationStartedAt = perfProbe?.now()
         annotateLearningEntries(readings: annotationReadings, into: &clientCandidates)
+        if let perfProbe, let annotationStartedAt {
+            perfProbe.addStage(
+                "learning_annotation_ms",
+                milliseconds: perfProbe.elapsedMilliseconds(since: annotationStartedAt))
+        }
+
+        // 特殊候補の注入と並び替えの区間を[special_candidates_ms]へ積む
+        let specialCandidatesStartedAt = perfProbe?.now()
 
         // === Emoji 17.0 直接候補の注入 ===
         // extended_emoji設定が有効な通常変換 (is_suggest == false) のみ
@@ -3541,6 +3614,11 @@ class HazkeyServerState {
                 serverCandidates: serverCandidates,
                 liveTextIndex: candidatesResult.liveTextIndex,
                 readingLength: hiraganaPreeditLen)
+        }
+        if let perfProbe, let specialCandidatesStartedAt {
+            perfProbe.addStage(
+                "special_candidates_ms",
+                milliseconds: perfProbe.elapsedMilliseconds(since: specialCandidatesStartedAt))
         }
 
         if let hiddenLiveCandidate {

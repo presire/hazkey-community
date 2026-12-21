@@ -20,6 +20,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1372,3 +1373,244 @@ def print_dependency_help(error):
     print("  Debian / Ubuntu: sudo apt install protobuf-compiler python3-protobuf", file=sys.stderr)
     print("システムのpython3-protobufがprotocとバージョンが異なる場合は、仮想環境で pip install protobuf を試してください",
           file=sys.stderr)
+
+
+# GGUFの要約
+
+GGUF_MAGIC = b"GGUF"
+GGUF_SUPPORTED_VERSIONS = (2, 3)
+GGUF_MAX_KV_COUNT = 100000
+GGUF_MAX_TENSOR_COUNT = 100000
+GGUF_MAX_STRING_LEN = 16 * 1024 * 1024
+GGUF_MAX_KEY_LEN = 256
+GGUF_MAX_ARRAY_COUNT = 16 * 1024 * 1024
+GGUF_MAX_ARRAY_DEPTH = 8
+GGUF_MAX_DIMS = 16
+GGUF_MAX_OFFSET = 1 << 40  # 1 TiB
+
+GGUF_TYPE_STRING = 8
+GGUF_TYPE_ARRAY = 9
+GGUF_SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+GGUF_INT_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
+
+# ggml_type -> (型名, ブロック要素数, ブロックのバイト数)
+GGML_TYPE_INFO = {
+    0: ("f32", 1, 4),
+    1: ("f16", 1, 2),
+    2: ("q4_0", 32, 18),
+    3: ("q4_1", 32, 20),
+    6: ("q5_0", 32, 22),
+    7: ("q5_1", 32, 24),
+    8: ("q8_0", 32, 34),
+    9: ("q8_1", 32, 36),
+    10: ("q2_K", 256, 84),
+    11: ("q3_K", 256, 110),
+    12: ("q4_K", 256, 144),
+    13: ("q5_K", 256, 176),
+    14: ("q6_K", 256, 210),
+    15: ("q8_K", 256, 292),
+    16: ("iq2_xxs", 256, 66),
+    17: ("iq2_xs", 256, 74),
+    18: ("iq3_xxs", 256, 98),
+    19: ("iq1_S", 256, 50),
+    20: ("iq4_nl", 32, 18),
+    21: ("iq3_s", 256, 110),
+    22: ("iq2_s", 256, 82),
+    23: ("iq4_xs", 256, 136),
+    24: ("i8", 1, 1),
+    25: ("i16", 1, 2),
+    26: ("i32", 1, 4),
+    27: ("i64", 1, 8),
+    28: ("f64", 1, 8),
+    29: ("iq1_m", 256, 56),
+    30: ("bf16", 1, 2),
+    34: ("tq1_0", 256, 54),
+    35: ("tq2_0", 256, 66),
+    39: ("mxfp4", 32, 17),
+    40: ("nvfp4", 64, 36),
+    41: ("q1_0", 128, 18),
+    42: ("q2_0", 64, 18),
+    43: ("f8_e4m3", 1, 1),
+}
+
+
+def read_gguf_summary(path):
+    """
+    @brief GGUFファイルから量子化・アーキテクチャ・テンソルのバイト数の要約を読む
+
+    通常ファイルのみを対象にし、KVはgeneral.file_typeとgeneral.architectureのみ値を読む
+    それ以外のKV (tokenizer.*の配列・文字列等) は長さを読んでseekで飛ばす
+    KVの数・テンソルの数・文字列長・オフセット等が上限を超えた場合や形式が不正な場合はNoneを返す
+
+    Args:
+        path: GGUFファイルのパス
+
+    Returns:
+        以下のキーを持つ辞書、読めない場合や上限超過・破損時はNone
+        - file_type: intまたはNone (general.file_typeの値)
+        - architecture: strまたはNone (general.architectureの値)
+        - types: dict (型名 -> {"count": int, "bytes": int}、全テンソルを含む)
+        - total_bytes: int (全テンソルのバイト数の合計、token_embd.weightを含む)
+        - token_embd_bytes: int (token_embd.weightのバイト数、無ければ0)
+        - tied_output: bool (output.weightが無い場合はTrue、ある場合はFalse)
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
+            return None
+        file_size = info.st_size
+        f = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return None
+
+    with f:
+        def read_exact(size):
+            if size < 0 or f.tell() + size > file_size:
+                return None
+            data = f.read(size)
+            return data if len(data) == size else None
+
+        def skip_bytes(size):
+            if size < 0 or f.tell() + size > file_size:
+                return False
+            f.seek(size, os.SEEK_CUR)
+            return True
+
+        def read_u32():
+            data = read_exact(4)
+            return struct.unpack("<I", data)[0] if data is not None else None
+
+        def read_u64():
+            data = read_exact(8)
+            return struct.unpack("<Q", data)[0] if data is not None else None
+
+        def read_string(max_read_len):
+            length = read_u64()
+            if length is None or length > GGUF_MAX_STRING_LEN:
+                return None, False
+            if length > max_read_len:
+                return None, skip_bytes(length)
+            data = read_exact(length)
+            if data is None:
+                return None, False
+            return data.decode("utf-8", errors="replace"), True
+
+        def skip_value(value_type, depth=0):
+            if depth > GGUF_MAX_ARRAY_DEPTH:
+                return False
+            if value_type in GGUF_SCALAR_SIZES:
+                return skip_bytes(GGUF_SCALAR_SIZES[value_type])
+            if value_type == GGUF_TYPE_STRING:
+                length = read_u64()
+                if length is None or length > GGUF_MAX_STRING_LEN:
+                    return False
+                return skip_bytes(length)
+            if value_type == GGUF_TYPE_ARRAY:
+                elem_type = read_u32()
+                count = read_u64()
+                if elem_type is None or count is None or count > GGUF_MAX_ARRAY_COUNT:
+                    return False
+                if elem_type in GGUF_SCALAR_SIZES:
+                    return skip_bytes(count * GGUF_SCALAR_SIZES[elem_type])
+                for _ in range(count):
+                    if not skip_value(elem_type, depth + 1):
+                        return False
+                return True
+            return False
+
+        try:
+            magic = read_exact(4)
+            if magic != GGUF_MAGIC:
+                return None
+            version = read_u32()
+            tensor_count = read_u64()
+            kv_count = read_u64()
+            if version not in GGUF_SUPPORTED_VERSIONS:
+                return None
+            if tensor_count is None or kv_count is None:
+                return None
+            if tensor_count > GGUF_MAX_TENSOR_COUNT or kv_count > GGUF_MAX_KV_COUNT:
+                return None
+
+            file_type = None
+            architecture = None
+            for _ in range(kv_count):
+                key, ok = read_string(GGUF_MAX_KEY_LEN)
+                if not ok:
+                    return None
+                value_type = read_u32()
+                if value_type is None:
+                    return None
+                if key == "general.file_type" and value_type in GGUF_INT_FORMATS:
+                    raw = read_exact(GGUF_SCALAR_SIZES[value_type])
+                    if raw is None:
+                        return None
+                    file_type = int(struct.unpack(GGUF_INT_FORMATS[value_type], raw)[0])
+                elif key == "general.architecture" and value_type == GGUF_TYPE_STRING:
+                    value, ok = read_string(GGUF_MAX_STRING_LEN)
+                    if not ok:
+                        return None
+                    architecture = value
+                else:
+                    if not skip_value(value_type):
+                        return None
+
+            types = {}
+            total_bytes = 0
+            token_embd_bytes = 0
+            has_output_weight = False
+            for _ in range(tensor_count):
+                name, ok = read_string(GGUF_MAX_KEY_LEN)
+                if not ok:
+                    return None
+                n_dims = read_u32()
+                if n_dims is None or n_dims == 0 or n_dims > GGUF_MAX_DIMS:
+                    return None
+                dims_data = read_exact(n_dims * 8)
+                if dims_data is None:
+                    return None
+                dims = struct.unpack(f"<{n_dims}Q", dims_data)
+                ggml_type = read_u32()
+                offset = read_u64()
+                if ggml_type is None or offset is None:
+                    return None
+                if offset > file_size or offset > GGUF_MAX_OFFSET:
+                    return None
+                type_info = GGML_TYPE_INFO.get(ggml_type)
+                if type_info is None:
+                    return None
+                type_name, blck_size, type_size = type_info
+                if dims[0] % blck_size != 0:
+                    return None
+                tensor_bytes = (dims[0] // blck_size) * type_size
+                for dim in dims[1:]:
+                    tensor_bytes *= dim
+                    if tensor_bytes > GGUF_MAX_OFFSET:
+                        return None
+                if tensor_bytes > GGUF_MAX_OFFSET:
+                    return None
+                entry = types.setdefault(type_name, {"count": 0, "bytes": 0})
+                entry["count"] += 1
+                entry["bytes"] += tensor_bytes
+                total_bytes += tensor_bytes
+                if name == "token_embd.weight":
+                    token_embd_bytes += tensor_bytes
+                elif name == "output.weight":
+                    has_output_weight = True
+
+            return {
+                "file_type": file_type,
+                "architecture": architecture,
+                "types": types,
+                "total_bytes": total_bytes,
+                "token_embd_bytes": token_embd_bytes,
+                "tied_output": not has_output_weight,
+            }
+        except (OSError, struct.error, ValueError):
+            return None

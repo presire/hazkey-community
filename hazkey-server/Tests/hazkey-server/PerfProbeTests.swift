@@ -15,14 +15,89 @@ final class PerfProbeTests: XCTestCase {
             let stages = try XCTUnwrap(event["stages"] as? [String: Any])
             XCTAssertNotNil(stages["candidate_generation_ms"])
             XCTAssertNil(stages["zenzai_inference_ms"])
+            XCTAssertNotNil(stages["main_conversion_ms"])
+            XCTAssertNotNil(stages["akkc_call_ms"])
+            for key in stages.keys {
+                XCTAssertFalse(key.hasPrefix("zenzai_"), key)
+                XCTAssertFalse(key.hasPrefix("llama_"), key)
+                XCTAssertFalse(key.hasPrefix("aux_zenzai_"), key)
+                XCTAssertFalse(key.hasPrefix("aux_llama_"), key)
+            }
+            let counters = try XCTUnwrap(event["counters"] as? [String: Any])
+            XCTAssertNotNil(counters["akkc_lattice_all_count"])
+            XCTAssertNotNil(counters["typo_budget_cut_count"])
+            for key in counters.keys {
+                XCTAssertFalse(key.hasPrefix("zenzai_"), key)
+                XCTAssertFalse(key.hasPrefix("llama_"), key)
+                XCTAssertFalse(key.hasPrefix("aux_zenzai_"), key)
+                XCTAssertFalse(key.hasPrefix("aux_llama_"), key)
+            }
         }
         try writeEvidence(named: "task-2-failure.txt", lines: run.rawLines)
+    }
+
+    func testRecordsCommitSettleStageOnInputAfterCommit() throws {
+        try withServer(zenzaiEnabled: false) { client, evidenceURL in
+            func send(_ build: (inout Hazkey_RequestEnvelope) -> Void) throws -> Hazkey_ResponseEnvelope {
+                var request = Hazkey_RequestEnvelope()
+                build(&request)
+                let response = try client.send(request)
+                XCTAssertEqual(response.status, .success)
+                return response
+            }
+            _ = try send { $0.newComposingText = Hazkey_Commands_NewComposingText() }
+            _ = try send { $0.inputChar = .with { $0.text = "か" } }
+            let candidatesResponse = try send { $0.getCandidates = .with { $0.isSuggest = false } }
+            guard case .candidates(let candidates)? = candidatesResponse.payload,
+                let firstCandidate = candidates.candidates.first
+            else {
+                return XCTFail("候補が返らない")
+            }
+            _ = try send {
+                $0.commitComposition = .with {
+                    $0.kind = .commitCandidate
+                    $0.candidateIndex = 0
+                    $0.committedText = firstCandidate.text
+                }
+            }
+            _ = try send { $0.inputChar = .with { $0.text = "な" } }
+
+            let events = try self.readEvents(at: evidenceURL)
+            let inputEvents = events.filter { $0["type"] as? String == "inputChar" }
+            XCTAssertEqual(inputEvents.count, 2)
+            let firstStages = inputEvents.first?["stages"] as? [String: Any]
+            XCTAssertNil(firstStages?["commit_settle_ms"])
+            let settleStages = inputEvents.last?["stages"] as? [String: Any]
+            XCTAssertNotNil(settleStages?["commit_settle_ms"])
+        }
+    }
+
+    func testLabelsLearningRequestsByType() throws {
+        try withServer(zenzaiEnabled: false) { client, evidenceURL in
+            func send(_ build: (inout Hazkey_RequestEnvelope) -> Void) throws {
+                var request = Hazkey_RequestEnvelope()
+                build(&request)
+                _ = try client.send(request)
+            }
+            try send { $0.newComposingText = Hazkey_Commands_NewComposingText() }
+            try send { $0.inputChar = .with { $0.text = "か" } }
+            try send { $0.getCandidates = .with { $0.isSuggest = false } }
+            try send { $0.deleteCandidateLearningData = .with { $0.index = 0 } }
+            try send { $0.getLearningHistory = .with { $0.limit = 10 } }
+            try send { $0.deleteLearningEntries = Hazkey_Config_DeleteLearningEntries() }
+
+            let events = try self.readEvents(at: evidenceURL)
+            for type in ["deleteCandidateLearningData", "getLearningHistory", "deleteLearningEntries"] {
+                XCTAssertEqual(events.filter { $0["type"] as? String == type }.count, 1, type)
+            }
+            XCTAssertEqual(events.filter { $0["type"] as? String == "none" }.count, 0)
+        }
     }
 
     func testCountsIdenticalCandidateRequestsAndDuplicateSetContext() throws {
         let temporaryRoot = try TestTempRoot.make()
         defer { try? FileManager.default.removeItem(at: temporaryRoot) }
-        for name in ["runtime", "data", "config", "cache"] {
+        for name in ["runtime", "data", "config", "cache", "state"] {
             try FileManager.default.createDirectory(
                 at: temporaryRoot.appendingPathComponent(name, isDirectory: true),
                 withIntermediateDirectories: true)
@@ -36,8 +111,7 @@ final class PerfProbeTests: XCTestCase {
         let socketPath = temporaryRoot.appendingPathComponent(
             "runtime/hazkey-community-server.\(getuid()).sock").path
         TestTempRoot.requireFitsInSunPath(socketPath)
-        try waitForSocket(at: socketPath)
-        let client = try EnvelopeClient(socketPath: socketPath)
+        let client = try connectClient(process: process, socketPath: socketPath)
         defer { client.close() }
         try setDeterministicProfile(client: client, zenzaiEnabled: false)
 
@@ -89,10 +163,53 @@ final class PerfProbeTests: XCTestCase {
         packageRoot.appendingPathComponent(".build/evidence/hazkey-performance", isDirectory: true)
     }
 
+    /// 単一の要求列を送る試験向けに一時サーバを起動する
+    ///
+    /// - Parameters:
+    ///   - zenzaiEnabled: Zenzaiを有効にするかどうか
+    ///   - body: 接続済みのクライアントと証跡のファイルを受け取る試験の本体
+    /// - Throws: 起動、接続、または本体の処理に失敗した場合
+    private func withServer(
+        zenzaiEnabled: Bool,
+        _ body: (_ client: EnvelopeClient, _ evidenceURL: URL) throws -> Void
+    ) throws {
+        let temporaryRoot = try TestTempRoot.make()
+        defer { try? FileManager.default.removeItem(at: temporaryRoot) }
+        for name in ["runtime", "data", "config", "cache", "state"] {
+            try FileManager.default.createDirectory(
+                at: temporaryRoot.appendingPathComponent(name, isDirectory: true),
+                withIntermediateDirectories: true)
+        }
+        let evidenceURL = temporaryRoot.appendingPathComponent("evidence.jsonl")
+        let process = try startServer(root: temporaryRoot, evidenceURL: evidenceURL)
+        defer {
+            process.terminate()
+            process.waitUntilExit()
+        }
+        let socketPath = temporaryRoot.appendingPathComponent(
+            "runtime/hazkey-community-server.\(getuid()).sock").path
+        TestTempRoot.requireFitsInSunPath(socketPath)
+        let client = try connectClient(process: process, socketPath: socketPath)
+        defer { client.close() }
+        try setDeterministicProfile(client: client, zenzaiEnabled: zenzaiEnabled)
+        try body(client, evidenceURL)
+    }
+
+    /// 証跡のファイルを読み、各行をJSONとして解釈する
+    ///
+    /// - Parameter evidenceURL: 証跡のファイル
+    /// - Returns: 各行のJSONの辞書
+    /// - Throws: 読み込みまたはJSONの解釈に失敗した場合
+    private func readEvents(at evidenceURL: URL) throws -> [[String: Any]] {
+        try String(contentsOf: evidenceURL, encoding: .utf8)
+            .split(separator: "\n")
+            .map { try parseJSONLine(String($0)) }
+    }
+
     private func runCorpus(zenzaiEnabled: Bool) throws -> ProbeRun {
         let temporaryRoot = try TestTempRoot.make()
         defer { try? FileManager.default.removeItem(at: temporaryRoot) }
-        for name in ["runtime", "data", "config", "cache"] {
+        for name in ["runtime", "data", "config", "cache", "state"] {
             try FileManager.default.createDirectory(
                 at: temporaryRoot.appendingPathComponent(name, isDirectory: true),
                 withIntermediateDirectories: true)
@@ -107,8 +224,7 @@ final class PerfProbeTests: XCTestCase {
         let socketPath = temporaryRoot.appendingPathComponent(
             "runtime/hazkey-community-server.\(getuid()).sock").path
         TestTempRoot.requireFitsInSunPath(socketPath)
-        try waitForSocket(at: socketPath)
-        let client = try EnvelopeClient(socketPath: socketPath)
+        let client = try connectClient(process: process, socketPath: socketPath)
         defer { client.close() }
         try setDeterministicProfile(client: client, zenzaiEnabled: zenzaiEnabled)
         try replayCorpus(client: client)
@@ -131,6 +247,9 @@ final class PerfProbeTests: XCTestCase {
         environment["XDG_DATA_HOME"] = root.appendingPathComponent("data").path
         environment["XDG_CONFIG_HOME"] = root.appendingPathComponent("config").path
         environment["XDG_CACHE_HOME"] = root.appendingPathComponent("cache").path
+        // 学習の状態を利用者の状態ディレクトリと共有せず、一時ルートへ固定する
+        environment["XDG_STATE_HOME"] = root.appendingPathComponent("state").path
+        environment["HOME"] = root.path
         environment["HAZKEY_PERF_EVIDENCE"] = evidenceURL.path
         environment["HAZKEY_DICTIONARY"] = packageRoot
             .appendingPathComponent("azooKey_dictionary_storage/Dictionary").path
@@ -155,13 +274,29 @@ final class PerfProbeTests: XCTestCase {
         return rebuilt
     }
 
-    private func waitForSocket(at path: String) throws {
+    /// サーバへ接続できるまで期限付きで再試行する
+    ///
+    /// 起動直後はlistenが終わっていない場合があるため、接続の失敗を短い間隔で繰り返す
+    /// サーバの子プロセスが先に終了した場合は直ちに失敗する
+    ///
+    /// - Parameters:
+    ///   - process: 起動したサーバ
+    ///   - socketPath: 接続先のソケット
+    /// - Returns: 接続済みのクライアント
+    /// - Throws: サーバの早期終了、または120秒のタイムアウト
+    private func connectClient(process: Process, socketPath: String) throws -> EnvelopeClient {
         let deadline = Date().addingTimeInterval(120)
         while Date() < deadline {
-            if FileManager.default.fileExists(atPath: path) { return }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            do {
+                return try EnvelopeClient(socketPath: socketPath)
+            } catch {
+                if !process.isRunning {
+                    throw ProbeError.serverExited(process.terminationStatus)
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
         }
-        throw ProbeError.socketTimeout(path)
+        throw ProbeError.socketTimeout(socketPath)
     }
 
     private func setDeterministicProfile(client: EnvelopeClient, zenzaiEnabled: Bool) throws {
@@ -232,16 +367,19 @@ private enum ProbeError: Error {
     case invalidEvidence
     case serverBuildFailed
     case socketTimeout(String)
+    // 接続前の子プロセスの異常終了を区別する
+    case serverExited(Int32)
 }
 
 private final class EnvelopeClient {
     private var fileDescriptor: Int32
 
     init(socketPath: String) throws {
-        fileDescriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
-        guard fileDescriptor >= 0 else { throw ProbeError.socketTimeout(socketPath) }
+        let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        guard descriptor >= 0 else { throw ProbeError.socketTimeout(socketPath) }
         var timeout = timeval(tv_sec: 30, tv_usec: 0)
-        guard setsockopt(fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+        guard setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            Glibc.close(descriptor)
             throw ProbeError.socketTimeout(socketPath)
         }
         var address = sockaddr_un()
@@ -251,10 +389,14 @@ private final class EnvelopeClient {
         }
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fileDescriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard connected == 0 else { throw ProbeError.socketTimeout(socketPath) }
+        guard connected == 0 else {
+            Glibc.close(descriptor)
+            throw ProbeError.socketTimeout(socketPath)
+        }
+        fileDescriptor = descriptor
     }
 
     deinit { close() }

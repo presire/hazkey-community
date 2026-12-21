@@ -12,6 +12,7 @@
 import argparse
 import io
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -323,6 +324,117 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(caught.exception.log_path, os.path.join(root, "server.log"))
             self.assertEqual(neural_common.describe_exit_code(caught.exception.exit_code),
                              "シグナル SIGSEGV (11) で終了")
+
+
+def _gguf_str(text):
+    """@brief合成GGUF用の文字列 (長さ + UTF-8バイト列)"""
+    encoded = text.encode("utf-8")
+    return struct.pack("<Q", len(encoded)) + encoded
+
+
+def _gguf_kv(key, value_type, payload):
+    """@brief合成GGUF用のメタデータKV"""
+    return _gguf_str(key) + struct.pack("<I", value_type) + payload
+
+
+def _gguf_tensor(name, dims, ggml_type, offset):
+    """@brief合成GGUF用のテンソル情報"""
+    return (_gguf_str(name) + struct.pack("<I", len(dims))
+            + struct.pack(f"<{len(dims)}Q", *dims)
+            + struct.pack("<IQ", ggml_type, offset))
+
+
+def _build_synthetic_gguf(kvs, tensors, version=3, tensor_count=None, kv_count=None):
+    """@briefテスト用の合成GGUFバイナリを作成する"""
+    header = struct.pack(
+        "<4sIQQ",
+        b"GGUF",
+        version,
+        len(tensors) if tensor_count is None else tensor_count,
+        len(kvs) if kv_count is None else kv_count,
+    )
+    return header + b"".join(kvs) + b"".join(tensors)
+
+
+class GgufSummaryTests(unittest.TestCase):
+    """
+    @class GgufSummaryTests
+    @brief neural_common.read_gguf_summaryの解析と上限検査
+    """
+
+    def test_skips_kv_and_summarizes_types_and_tied_embeddings(self):
+        """
+        @brief 不要なKV (配列・文字列) を読み飛ばし、型ごとの数とバイト数・token_embd・共有の埋め込みを返す
+        """
+        tokenizer_tokens = struct.pack("<IQ", 8, 2) + _gguf_str("あ") + _gguf_str("い")
+        tokenizer_scores = struct.pack("<IQ", 6, 3) + struct.pack("<3f", 1.0, 2.0, 3.0)
+        kvs = [
+            _gguf_kv("general.architecture", 8, _gguf_str("rwkv7")),
+            _gguf_kv("tokenizer.ggml.tokens", 9, tokenizer_tokens),
+            _gguf_kv("tokenizer.ggml.scores", 9, tokenizer_scores),
+            _gguf_kv("tokenizer.ggml.model", 8, _gguf_str("gpt2")),
+            _gguf_kv("general.file_type", 4, struct.pack("<I", 12)),
+        ]
+        # token_embd.weight: f16 [64, 4] -> 64 * 4 * 2 = 512 bytes
+        # blk.0.attn.weight: q4_K [256, 2] -> 144 * 2 = 288 bytes
+        # output.weightなし -> tied_output=True
+        tensors_tied = [
+            _gguf_tensor("token_embd.weight", [64, 4], 1, 0),
+            _gguf_tensor("blk.0.attn.weight", [256, 2], 12, 0),
+        ]
+        with tempfile.TemporaryDirectory() as base:
+            tied_path = os.path.join(base, "tied.gguf")
+            with open(tied_path, "wb") as f:
+                f.write(_build_synthetic_gguf(kvs, tensors_tied))
+            summary = neural_common.read_gguf_summary(tied_path)
+            self.assertEqual(summary, {
+                "file_type": 12,
+                "architecture": "rwkv7",
+                "types": {
+                    "f16": {"count": 1, "bytes": 512},
+                    "q4_K": {"count": 1, "bytes": 288},
+                },
+                "total_bytes": 800,
+                "token_embd_bytes": 512,
+                "tied_output": True,
+            })
+
+            # output.weightあり -> tied_output=False
+            # output.weight: q8_0 [32, 4] -> 34 * 4 = 136 bytes
+            tensors_untied = tensors_tied + [_gguf_tensor("output.weight", [32, 4], 8, 0)]
+            untied_path = os.path.join(base, "untied.gguf")
+            with open(untied_path, "wb") as f:
+                f.write(_build_synthetic_gguf(kvs, tensors_untied))
+            summary_untied = neural_common.read_gguf_summary(untied_path)
+            self.assertIsNotNone(summary_untied)
+            self.assertFalse(summary_untied["tied_output"])
+            self.assertEqual(summary_untied["token_embd_bytes"], 512)
+            self.assertEqual(summary_untied["total_bytes"], 936)
+            self.assertEqual(summary_untied["types"]["q8_0"], {"count": 1, "bytes": 136})
+
+    def test_returns_none_when_limits_exceeded_or_not_regular_file(self):
+        """
+        @brief KV数・テンソル数・文字列長・オフセットの上限超過と通常ファイル以外でNoneを返す
+        """
+        with tempfile.TemporaryDirectory() as base:
+            self.assertIsNone(neural_common.read_gguf_summary(base))
+
+            cases = {
+                "kv_limit.gguf": _build_synthetic_gguf(
+                    [], [], kv_count=neural_common.GGUF_MAX_KV_COUNT + 1),
+                "tensor_limit.gguf": _build_synthetic_gguf(
+                    [], [], tensor_count=neural_common.GGUF_MAX_TENSOR_COUNT + 1),
+                "str_limit.gguf": _build_synthetic_gguf(
+                    [struct.pack("<Q", neural_common.GGUF_MAX_STRING_LEN + 1)], [], kv_count=1),
+                "offset_limit.gguf": _build_synthetic_gguf(
+                    [], [_gguf_tensor("w", [32], 0, 1024 * 1024)]),
+                "bad_magic.gguf": b"NOTG" + b"\x00" * 32,
+            }
+            for name, content in cases.items():
+                path = os.path.join(base, name)
+                with open(path, "wb") as f:
+                    f.write(content)
+                self.assertIsNone(neural_common.read_gguf_summary(path), name)
 
 
 if __name__ == "__main__":

@@ -501,18 +501,26 @@ RPM / DEBパッケージで`/usr`にインストールした場合は、通常�
 ソースツリーの`hazkey-server/benchmark/neural_benchmark.py`で、ニューラル変換の速度を自分の環境で計測できます。  
 稼働中のサーバ・設定・学習データには触れません。  
 
+<br>
+
 | サブコマンド | 計測する内容 |
 |:---|:---|
 | `latency` | 候補生成1回あたりの平均所要時間とニューラル推論が占める割合 |
 | `long-reading` | 長い読み (30〜75文字) を一括入力した後の変換1回の所要時間 |
 | `cpu-decode` | CPUの命令セット (SSE4.2・AVX・AVX2・AVX-512) ごとの1回の復号の時間 |
-| `report` | インストール済みのパッケージで環境情報と`latency`を計測し、<br>GitHub issueへ添付可能なMarkdownを出力する。(開発へのフィードバック用) |
+| `report` | インストール済みのパッケージで環境情報と`latency`を計測して、<br>GitHub issueへ添付可能なMarkdownを出力する。<br>(開発へのフィードバック用) |
+
+<br>
 
 - `latency`と`long-reading`は、CPUと利用できるVulkanのデバイス (GPU / iGPU) ごとに計測します。  
-  Pythonのprotobufパッケージと`protoc`コマンドが必要です。(インストール方法は下記を参照)  
+  Pythonのprotobufパッケージと`protoc`コマンドが必要です。  
+  (インストール方法は、下記を参照)  
 - `cpu-decode`は、先にビルドした`hazkey-decode-bench`を使用します。  
-- 変換の遅れや異常終了の原因を調べる場合は、`hazkey-server/benchmark/neural_diagnose.py`を使用します。  
-  ([トラブルシューティング](./docs/troubleshooting.md#変換の遅れや異常終了の原因を調べる)参照)  
+- 変換の遅れ (通信・本体・変換エンジン・llama.cpp・待機等の層ごとの切り分けを含む) や異常終了の原因を調べる場合は、  
+  `hazkey-server/benchmark/neural_diagnose.py`を使用します。  
+  (詳細は、[トラブルシューティング](./docs/troubleshooting.md#変換の遅れや異常終了の原因を調べる)を参照)  
+
+<br>
 
 Pythonのprotobufパッケージと`protoc`コマンドは、以下のコマンドでインストールします。  
 

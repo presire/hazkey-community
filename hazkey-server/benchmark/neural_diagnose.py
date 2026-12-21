@@ -89,6 +89,9 @@ FLOAT = r"[0-9.]+(?:e[+-]?[0-9]+)?"
 PERF_TOTAL_RE = re.compile(rf"Total time: ({FLOAT}) us\.")
 PERF_OP_RE = re.compile(rf"^(.*): (\d+) x ({FLOAT}) us = ({FLOAT}) us")
 SPLITS_RE = re.compile(r"graph.*splits = (\d+)(?: / (\d+))?")
+OFFLOADED_RE = re.compile(r"offloaded (\d+)/(\d+) layers")
+VK_TIMESTAMP_RE = re.compile(
+    r"hz_perf enabled on (.+?) \(queue_family=(\d+), timestampValidBits=(\d+), timestampPeriod=([0-9.]+), gpu_spans=(\S+)\)")
 # 入力の層 (トークンの埋め込み) は常にCPUで動作するため、全ての層をGPUへ載せても分割数は2になる
 NORMAL_GPU_SPLITS = 2
 # 診断の内部で設定し、構成の違いを表さない環境変数
@@ -532,6 +535,123 @@ def read_majflt(pid):
         return int(fields[9])
     except (IndexError, ValueError):
         return None
+
+
+def parse_schedstat(text):
+    """
+    @brief /proc/<pid>/task/<tid>/schedstatから (実行時間ns, 実行待ちns) を読む
+
+    読めない場合や形式が不正な場合はNoneを返す
+    """
+    fields = (text or "").split()
+    if len(fields) < 2:
+        return None
+    try:
+        return int(fields[0]), int(fields[1])
+    except ValueError:
+        return None
+
+
+def parse_nivcsw(text):
+    """
+    @brief /proc/<pid>/task/<tid>/statusからnonvoluntary_ctxt_switchesを読む
+
+    読めない場合や該当行が無い場合はNoneを返す
+    """
+    for line in (text or "").splitlines():
+        if line.startswith("nonvoluntary_ctxt_switches:"):
+            try:
+                return int(line.split(":", 1)[1].strip())
+            except ValueError:
+                return None
+    return None
+
+
+def read_thread_sched(pid, proc_root="/proc"):
+    """
+    @brief サーバの全スレッドのschedstatとnonvoluntary_ctxt_switchesを読む
+
+    Returns:
+        {"schedstat": {tid: (run_ns, wait_ns)}またはNone,
+         "nivcsw": {tid: int}またはNone}
+        /proc/<pid>/taskが読めない場合はNone
+    """
+    task_dir = os.path.join(proc_root, str(pid), "task")
+    try:
+        tids = os.listdir(task_dir)
+    except OSError:
+        return None
+    schedstat = {}
+    nivcsw = {}
+    for tid in tids:
+        base = os.path.join(task_dir, tid)
+        parsed = parse_schedstat(read_text(os.path.join(base, "schedstat"), 256))
+        if parsed is not None:
+            schedstat[tid] = parsed
+        sw = parse_nivcsw(read_text(os.path.join(base, "status"), 8192))
+        if sw is not None:
+            nivcsw[tid] = sw
+    return {
+        "schedstat": schedstat if schedstat else None,
+        "nivcsw": nivcsw if nivcsw else None,
+    }
+
+
+def diff_thread_sched(before, after, main_tid):
+    """
+    @brief 打鍵前後のスレッドの統計から、CPU時間・実行待ち・非自発的コンテキストスイッチの差を求める
+
+    tidごとにafter[tid] - before.get(tid, 0) を足し、打鍵中に消えたスレッドで負にしない
+    読めない場合は各項目をNoneにする
+    """
+    result = {"sched_run_ms": None, "sched_wait_ms": None, "nivcsw_main": None, "nivcsw_total": None}
+    if not before or not after:
+        return result
+    before_ss = before.get("schedstat")
+    after_ss = after.get("schedstat")
+    if before_ss is not None and after_ss is not None:
+        run_ns = 0
+        wait_ns = 0
+        for tid, (a_run, a_wait) in after_ss.items():
+            b_run, b_wait = before_ss.get(tid, (0, 0))
+            run_ns += max(0, a_run - b_run)
+            wait_ns += max(0, a_wait - b_wait)
+        result["sched_run_ms"] = run_ns / 1e6
+        result["sched_wait_ms"] = wait_ns / 1e6
+    before_nv = before.get("nivcsw")
+    after_nv = after.get("nivcsw")
+    if before_nv is not None and after_nv is not None:
+        result["nivcsw_total"] = sum(max(0, a_val - before_nv.get(tid, 0)) for tid, a_val in after_nv.items())
+        main_key = str(main_tid)
+        if main_key in after_nv:
+            result["nivcsw_main"] = max(0, after_nv[main_key] - before_nv.get(main_key, 0))
+    return result
+
+
+def read_max_run_delay_ns(pid, proc_root="/proc"):
+    """@brief全スレッドのschedstatの第2欄 (run_delay) の累計 (ns) を返す"""
+    snap = read_thread_sched(pid, proc_root)
+    if not snap or snap["schedstat"] is None:
+        return None
+    return sum(wait_ns for _, wait_ns in snap["schedstat"].values())
+
+
+def apply_sched_wait_support(ctx):
+    """
+    @brief contentionを実行したのに実行全体のrun_delayが0のままの場合、sched_wait_msをNoneにする
+
+    未対応のカーネルで0を実測の0msと誤認させないための判定
+    """
+    ran_contention = any(r.get("test") == "contention" for s in ctx.sessions for r in s.records)
+    if not ran_contention:
+        return
+    any_nonzero = any((r.get("sched_wait_ms") or 0) > 0 for s in ctx.sessions for r in s.records) or any(
+        (s.max_run_delay_ns or 0) > 0 for s in ctx.sessions)
+    if not any_nonzero:
+        ctx.sched_wait_unsupported = True
+        for s in ctx.sessions:
+            for r in s.records:
+                r["sched_wait_ms"] = None
 
 
 # ---------------------------------------------------------------- 電源と表示の状態
@@ -1074,6 +1194,150 @@ class ProcSampler:
             time.sleep(PROC_PERIOD_SEC)
 
 
+def read_gpu_clock_mhz(pci_dir, vendor):
+    """
+    @brief AMDまたはIntelのGPUの現在のクロック (MHz) のみを読む
+
+    呼び出し元が事前にpower/runtime_statusを確認すること
+    """
+    if vendor == "0x1002":
+        current, _ = parse_dpm_levels(read_text(os.path.join(pci_dir, "pp_dpm_sclk"), 4096))
+        return current
+    if vendor == "0x8086":
+        xe = os.path.join(pci_dir, "tile0", "gt0", "freq0")
+        if os.path.isdir(xe):
+            return read_int(os.path.join(xe, "act_freq")) or read_int(os.path.join(xe, "cur_freq"))
+        cards = sorted(glob.glob(os.path.join(glob.escape(pci_dir), "drm", "card[0-9]*")))
+        base = cards[0] if cards else pci_dir
+        act = read_int(os.path.join(base, "gt_act_freq_mhz"))
+        if act is not None:
+            return act or read_int(os.path.join(base, "gt_cur_freq_mhz"))
+        base = os.path.join(pci_dir, "gt", "gt0")
+        return read_int(os.path.join(base, "rps_act_freq_mhz")) or read_int(os.path.join(base, "rps_cur_freq_mhz"))
+    return None
+
+
+class GpuClockSampler:
+    """
+    @brief get_candidatesの送信から応答までのみ、AMD/IntelのGPUクロックを2msごとに読む
+
+    毎回の読み取りの直前にruntime_statusがactiveかunsupportedであることを確かめる
+    停止時はロックで進行中の読み取りの完了を待機し、最小・最大・標本数のみを返す
+    """
+
+    def __init__(self, period_sec=PROC_PERIOD_SEC, reader=None):
+        self.period_sec = period_sec
+        self._reader = reader or read_gpu_clock_mhz
+        self.pci_dir = None
+        self.vendor = None
+        self.enabled = False
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._active = False
+        self._in_read = False
+        self._stop_requested = False
+        self._samples = []
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def configure(self, device, info):
+        """@brief計測対象のGPUを設定する (AMD/IntelのGPUかつPCIの位置が判明している場合のみ有効)"""
+        self.stop_window()
+        with self._lock:
+            if device != "CPU" and info and info.get("bdf") and info.get("vendor") in ("0x1002", "0x8086"):
+                self.pci_dir = pci_path(info["bdf"])
+                self.vendor = info["vendor"]
+                self.enabled = True
+            else:
+                self.pci_dir = None
+                self.vendor = None
+                self.enabled = False
+
+    def configure_path(self, pci_dir, vendor):
+        """@briefテスト向けにPCIディレクトリを直接指定して有効化する"""
+        self.stop_window()
+        with self._lock:
+            if pci_dir and vendor in ("0x1002", "0x8086"):
+                self.pci_dir = pci_dir
+                self.vendor = vendor
+                self.enabled = True
+            else:
+                self.pci_dir = None
+                self.vendor = None
+                self.enabled = False
+
+    def start_window(self):
+        """@brief計測区間を開始する"""
+        with self._lock:
+            if not self.enabled:
+                return
+            self._samples = []
+            self._active = True
+            self._cond.notify_all()
+
+    def stop_window(self):
+        """
+        @brief 計測区間を停止し、進行中の読み取りの完了を待機して集計結果を返す
+
+        Returns:
+            {"gpu_clock_during_min_mhz", "gpu_clock_during_max_mhz", "gpu_clock_samples"}、標本が無い場合は{}
+        """
+        with self._lock:
+            self._active = False
+            self._cond.notify_all()
+            while self._in_read:
+                self._cond.wait()
+            values = list(self._samples)
+            self._samples = []
+        if not values:
+            return {}
+        return {
+            "gpu_clock_during_min_mhz": min(values),
+            "gpu_clock_during_max_mhz": max(values),
+            "gpu_clock_samples": len(values),
+        }
+
+    def stop(self):
+        """@brief標本のスレッドを終了する"""
+        with self._lock:
+            self._active = False
+            self._stop_requested = True
+            self._cond.notify_all()
+        if self._thread.is_alive():
+            self._thread.join(timeout=2)
+
+    def _sample_once(self, pci_dir, vendor, reader):
+        status = (read_text(os.path.join(pci_dir, "power", "runtime_status"), 64) or "").strip()
+        if status not in ("active", "unsupported"):
+            return None
+        return reader(pci_dir, vendor)
+
+    def _run(self):
+        while True:
+            with self._lock:
+                while not self._active and not self._stop_requested:
+                    self._cond.wait()
+                if self._stop_requested:
+                    return
+                self._in_read = True
+                pci_dir = self.pci_dir
+                vendor = self.vendor
+                reader = self._reader
+            value = None
+            try:
+                value = self._sample_once(pci_dir, vendor, reader)
+            finally:
+                with self._lock:
+                    if value is not None:
+                        self._samples.append(value)
+                    self._in_read = False
+                    self._cond.notify_all()
+            with self._lock:
+                if not self._active or self._stop_requested:
+                    continue
+                self._cond.wait(timeout=self.period_sec)
+
+
 def summarize_proc(samples, pid, comms):
     """
     @brief スレッドごとに、CPUで実行中だった標本数・CPU時間・待機場所をまとめる
@@ -1202,10 +1466,12 @@ def analyze_log(text):
     @brief サーバのログから、異常・プローブ・デバイス・融合テスト・バックエンド・グラフ分割数・演算時間・keepaliveの情報を抽出する
 
     Returns:
-        {"problems", "probe", "devices", "fusion", "backends", "splits_max", "ops", "op_counts", "keepalive"}
+        {"problems", "probe", "devices", "fusion", "backends", "splits_max", "ops", "op_counts", "keepalive",
+         "offloaded_layers", "vk_timestamp"}
     """
     result = {"problems": [], "probe": [], "devices": [], "fusion": [], "backends": [], "splits_max": None,
-              "ops": collections.Counter(), "op_counts": collections.Counter(), "keepalive": False}
+              "ops": collections.Counter(), "op_counts": collections.Counter(), "keepalive": False,
+              "offloaded_layers": [], "vk_timestamp": []}
     in_timings = False
     for line in text.splitlines():
         if line.startswith("Vulkan Timings:"):
@@ -1235,6 +1501,18 @@ def analyze_log(text):
         if match:
             counts = [int(value) for value in match.groups() if value]
             result["splits_max"] = max([result["splits_max"] or 0] + counts)
+        match = OFFLOADED_RE.search(line)
+        if match:
+            entry = {"offloaded": int(match.group(1)), "total": int(match.group(2))}
+            if entry not in result["offloaded_layers"]:
+                result["offloaded_layers"].append(entry)
+        match = VK_TIMESTAMP_RE.search(line)
+        if match:
+            entry = {"device": match.group(1).strip(), "queue_family": int(match.group(2)),
+                     "valid_bits": int(match.group(3)), "period": float(match.group(4)),
+                     "gpu_spans": match.group(5)}
+            if entry not in result["vk_timestamp"]:
+                result["vk_timestamp"].append(entry)
     result["devices"] = parse_ggml_vulkan_devices(text)
     result["problems"] = list(dict.fromkeys(result["problems"]))[:20]
     result["probe"] = list(dict.fromkeys(result["probe"]))[:10]
@@ -1322,6 +1600,9 @@ class Session:
         self.model_label = model_label
         self.model_path = model_path
         self.variant = variant
+        self.kind = None
+        self.learning = False
+        self.hwmon_end = None
         self.estimate = estimate
         self.records = []
         self.problems = []
@@ -1329,6 +1610,7 @@ class Session:
         self.stats_supported = None
         self.configure_ms = None
         self.configure_compiles = None
+        self.max_run_delay_ns = None
         self.pgid = None
         self.server = None
         self.finished = False
@@ -1377,6 +1659,7 @@ class Session:
         self.evidence = EvidenceTail(self.server.perf_path)
         ctx.procs.attach(self.pid)
         ctx.gpu.set_device(device, ctx.device_info.get(device))
+        ctx.gpu_clock.configure(device, ctx.device_info.get(device))
         if ctx.server_version is None:
             ctx.server_version = read_lock_version(os.path.join(self.root, "server", "runtime"))
 
@@ -1386,6 +1669,7 @@ class Session:
 
         learningがTrueの場合は学習を有効にし、誤字訂正を無効にする
         """
+        self.learning = bool(learning)
         started = time.monotonic()
         self._guard(lambda: nc.latency_configure(self.server, self.ctx.args, self.model_path, self.device, learning))
         self.configure_ms = (time.monotonic() - started) * 1000
@@ -1432,6 +1716,7 @@ class Session:
         record["cpu_mhz"] = nc.read_cpu_clock_mhz().get("cpu_avg_mhz")
         majflt = read_majflt(self.pid)
         self.log.read()
+        sched_before = read_thread_sched(self.pid)
         if detail:
             self.ctx.procs.arm()
         request = pb.RequestEnvelope()
@@ -1440,24 +1725,33 @@ class Session:
         request = pb.RequestEnvelope()
         request.get_candidates.is_suggest = True
         stacks = []
-        if stack and self.ctx.stacker.tool:
-            box = {}
-            worker = threading.Thread(target=lambda: box.update(result=self._safe_call(request)))
-            start2 = time.monotonic()
-            worker.start()
-            while worker.is_alive() and len(stacks) < 5:
-                captured = self.ctx.stacker.capture(self.pid)
-                if worker.is_alive() or captured:
-                    # 生のスタックはパスを含むため、関数名と共有ライブラリ名のみを残す
-                    stacks.append({"at_ms": (time.monotonic() - start2) * 1000,
-                                   "frames": stack_frames(captured, 30)})
-            worker.join()
-            end2 = time.monotonic()
-            if isinstance(box.get("result"), Exception):
-                raise box["result"]
-            events2 = self.evidence.read()
-        else:
-            _, start2, end2, events2 = self.call(request)
+        clock_active = detail and self.device != "CPU" and self.ctx.gpu_clock.enabled
+        clock_stats = {}
+        if clock_active:
+            self.ctx.gpu_clock.start_window()
+        try:
+            if stack and self.ctx.stacker.tool:
+                box = {}
+                worker = threading.Thread(target=lambda: box.update(result=self._safe_call(request)))
+                start2 = time.monotonic()
+                worker.start()
+                while worker.is_alive() and len(stacks) < 5:
+                    captured = self.ctx.stacker.capture(self.pid)
+                    if worker.is_alive() or captured:
+                        # 生のスタックはパスを含むため、関数名と共有ライブラリ名のみを残す
+                        stacks.append({"at_ms": (time.monotonic() - start2) * 1000,
+                                       "frames": stack_frames(captured, 30)})
+                worker.join()
+                end2 = time.monotonic()
+                if isinstance(box.get("result"), Exception):
+                    raise box["result"]
+                events2 = self.evidence.read()
+            else:
+                _, start2, end2, events2 = self.call(request)
+        finally:
+            if clock_active:
+                clock_stats = self.ctx.gpu_clock.stop_window()
+        sched_after = read_thread_sched(self.pid)
         samples = self.ctx.procs.disarm() if detail else []
         text = self.log.read()
         after_majflt = read_majflt(self.pid)
@@ -1476,6 +1770,8 @@ class Session:
             "inference_count": counters.get("zenzai_inference_count", 0),
             "fed_tokens": counters.get("zenzai_fed_tokens"), "reused_tokens": counters.get("zenzai_reused_tokens"),
             "stages": stages, "counters": counters,
+            "input_stages": input_event.get("stages", {}), "input_counters": input_event.get("counters", {}),
+            "input_zenzai": input_event.get("zenzai"), "zenzai": candidate_event.get("zenzai"),
             "majflt": (after_majflt - majflt) if majflt is not None and after_majflt is not None else None,
             "compiles": text.count(STATS_MARK), "fusion_tests": text.count(FUSION_MARK),
             "gpu_exec_us": sum(float(v) for v in PERF_TOTAL_RE.findall(text)) if "Total time" in text else None,
@@ -1485,10 +1781,14 @@ class Session:
             record["server_ms"] = record["server_input_ms"] + record["server_candidates_ms"]
         else:
             record["server_ms"] = None
+        record.update(diff_thread_sched(sched_before, sched_after, self.pid))
+        if clock_stats:
+            record.update(clock_stats)
         if detail:
             record["threads"] = summarize_proc(samples, self.pid, self.ctx.procs.comms)
         if stacks:
             record["stacks"] = stacks
+        record["layer_invalid"] = layer_violations(record)
         self.records.append(record)
         return record
 
@@ -1511,8 +1811,43 @@ class Session:
         response, _, _, _ = self.call(request)
         return response
 
+    def convert(self, item, info):
+        """@brief通常変換 (is_suggest=False) を送り、phase="convert"として記録して先頭候補を保存する"""
+        request = self.ctx.pb.RequestEnvelope()
+        request.get_candidates.is_suggest = False
+        response, started, ended, events = self.call(request)
+        event = next((e for e in events if e.get("type") == "getCandidates"), {})
+        stages = event.get("stages", {})
+        counters = event.get("counters", {})
+        record = dict(info or {})
+        record.update({"session": self.name, "device": self.device, "model": self.model_label,
+                       "phase": "convert", "t_start": started, "t_end": ended,
+                       "rt_input_ms": 0.0, "rt_candidates_ms": (ended - started) * 1000,
+                       "rt_ms": (ended - started) * 1000,
+                       "server_input_ms": 0.0, "server_candidates_ms": event.get("total_ms"),
+                       "server_ms": event.get("total_ms"),
+                       "candidate_ms": stages.get("candidate_generation_ms"),
+                       "inference_ms": stages.get("zenzai_inference_ms", 0.0),
+                       "draft_ms": stages.get("zenzai_draft_ms"),
+                       "vocab_scan_ms": stages.get("zenzai_vocab_scan_ms"),
+                       "inference_count": counters.get("zenzai_inference_count", 0),
+                       "fed_tokens": counters.get("zenzai_fed_tokens"),
+                       "reused_tokens": counters.get("zenzai_reused_tokens"),
+                       "stages": stages, "counters": counters,
+                       "input_stages": {}, "input_counters": {}, "input_zenzai": None,
+                       "zenzai": event.get("zenzai"),
+                       "majflt": None, "compiles": 0, "fusion_tests": 0, "gpu_exec_us": None,
+                       "stack_trial": False})
+        record["layer_invalid"] = layer_violations(record)
+        self.records.append(record)
+        candidates = list(response.candidates.candidates)
+        if candidates and item is not None:
+            key = (item.reading, item.left, item.right) if (item.left or item.right) else item.reading
+            self.finals.setdefault(key, candidates[0].text)
+        return response
+
     def type_reading(self, item, info, detail=True):
-        """@brief 読みをinterval_ms間隔 (既定60ms) で入力し、最後に通常変換を要求する (startup・fusion_checkは先頭候補を照合用に保存する)"""
+        """@brief読みをinterval_ms間隔 (既定60ms) で入力し、最後に通常変換を要求する"""
         interval = self.ctx.args.interval_ms / 1000
         self.simple("new")
         if item.left or item.right:
@@ -1522,11 +1857,9 @@ class Session:
             started = time.monotonic()
             records.append(self.keystroke(char, dict(info, index=index), detail=detail))
             time.sleep(max(0.0, interval - (time.monotonic() - started)))
-        candidates = list(self.simple("convert").candidates.candidates)
-        if not candidates:
+        response = self.convert(item, info)
+        if not response.candidates.candidates:
             self.problems.append(f"通常変換の候補が空でした (読み: {item.reading})")
-        elif info.get("test") in ("startup", "fusion_check"):
-            self.finals.setdefault(item.reading, candidates[0].text)
         return records
 
     def stop(self):
@@ -1534,6 +1867,8 @@ class Session:
         if self.finished:
             return
         # 切断時はサーバが終了処理中の可能性があるため、終了状態を取得できるまで少し待機する
+        if self.pid:
+            self.max_run_delay_ns = read_max_run_delay_ns(self.pid)
         wait = EXIT_WAIT_SEC if self.failure and not self.timed_out else 0.0
         self.server.stop(wait_exit=wait)
         self.exit_code = self.server.exit_code
@@ -1553,6 +1888,10 @@ class Session:
 
     def _finish(self):
         """@brief ログ・クラッシュ記録を読み、異常があれば末尾のログを残す"""
+        if self.device != "CPU" and self.hwmon_end is None:
+            bdf = (self.ctx.device_info.get(self.device) or {}).get("bdf")
+            if bdf:
+                self.hwmon_end = read_hwmon_once(pci_path(bdf))
         self.finished = True
         text = read_text(self.log_path, 1 << 26) or ""
         self.analysis = analyze_log(text)
@@ -1608,6 +1947,10 @@ class Context:
         self.perf_reason = ""
         self.stacker = Stacker(not args.no_stacks)
         self.procs = ProcSampler()
+        self.gpu_clock = GpuClockSampler()
+        self.sched_schedstats = None
+        self.sched_wait_unsupported = False
+        self.gguf = {}
         self.ptracer = os.path.join(work_dir, "ptracer.py")
         with open(self.ptracer, "w", encoding="utf-8") as f:
             f.write(PTRACER_SOURCE)
@@ -1671,6 +2014,11 @@ def allocate_readings(readings, quick):
             continue
         first.append(target)
         used.add(target.reading)
+    for predicate in (lambda r: bool(r.left), lambda r: bool(r.right)):
+        item = next((r for r in readings if predicate(r) and r.reading not in used), None)
+        if item is not None:
+            first.append(item)
+            used.add(item.reading)
     for item in first:
         # 同じか近い長さの別の読みを2周目に割り当てる
         candidates = sorted((r for r in by_length if r.reading not in used),
@@ -1740,7 +2088,189 @@ def run_idle(session, pool, gaps, repeats, stacks):
             session.keystroke(item.reading[index], dict(info, phase="after", index=index), detail=False)
         measured["power"] = session.ctx.power.window(gap_start, measured["t_start"])
         measured["gpu"] = session.ctx.gpu.query(gap_start, measured["t_start"], measured["t_end"])
-        session.simple("convert")
+        session.convert(item, info)
+
+
+CPU_LOAD_SOURCE = """import ctypes, os, signal, sys, time
+
+PR_SET_PDEATHSIG = 1
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+
+
+def bind_parent(expected_ppid):
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        os._exit(2)
+    if os.getppid() != expected_ppid:
+        os._exit(0)
+
+parent_pid = int(sys.argv[1])
+workers = int(sys.argv[2])
+deadline_sec = int(sys.argv[3])
+ready_path = sys.argv[4] if len(sys.argv) > 4 else ""
+
+bind_parent(parent_pid)
+monitor_pid = os.getpid()
+children = []
+for _ in range(workers):
+    pid = os.fork()
+    if pid == 0:
+        bind_parent(monitor_pid)
+        end = time.monotonic() + deadline_sec
+        x = 0
+        while time.monotonic() < end:
+            for _ in range(10000):
+                x += 1
+        os._exit(0)
+    children.append(pid)
+
+if ready_path:
+    tmp = ready_path + ".tmp"
+    with open(tmp, "w", encoding="ascii") as f:
+        f.write(" ".join(str(p) for p in [monitor_pid] + children) + "\\n")
+    os.replace(tmp, ready_path)
+
+end = time.monotonic() + deadline_sec
+try:
+    while time.monotonic() < end:
+        for pid in children:
+            waited, _ = os.waitpid(pid, os.WNOHANG)
+            if waited != 0:
+                os._exit(3)
+        time.sleep(0.05)
+finally:
+    os.killpg(0, signal.SIGKILL)
+os._exit(0)
+"""
+
+
+class CpuLoad:
+    """
+    @brief CPU競合の負荷を1つのプロセスグループ (監視用の子とワーカー群) で管理する
+
+    監視用の子と各ワーカーはnice 0で動作し、prctl(PR_SET_PDEATHSIG, SIGKILL) の直後に
+    os.getppid() を確かめることで、親がSIGKILLされても残らないようにする
+    """
+
+    def __init__(self, workers, deadline_sec, ready_path=None):
+        self.workers = max(1, int(workers))
+        self.deadline_sec = int(deadline_sec)
+        self._owns_ready = ready_path is None
+        self._ready_dir = None
+        if ready_path is None:
+            self._ready_dir = tempfile.mkdtemp(prefix="hzload-")
+            ready_path = os.path.join(self._ready_dir, "pids")
+        self.ready_path = ready_path
+        self.proc = None
+        self.pids = []
+        self.exited_before_stop = False
+        self._stopped = False
+
+    def start(self, wait_timeout=10.0):
+        """
+        @brief 監視用の子と全ワーカーを起動し、準備完了まで有限の期限で待機する
+
+        Returns:
+            全ワーカーの起動を確認できたらTrue、早期終了または時間切れはFalse
+        """
+        parent_pid = os.getpid()
+        self.proc = subprocess.Popen(
+            [sys.executable, "-c", CPU_LOAD_SOURCE,
+             str(parent_pid), str(self.workers), str(self.deadline_sec), self.ready_path],
+            start_new_session=True,
+            close_fds=True,
+        )
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            if os.path.isfile(self.ready_path):
+                text = (read_text(self.ready_path, 4096) or "").strip()
+                if text:
+                    try:
+                        self.pids = [int(p) for p in text.split()]
+                    except ValueError:
+                        self.pids = []
+                    if len(self.pids) >= self.workers + 1:
+                        return True
+            if self.proc.poll() is not None:
+                self.exited_before_stop = True
+                return False
+            time.sleep(0.02)
+        self.stop()
+        return False
+
+    def stop(self):
+        """@brief負荷のプロセスグループをSIGKILLで即時に終了し、一時ファイルを片付ける"""
+        if self._stopped:
+            return
+        self._stopped = True
+        if self.proc is not None:
+            self.exited_before_stop = self.proc.poll() is not None
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        if self._owns_ready and self._ready_dir:
+            shutil.rmtree(self._ready_dir, ignore_errors=True)
+
+
+def run_contention(session, pool, gaps, repeats):
+    """
+    @brief CPUを使い切る負荷の下で、止めた後の1打鍵目を計測する
+
+    通常のidleの先頭2つの間隔 (gaps[:2]) を使用し、負荷はウォームアップの後の計測区間のみ動かす
+    """
+    interval = session.ctx.args.interval_ms / 1000
+    items = iter(pool)
+    for item in [next(items, None), next(items, None)]:
+        if item:
+            session.type_reading(item, {"test": "warmup"}, detail=False)
+    remaining = list(items)
+    contention_gaps = gaps[:2]
+    plan = []
+    for repeat in range(repeats):
+        block = remaining[repeat * len(contention_gaps):(repeat + 1) * len(contention_gaps)]
+        order = contention_gaps[repeat % len(contention_gaps):] + contention_gaps[:repeat % len(contention_gaps)]
+        for position, gap in enumerate(order):
+            index = (position + repeat) % len(contention_gaps)
+            plan.append((gap, repeat, block[index] if index < len(block) else None))
+    if any(item is None for _, _, item in plan):
+        session.problems.append("CPU競合の試験に使用する読みが足りません")
+        return
+    workers = max(1, len(os.sched_getaffinity(0)))
+    deadline_sec = max(300, int(session.estimate * 10))
+    log("CPU競合の計測を開始します (数十秒間CPUを使い切るため、PCの操作が重くなります)")
+    load = CpuLoad(workers, deadline_sec)
+    started = False
+    try:
+        started = load.start()
+        if not started:
+            session.problems.append("CPU競合の負荷の子プロセスを起動できませんでした")
+            return
+        for gap, repeat, item in plan:
+            info = {"test": "contention", "gap": gap, "repeat": repeat, "reading_length": len(item.reading)}
+            session.simple("new")
+            for index in range(3):
+                started_at = time.monotonic()
+                last = session.keystroke(item.reading[index], dict(info, phase="prefix", index=index), detail=False)
+                time.sleep(max(0.0, interval - (time.monotonic() - started_at)))
+            gap_start = time.monotonic()
+            time.sleep(max(0.0, gap - interval))
+            measured = session.keystroke(item.reading[3], dict(info, phase="first", index=3))
+            measured["idle_actual_s"] = measured["t_start"] - last["t_end"]
+            for index in range(4, min(6, len(item.reading))):
+                time.sleep(max(0.0, interval - (time.monotonic() - measured["t_end"])))
+                session.keystroke(item.reading[index], dict(info, phase="after", index=index), detail=False)
+            measured["power"] = session.ctx.power.window(gap_start, measured["t_start"])
+            measured["gpu"] = session.ctx.gpu.query(gap_start, measured["t_start"], measured["t_end"])
+            session.convert(item, dict(info, phase="convert"))
+    finally:
+        load.stop()
+        if started and load.exited_before_stop:
+            session.problems.append("CPU競合の計測の途中で負荷の子プロセスが終了しました")
 
 
 def correction_files(session):
@@ -1775,7 +2305,7 @@ def run_commit(session, pool, count):
             time.sleep(max(0.0, interval - (time.monotonic() - started)))
         if index >= count:
             break
-        candidates = list(session.simple("convert").candidates.candidates)
+        candidates = list(session.convert(item, dict(info, phase="convert")).candidates.candidates)
         want_second = index % 2 == 0
         choice = None
         if want_second:
@@ -1822,20 +2352,281 @@ def slow_threshold(records):
     return max(SLOW_FACTOR * middle, SLOW_MIN_MS)
 
 
+LAYER_COMM = "通信・起床"
+LAYER_BODY = "本体"
+LAYER_AKKC = "AKKC非ニューラル"
+LAYER_NEURAL = "AKKCニューラル制御"
+LAYER_OTHER = "AKKCその他"
+LAYER_CPU = "llama.cppのCPU側"
+LAYER_WAIT = "計測済みのホスト待機"
+LAYER_NAMES = [LAYER_COMM, LAYER_BODY, LAYER_AKKC, LAYER_NEURAL, LAYER_CPU, LAYER_WAIT]
+LLAMA_PHASES = ["batch", "reserve", "memory_update", "output_reserve", "set_inputs",
+                "build", "alloc", "compute", "output", "get_logits", "state_io"]
+AKKC_L3_KEYS = ("akkc_dicdata_update_ms", "akkc_lattice_ms", "akkc_process_result_ms")
+LAYER_EPS = 1e-6
+
+
+def _record_durations(record):
+    """@brief記録から往復・サーバ内の時間を返す (inputCharを伴わない記録は入力を0とする)"""
+    if record.get("phase") == "convert":
+        rt_input = 0.0
+        server_input = 0.0
+        rt_candidates = record.get("rt_candidates_ms")
+        rt = rt_input + rt_candidates if rt_candidates is not None else record.get("rt_ms")
+        server = record.get("server_candidates_ms")
+    else:
+        rt_input = record.get("rt_input_ms")
+        rt_candidates = record.get("rt_candidates_ms")
+        if rt_input is not None and rt_candidates is not None:
+            rt = rt_input + rt_candidates
+        else:
+            rt = record.get("rt_ms")
+        server_input = record.get("server_input_ms")
+        server_candidates = record.get("server_candidates_ms")
+        if server_input is not None and server_candidates is not None:
+            server = server_input + server_candidates
+        else:
+            server = record.get("server_ms")
+    return rt, server
+
+
+def _frame_active(stages, counters, prefix):
+    if prefix == "":
+        return bool(stages) or bool(counters)
+    return any(key.startswith(prefix) for key in stages) or any(key.startswith(prefix) for key in counters)
+
+
+def _frame_metrics(stages, counters, prefix, zenzai, is_main):
+    """@brief 1つの枠 (本変換またはaux_) のAKKC・llama・待機の時間を返す"""
+    if not _frame_active(stages, counters, prefix):
+        return None
+    active = True
+    akkc = float(stages.get(prefix + "akkc_call_ms", 0.0) or 0.0)
+    l3 = sum(float(stages.get(prefix + key, 0.0) or 0.0) for key in AKKC_L3_KEYS)
+    llama_key = prefix + "llama_api_ms"
+    llama_present = llama_key in stages
+    aux_inference = (
+        any(key.startswith(prefix + "zenzai_") for key in stages)
+        or any(key.startswith(prefix + "zenzai_") for key in counters)
+        or (prefix + "llama_memory_op_ms" in stages)
+    )
+    llama_missing = False
+    wait_unmeasured = False
+    if is_main and zenzai == "on" and not llama_present:
+        llama_missing = True
+    elif not is_main and not llama_present and aux_inference:
+        llama_missing = True
+    if llama_missing:
+        llama = None
+        wait = None
+    elif llama_present:
+        api = float(stages.get(prefix + "llama_api_ms", 0.0) or 0.0)
+        memory_op = float(stages.get(prefix + "llama_memory_op_ms", 0.0) or 0.0)
+        llama = api + memory_op
+        wait_key = prefix + "llama_wait_ms"
+        measured = counters.get(prefix + "llama_wait_measured", 1)
+        if wait_key in stages and measured != 0:
+            wait = float(stages.get(wait_key, 0.0) or 0.0)
+        else:
+            wait = None
+            wait_unmeasured = True
+    else:
+        llama = 0.0
+        wait = 0.0
+    return {"active": active, "akkc": akkc, "l3": l3, "llama": llama, "wait": wait,
+            "llama_missing": llama_missing, "wait_unmeasured": wait_unmeasured}
+
+
+def _layer_metrics(record):
+    """@brief 6層の値 (丸めない)・検査の違反・GPU区間の参考値を計算する"""
+    if "stages" not in record and "input_stages" not in record and "layer_invalid" not in record:
+        rt = record.get("rt_ms") or 0.0
+        server = record.get("server_ms") if record.get("server_ms") is not None else rt
+        candidate = record.get("candidate_ms") if record.get("candidate_ms") is not None else server
+        inference = record.get("inference_ms") or 0.0
+        l4 = LAYER_OTHER if record.get("zenzai") == "off" else LAYER_NEURAL
+        return ({LAYER_COMM: rt - server, LAYER_BODY: server - candidate, LAYER_AKKC: candidate - inference,
+                 l4: 0.0, LAYER_CPU: inference, LAYER_WAIT: None},
+                [], None)
+    rt, server = _record_durations(record)
+    candidate_stages = record.get("stages") or {}
+    candidate_counters = record.get("counters") or {}
+    input_stages = record.get("input_stages") or {}
+    input_counters = record.get("input_counters") or {}
+    zenzai = record.get("zenzai")
+    input_zenzai = record.get("input_zenzai")
+    rpcs = [("candidate", candidate_stages, candidate_counters, zenzai, record.get("server_candidates_ms")),
+            ("input", input_stages, input_counters, input_zenzai, record.get("server_input_ms"))]
+    violations = []
+    frames = []
+    active_any = False
+    for rpc, stages, counters, mode, server_rpc in rpcs:
+        rpc_akkc = 0.0
+        rpc_active = False
+        for frame_prefix, label, is_main in (("", "main", True), ("aux_", "aux", False)):
+            metrics = _frame_metrics(stages, counters, frame_prefix, mode, is_main)
+            if metrics is None:
+                continue
+            rpc_active = True
+            active_any = True
+            frames.append(metrics)
+            rpc_akkc += metrics["akkc"]
+            if metrics["llama"] is not None:
+                if metrics["l3"] + metrics["llama"] > metrics["akkc"] + LAYER_EPS:
+                    violations.append(f"{rpc}:{label}:l3+llama>akkc")
+                if metrics["wait"] is not None and metrics["wait"] > metrics["llama"] + LAYER_EPS:
+                    violations.append(f"{rpc}:{label}:wait>llama")
+        if rpc_active and server_rpc is not None and rpc_akkc > server_rpc + LAYER_EPS:
+            violations.append(f"{rpc}:akkc>server")
+    l4_name = LAYER_OTHER if zenzai == "off" else LAYER_NEURAL
+    if not active_any:
+        values = {LAYER_COMM: rt - server if rt is not None and server is not None else None,
+                  LAYER_BODY: None, LAYER_AKKC: None, l4_name: None, LAYER_CPU: None, LAYER_WAIT: None}
+        return values, violations, None
+    akkc = sum(f["akkc"] for f in frames)
+    l3 = sum(f["l3"] for f in frames)
+    llama_missing = any(f["llama_missing"] for f in frames)
+    wait_unmeasured = any(f["wait_unmeasured"] for f in frames)
+    if llama_missing:
+        llama = None
+        wait = None
+    else:
+        llama = sum(f["llama"] for f in frames)
+        wait = None if wait_unmeasured else sum(f["wait"] for f in frames)
+    values = {
+        LAYER_COMM: rt - server if rt is not None and server is not None else None,
+        LAYER_BODY: server - akkc if server is not None else None,
+        LAYER_AKKC: l3,
+        l4_name: (akkc - l3 - llama) if (akkc is not None and llama is not None) else None,
+        LAYER_CPU: (llama - wait) if (llama is not None and wait is not None) else None,
+        LAYER_WAIT: wait,
+    }
+    missing = 0
+    for bucket in (candidate_counters, input_counters):
+        for key in ("llama_gpu_spans_missing", "aux_llama_gpu_spans_missing"):
+            missing += bucket.get(key, 0) or 0
+    spans = []
+    for bucket in (candidate_stages, input_stages):
+        for key in ("llama_gpu_span_ms", "aux_llama_gpu_span_ms"):
+            if key in bucket and bucket[key] is not None:
+                spans.append(float(bucket[key]))
+    gpu_span = sum(spans) if spans and missing == 0 else None
+    return values, violations, gpu_span
+
+
+def layer_table(record):
+    """@brief 1打鍵の記録を6層 (名前 -> msまたはNone) に分ける (負の値も丸めない)"""
+    return _layer_metrics(record)[0]
+
+
+def layer_violations(record):
+    """@brief層の検査に違反した名前の一覧を返す"""
+    return _layer_metrics(record)[1]
+
+
+def layer_gpu_span(record):
+    """@brief GPU区間の参考値 (ms) を返す (欠測時はNone)"""
+    return _layer_metrics(record)[2]
+
+
+def _layer_value(values, name):
+    """@brief層名から値を取得する (L4の列はAKKCニューラル制御が無い場合にAKKCその他を使用する)"""
+    value = values.get(name)
+    if value is None and name == LAYER_NEURAL:
+        return values.get(LAYER_OTHER)
+    return value
+
+
+def _layer_name_present(names, name):
+    """@brief層の集合に該当する層があるかを返す (L4の列はAKKCその他も含める)"""
+    if name in names:
+        return True
+    return name == LAYER_NEURAL and LAYER_OTHER in names
+
+
+def _fmt_signed(value, digits=1):
+    """@brief数値を表の文字列にする (負の値は0へ丸めないよう小数3桁で出す)"""
+    if value is None:
+        return "-"
+    if value < 0:
+        return f"{value:.3f}"
+    return fmt(value, digits)
+
+
+def layer_invalid_names(record):
+    """@brief「不正」と表示する層の名前の集合を返す"""
+    values, violations, _ = _layer_metrics(record)
+    invalid = {name for name, value in values.items() if value is not None and value < -LAYER_EPS}
+    for violation in violations:
+        if violation.endswith(":l3+llama>akkc"):
+            invalid.add(LAYER_NEURAL if record.get("zenzai") != "off" else LAYER_OTHER)
+        elif violation.endswith(":wait>llama"):
+            invalid.add(LAYER_CPU)
+        elif violation.endswith(":akkc>server"):
+            invalid.add(LAYER_BODY)
+    return invalid
+
+
 def layer_growth(record, baseline):
     """@brief 基準 (中央値の打鍵) から最も時間が増えた層と、その増分 (ms) を返す"""
-    def parts(r):
-        rt = r.get("rt_ms") or 0.0
-        server = r.get("server_ms") if r.get("server_ms") is not None else rt
-        candidate = r.get("candidate_ms") if r.get("candidate_ms") is not None else server
-        inference = r.get("inference_ms") or 0.0
-        return {"通信・起床": rt - server, "前後処理": server - candidate, "変換": candidate - inference,
-                "推論": inference}
-    now = parts(record)
-    base = parts(baseline) if baseline else {k: 0.0 for k in now}
-    growth = {k: now[k] - base[k] for k in now}
+    now = layer_table(record)
+    base = layer_table(baseline) if baseline else {}
+    growth = {}
+    for name, value in now.items():
+        if value is None:
+            continue
+        base_value = base.get(name)
+        growth[name] = value - (base_value if base_value is not None else 0.0)
+    if not growth:
+        return "-", 0.0
     key = max(growth, key=growth.get)
     return key, growth[key]
+
+
+def _effective_bandwidth_eligible(record, stages, counters, offloaded_layers):
+    """@brief実効帯域の対象になる打鍵かを判定し、(推論回数, 経過時間ms) を返す"""
+    inference_count = counters.get("zenzai_inference_count")
+    if not inference_count or inference_count <= 0:
+        return None
+    ubatch_count = counters.get("llama_ubatch_count")
+    if ubatch_count != inference_count:
+        return None
+    if record.get("device") != "CPU":
+        if counters.get("llama_gpu_spans_missing") != 0:
+            return None
+        span = stages.get("llama_gpu_span_ms")
+        if not span or span <= 0:
+            return None
+        if not offloaded_layers or any(entry["offloaded"] != entry["total"] for entry in offloaded_layers):
+            return None
+        cpu_splits = counters.get("llama_cpu_split_count")
+        # 入力の層 (トークンの埋め込み) はubatchごとにCPUで1回動くため、ubatch数以下を許容する
+        if cpu_splits is None or cpu_splits > ubatch_count:
+            return None
+        return inference_count, span
+    compute = stages.get("llama_compute_ms")
+    if not compute or compute <= 0:
+        return None
+    return inference_count, compute
+
+
+def effective_bandwidth(record, gguf, offloaded_layers=None):
+    """@brief実効帯域の参考値 (GB/s) を返す (条件を満たさない打鍵はNone)"""
+    if not gguf:
+        return None
+    stages = record.get("stages") or {}
+    counters = record.get("counters") or {}
+    eligible = _effective_bandwidth_eligible(record, stages, counters, offloaded_layers)
+    if eligible is None:
+        return None
+    inference_count, elapsed_ms = eligible
+    total = gguf.get("total_bytes")
+    if not total:
+        return None
+    weights = total if gguf.get("tied_output") else total - (gguf.get("token_embd_bytes") or 0)
+    if weights <= 0:
+        return None
+    return weights * inference_count / (elapsed_ms / 1000.0) / 1e9
 
 
 def valid_idle(record):
@@ -1900,13 +2691,40 @@ def compare_finals(reference, target):
             if reading in target and target[reading] != text]
 
 
+def _session_kind(session):
+    """@briefセッションの試験の種類を返す (kind属性が無い場合は記録から判定する)"""
+    kind = getattr(session, "kind", None)
+    if kind:
+        return kind
+    tests = {r.get("test") for r in getattr(session, "records", [])}
+    if "fusion_check" in tests:
+        return "fusion"
+    if "startup" in tests:
+        return "startup"
+    if "idle" in tests:
+        return "idle"
+    if "commit" in tests:
+        return "commit"
+    return None
+
+
+def _session_learning(session):
+    learning = getattr(session, "learning", None)
+    if learning is not None:
+        return bool(learning)
+    return any(r.get("test") == "commit" for r in getattr(session, "records", []))
+
+
 def finals_of(ctx, model, device, variant=""):
-    """@brief 同じモデル・デバイス・条件のセッションの先頭候補をまとめる"""
+    """@brief同じモデル・デバイス・条件の学習OFFのstartup系セッションの先頭候補をまとめる"""
     merged = {}
     for s in ctx.sessions:
-        if s.model_label == model and s.device == device and s.variant == variant:
-            for reading, text in s.finals.items():
-                merged.setdefault(reading, text)
+        if s.model_label != model or s.device != device or s.variant != variant:
+            continue
+        if _session_kind(s) not in ("startup", "fusion") or _session_learning(s):
+            continue
+        for reading, text in s.finals.items():
+            merged.setdefault(reading, text)
     return merged
 
 
@@ -1925,7 +2743,7 @@ def pair_verdict(ctx, device, model, sessions, slow, baselines):
     Returns:
         表のセルのリスト
     """
-    records = [r for s in sessions for r in s.records]
+    records = [r for s in sessions for r in s.records if r.get("phase") != "convert"]
     idle = [r for r in records if r.get("test") == "idle" and r.get("phase") == "first" and valid_idle(r)
             and "+" not in r["session"]]
     continuous = median([r["rt_ms"] for r in idle if r["gap"] == min(r2["gap"] for r2 in idle)]) if idle else None
@@ -1995,6 +2813,99 @@ def counter_sum(records, key):
 def stage_sum(records, key):
     """@brief 打鍵の証跡にある指定段階の合計時間 (ms)"""
     return sum(r.get("stages", {}).get(key, 0.0) or 0.0 for r in records)
+
+
+def stage_total_or_none(record, key):
+    """@brief打鍵の記録の本変換とaux_、候補取得と入力の段階を合計する (ms、欠測時はNone)"""
+    total = 0.0
+    found = False
+    for bucket in ("stages", "input_stages"):
+        stages = record.get(bucket) or {}
+        for name in (key, "aux_" + key):
+            if name in stages and stages[name] is not None:
+                found = True
+                total += float(stages[name] or 0.0)
+    return total if found else None
+
+
+def _l2_stage_value(record, key):
+    """@brief L2の1段階の排他的な値と重複の有無 ((msまたはNone, 重複あり)) を返す"""
+    if key == "main_conversion_ms":
+        total = 0.0
+        found = False
+        for bucket_name in ("stages", "input_stages"):
+            bucket = record.get(bucket_name) or {}
+            if bucket.get(key) is None or bucket.get("akkc_call_ms") is None:
+                continue
+            found = True
+            total += float(bucket[key]) - float(bucket["akkc_call_ms"])
+        return (total if found else None), False
+    if key in ("typo_correction_ms", "commit_settle_ms"):
+        total = 0.0
+        found = False
+        overlap = False
+        other = "commit_settle_ms" if key == "typo_correction_ms" else "typo_correction_ms"
+        for bucket_name in ("stages", "input_stages"):
+            bucket = record.get(bucket_name) or {}
+            if bucket.get(key) is None:
+                continue
+            val = float(bucket[key])
+            other_val = bucket.get(other)
+            has_other = other_val is not None and float(other_val) > 0.0
+            aux = float(bucket.get("aux_akkc_call_ms") or 0.0)
+            found = True
+            if has_other:
+                if val > 0.0:
+                    overlap = True
+                total += val
+            else:
+                total += val - aux
+        return (total if found else None), overlap
+    return stage_total_or_none(record, key), False
+
+
+def _llama_cpu_phase_value(record, phase):
+    """@brief 1打鍵の記録からllama.cppの段階のCPU側時間 (待機を除外、ms) を返す (待機欠測時はNone)"""
+    total = 0.0
+    found = False
+    for stages_key, counters_key in (("stages", "counters"), ("input_stages", "input_counters")):
+        stages = record.get(stages_key) or {}
+        counters = record.get(counters_key) or {}
+        for prefix in ("", "aux_"):
+            phase_key = prefix + "llama_" + phase + "_ms"
+            if phase_key not in stages or stages[phase_key] is None:
+                continue
+            wait_key = prefix + "llama_wait_" + phase + "_ms"
+            measured = counters.get(prefix + "llama_wait_measured", 1)
+            if wait_key not in stages or stages[wait_key] is None or measured == 0:
+                return None
+            found = True
+            total += float(stages[phase_key]) - float(stages[wait_key])
+    return total if found else None
+
+
+def _record_clock_during(record):
+    """@brief打鍵中のGPUクロックの (最小MHz, 最大MHz) を返す (AMD/Intelを優先し、無い場合はNVMLを使用する)"""
+    low = record.get("gpu_clock_during_min_mhz")
+    high = record.get("gpu_clock_during_max_mhz")
+    if low is not None and high is not None:
+        return low, high
+    during = (record.get("gpu") or {}).get("clock_during_mhz")
+    if isinstance(during, (list, tuple)) and len(during) == 2 and during[0] is not None and during[1] is not None:
+        return during[0], during[1]
+    return low, high
+
+
+def _is_baseline_session(session):
+    """@brief比較用の変種でない本来の構成のセッションかを返す"""
+    if getattr(session, "variant", ""):
+        return False
+    if "+" in getattr(session, "name", ""):
+        return False
+    env = getattr(session, "env", None) or {}
+    if any(env.get(key) for key in ("GGML_VK_DISABLE_FUSION", "GGML_VK_PERF_LOGGER", "GGML_VK_KEEPALIVE")):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- レポート
@@ -2075,6 +2986,370 @@ def report_power(state, lines):
     lines.append("")
 
 
+def _short_idle_groups(records):
+    """@briefデバイスとモデルごとに、最も短い間隔のidleの1打鍵目 (有効な試行) をまとめる"""
+    idle = [r for r in records if r.get("test") == "idle" and r.get("phase") == "first"
+            and valid_idle(r) and "+" not in r["session"]]
+    groups = collections.OrderedDict()
+    for r in idle:
+        groups.setdefault((r["device"], r["model"]), {}).setdefault(r["gap"], []).append(r)
+    result = collections.OrderedDict()
+    for key, by_gap in groups.items():
+        short = min(by_gap)
+        result[key] = (short, by_gap[short], by_gap)
+    return result
+
+
+def _median_layer(group, name):
+    values = [_layer_value(layer_table(r), name) for r in group]
+    values = [v for v in values if v is not None]
+    return median(values) if values else None
+
+
+def _median_stage(records, key):
+    values = [stage_total_or_none(r, key) for r in records]
+    values = [v for v in values if v is not None]
+    return median(values) if values else None
+
+
+def _median_l2_stage(records, key):
+    values = []
+    overlap = False
+    for r in records:
+        value, has_overlap = _l2_stage_value(r, key)
+        if has_overlap:
+            overlap = True
+        if value is not None:
+            values.append(value)
+    return (median(values) if values else None), overlap
+
+
+def _stage_cell(group, key):
+    """@brief補助の表の1セル (段階の中央値、欠測は "-") を返す"""
+    value = _median_stage(group, key)
+    return fmt(value) if value is not None else "-"
+
+
+def _l2_stage_cell(group, key):
+    """@brief L2内訳表の1セル (AKKCの外の段階の中央値、欠測は "-"、重複ありは注記付き) を返す"""
+    value, overlap = _median_l2_stage(group, key)
+    if value is None:
+        return "-"
+    text = _fmt_signed(value)
+    return f"{text} (参考・重複あり)" if overlap else text
+
+
+def _l5_stage_cell(group, phase):
+    """@brief L5内訳表の1セル (待機を除いた段階の中央値、欠測は "-") を返す"""
+    values = [_llama_cpu_phase_value(r, phase) for r in group]
+    values = [v for v in values if v is not None]
+    return _fmt_signed(median(values)) if values else "-"
+
+
+def _layer_groups(records):
+    """@brief層の表の行 (セッションと試験の種類) ごとに記録をまとめる"""
+    groups = collections.OrderedDict()
+    for r in records:
+        if r.get("phase") == "convert":
+            if r.get("test") in ("contention", "warmup") or "+" in r["session"]:
+                continue
+            groups.setdefault((r["session"], "通常変換"), []).append(r)
+        elif (r.get("test") == "idle" and r.get("phase") == "first" and valid_idle(r)
+              and "+" not in r["session"]):
+            groups.setdefault((r["session"], f"止めた後{r['gap']:g}s"), []).append(r)
+    return groups
+
+
+def _layer_row(group, name):
+    if any(_layer_name_present(layer_invalid_names(r), name) for r in group):
+        return "不正"
+    values = [_layer_value(layer_table(r), name) for r in group]
+    values = [v for v in values if v is not None]
+    if not values:
+        return "-"
+    return _fmt_signed(median(values))
+
+
+def _format_layer_evidence(values, layer_names, unit=""):
+    """@brief検査違反の根拠に表示する層の値 (小数3桁) を組み立てる"""
+    parts = []
+    for name in layer_names:
+        actual_name = name
+        value = values.get(name)
+        if value is None and name == LAYER_NEURAL and values.get(LAYER_OTHER) is not None:
+            actual_name = LAYER_OTHER
+            value = values.get(LAYER_OTHER)
+        if value is not None:
+            parts.append(f"{actual_name}={value:.3f}{unit}")
+    return ", ".join(parts)
+
+
+def _format_layer_violations(records, layer_names):
+    """@brief層の検査違反の一覧行を返す (違反が無い場合は空リスト)"""
+    invalid = [r for r in records if layer_violations(r) or layer_invalid_names(r)]
+    if not invalid:
+        return []
+    parts = []
+    for r in invalid[:20]:
+        evidence = _format_layer_evidence(layer_table(r), layer_names)
+        violations = layer_violations(r)
+        reason = ",".join(violations) or ("負の層 " + ",".join(sorted(layer_invalid_names(r))))
+        parts.append(f"{r.get('session', '?')} {reason} (根拠: {evidence})")
+    return ["- 検査の違反 : " + "; ".join(parts) + "  ", ""]
+
+
+def report_layers(ctx, records, lines):
+    """@brief 6層の表・補助の内訳・実効帯域の参考値を追加する"""
+    groups = _layer_groups(records)
+    if not groups:
+        return
+    lines += ["## 層ごとの時間[ms]", "",
+              "1打鍵を6つの層に分けた中央値です。負の値は丸めず、検査に違反した層は「不正」と表示します。  ",
+              "「AKKCニューラル制御」には、ニューラル変換がOFFの場合の「AKKCその他」を含みます。  ",
+              "「-」は計測できなかったことを表し、0とは異なります。  ",
+              "「GPU区間」はGPUのタイムスタンプによる参考値で、他の層と重なるため合計には含めません。  ", "",
+              "| 構成 | 試験 | 件数 | 往復 | " + " | ".join(LAYER_NAMES) + " | GPU区間 (参考) |",
+              "|:---|:---|---:|---:|" + "---:|" * len(LAYER_NAMES) + "---:|"]
+    for (session, label), group in groups.items():
+        cells = [_layer_row(group, name) for name in LAYER_NAMES]
+        rt = median([r["rt_ms"] for r in group if r.get("rt_ms") is not None])
+        spans = [layer_gpu_span(r) for r in group]
+        spans = [v for v in spans if v is not None]
+        span_text = fmt(median(spans)) if spans else "-"
+        lines.append(f"| {session} | {label} | {len(group)} | {fmt(rt)} | " + " | ".join(cells) + f" | {span_text} |")
+    lines.append("")
+    lines += _format_layer_violations([r for group in groups.values() for r in group], LAYER_NAMES)
+
+    l5_cols = [(p, p) for p in LLAMA_PHASES] + [
+        ("CPU split", "stage:llama_cpu_split_ms"),
+        ("メモリ操作", "stage:llama_memory_op_ms"),
+        ("その他", "other"),
+    ]
+    lines.append("### 内訳: llama.cppのCPU側 (L5)")
+    lines.append("")
+    lines.append("各段階と「その他」は、待機が測れている場合に待機時間を除いたCPU側の時間です (待機が欠測の場合は「-」)。  ")
+    lines.append("「CPU split」はcomputeの一部 (内数) です。  ")
+    lines.append("")
+    lines.append("| 構成 | 試験 | " + " | ".join(c[0] for c in l5_cols) + " |")
+    lines.append("|:---|:---|" + "---:|" * len(l5_cols))
+    for (session, label), group in groups.items():
+        cells = [_stage_cell(group, k[len("stage:"):]) if k.startswith("stage:") else _l5_stage_cell(group, k)
+                 for _, k in l5_cols]
+        lines.append(f"| {session} | {label} | " + " | ".join(cells) + " |")
+    lines.append("")
+
+    l6_cols = [("待機 " + p, "llama_wait_" + p + "_ms") for p in LLAMA_PHASES] + [("待機その他", "llama_wait_other_ms")]
+    lines.append("### 内訳: 計測済みのホスト待機 (L6)")
+    lines.append("")
+    lines.append("| 構成 | 試験 | " + " | ".join(c[0] for c in l6_cols) + " |")
+    lines.append("|:---|:---|" + "---:|" * len(l6_cols))
+    for (session, label), group in groups.items():
+        cells = [_stage_cell(group, k) for _, k in l6_cols]
+        lines.append(f"| {session} | {label} | " + " | ".join(cells) + " |")
+    lines.append("")
+
+    l4_cols = [("モデル取得", "akkc_model_load_ms"), ("草稿", "zenzai_draft_ms"), ("語彙走査", "zenzai_vocab_scan_ms"),
+               ("トークン化", "akkc_tokenize_ms"), ("組み立て", "akkc_rich_assemble_ms"),
+               ("チェックポイント", "akkc_checkpoint_ms"), ("ニューラル予測", "akkc_neural_prediction_ms")]
+    lines.append("### 内訳: AKKCニューラル制御 / AKKCその他 (L4)")
+    lines.append("")
+    lines.append("チェックポイント・ニューラル予測はllama.cppの時間を含む参考値です。  ")
+    lines.append("")
+    lines.append("| 構成 | 試験 | " + " | ".join(c[0] for c in l4_cols) + " |")
+    lines.append("|:---|:---|" + "---:|" * len(l4_cols))
+    for (session, label), group in groups.items():
+        cells = [_stage_cell(group, k) for _, k in l4_cols]
+        lines.append(f"| {session} | {label} | " + " | ".join(cells) + " |")
+    lines.append("")
+
+    l2_cols = [("本体の変換 (AKKCの外)", "main_conversion_ms"),
+               ("誤字訂正 (AKKCの外)", "typo_correction_ms"),
+               ("学習の注釈", "learning_annotation_ms"),
+               ("特殊な候補", "special_candidates_ms"),
+               ("完全一致", "exact_match_ms"),
+               ("確定の反映 (AKKCの外)", "commit_settle_ms"),
+               ("辞書の再読込", "user_dictionary_reload_ms")]
+    lines.append("### 内訳: 本体 (L2)")
+    lines.append("")
+    lines.append("| 構成 | 試験 | " + " | ".join(c[0] for c in l2_cols) + " |")
+    lines.append("|:---|:---|" + "---:|" * len(l2_cols))
+    for (session, label), group in groups.items():
+        cells = [_l2_stage_cell(group, k) for _, k in l2_cols]
+        lines.append(f"| {session} | {label} | " + " | ".join(cells) + " |")
+    lines.append("")
+
+    session_by_name = {s.name: s for s in ctx.sessions}
+    bw_rows = collections.OrderedDict()
+    bw_tokens = collections.OrderedDict()
+    for (session, label), group in groups.items():
+        s = session_by_name.get(session)
+        if not s or not _is_baseline_session(s):
+            continue
+        gguf = ctx.gguf.get(s.model_label)
+        offloaded = (s.analysis or {}).get("offloaded_layers") or []
+        for r in group:
+            if r.get("test") in ("contention", "warmup", "fusion_check"):
+                continue
+            value = effective_bandwidth(r, gguf, offloaded)
+            if value is not None:
+                key = (s.device, s.model_label)
+                bw_rows.setdefault(key, []).append(value)
+                counters = r.get("counters") or {}
+                fed = counters.get("zenzai_fed_tokens")
+                ubatches = counters.get("llama_ubatch_count")
+                if fed is not None and ubatches and ubatches > 0:
+                    bw_tokens.setdefault(key, []).append(fed / ubatches)
+    lines += ["### 実効帯域 (参考値)", "",
+              "条件を満たす打鍵のみの参考値です (GPU区間は転送の待ちを含み得ます)。  ", "",
+              "| 構成 | 打鍵 | 1 ubatchあたりのトークン数 | 中央値[GB/s] | 最小[GB/s] | 最大[GB/s] |",
+              "|:---|---:|---:|---:|---:|---:|"]
+    for (device, model), values in bw_rows.items():
+        tokens_text = fmt(median(bw_tokens.get((device, model), [])))
+        lines.append(f"| {device} / {model} | {len(values)} | {tokens_text} | "
+                     f"{fmt(median(values))} | {fmt(min(values))} | {fmt(max(values))} |")
+    if not bw_rows:
+        lines.append("| (条件を満たす打鍵はありませんでした) | | | | | |")
+    lines.append("")
+
+
+def report_hints(ctx, records, lines):
+    """@briefレポートの先頭に最適化の手掛かりを追加する"""
+    groups = _short_idle_groups(records)
+    if not groups:
+        return
+    lines += ["## 最適化の手掛かり", "",
+              "モデルとデバイスごとに、通常の打鍵の中央値から見た候補です (しきい値は初期値です)。  ", ""]
+    contention = [r for r in records if r.get("test") == "contention" and r.get("phase") == "first"]
+    for (device, model), (short, group, by_gap) in groups.items():
+        layer_medians = {name: _median_layer(group, name) for name in LAYER_NAMES}
+        rt = median([r["rt_ms"] for r in group])
+        lines.append(f"### {gpu_label(device, ctx.device_info.get(device))} / {model}")
+        lines.append("")
+        candidates = [(name, value) for name, value in layer_medians.items() if value is not None]
+        if candidates and rt:
+            top_name, top_value = max(candidates, key=lambda item: item[1])
+            if top_name == LAYER_NEURAL and all(layer_table(r).get(LAYER_NEURAL) is None for r in group):
+                top_name = LAYER_OTHER
+            lines.append(f"- 最も長い層 : {top_name} {fmt(top_value)}ms ({top_value * 100 / rt:.0f}%)")
+        l6 = layer_medians.get(LAYER_WAIT)
+        l5 = layer_medians.get(LAYER_CPU)
+        l2 = layer_medians.get(LAYER_BODY)
+        l3 = layer_medians.get(LAYER_AKKC)
+        clocks_min = []
+        clocks_max = []
+        for r in group:
+            c_min, c_max = _record_clock_during(r)
+            if c_min is not None:
+                clocks_min.append(c_min)
+            if c_max is not None:
+                clocks_max.append(c_max)
+        clock_min = median(clocks_min) if clocks_min else None
+        clock_max = median(clocks_max) if clocks_max else None
+        gap_text = ", ".join(f"{gap:g}s={fmt(median([r['rt_ms'] for r in items]))}ms"
+                             for gap, items in sorted(by_gap.items()))
+        long_slow = any(gap != short and median([r["rt_ms"] for r in items]) >= 2 * rt
+                        for gap, items in by_gap.items()) if rt else False
+        rule3 = False
+        if l6 is not None and rt and l6 >= rt * 0.5:
+            low_clock = clock_min is not None and clock_max and clock_min < clock_max / 2
+            if low_clock or long_slow:
+                lines.append(f"- 起床・低クロック (計測済みのホスト待機{l6 * 100 / rt:.0f}%) : "
+                             f"推論中のクロック{fmt(clock_min, 0)}-{fmt(clock_max, 0)}MHz、間隔ごとの1打鍵目{gap_text}")
+            else:
+                span_values = [layer_gpu_span(r) for r in group]
+                span_values = [v for v in span_values if v is not None]
+                lines.append(f"- GPUの実行または待ち (計測済みのホスト待機{l6 * 100 / rt:.0f}%) : "
+                             f"GPU区間{fmt(median(span_values)) if span_values else '-'}ms、"
+                             "実効帯域と演算の内訳は層の表を参照")
+        if device != "CPU" and l5 is not None and rt and l5 >= rt * 0.3:
+            rule3 = True
+            split_ms = _median_stage(group, "llama_cpu_split_ms")
+            builds = median([r.get("counters", {}).get("llama_graph_build_count", 0) or 0 for r in group])
+            reuses = median([r.get("counters", {}).get("llama_graph_reuse_count", 0) or 0 for r in group])
+            splits = median([r.get("counters", {}).get("llama_split_count", 0) or 0 for r in group])
+            cpu_splits = median([r.get("counters", {}).get("llama_cpu_split_count", 0) or 0 for r in group])
+            lines.append(f"- llama.cppのCPU側 (llama.cppのCPU側{l5 * 100 / rt:.0f}%) : "
+                         f"CPU split {fmt(split_ms)}ms、graph_build {fmt(builds, 0)}回、reuse {fmt(reuses, 0)}回、"
+                         f"split {fmt(splits, 0)}回、CPU splitの回数{fmt(cpu_splits, 0)}回 (内訳は補助表を参照)")
+        if rt and ((l2 is not None and l2 >= rt * 0.3) or (l3 is not None and l3 >= rt * 0.3)):
+            if l3 is not None and (l2 is None or l3 > l2):
+                layer_name, share = LAYER_AKKC, l3
+                stage_stats = [(label, _median_stage(group, key), False) for key, label in [
+                    ("akkc_dicdata_update_ms", "辞書の更新"), ("akkc_lattice_ms", "格子"),
+                    ("akkc_process_result_ms", "後処理")]]
+            else:
+                layer_name, share = LAYER_BODY, l2 or 0.0
+                stage_stats = [(label, *_median_l2_stage(group, key)) for key, label in [
+                    ("main_conversion_ms", "本体の変換 (AKKCの外)"),
+                    ("typo_correction_ms", "誤字訂正 (AKKCの外)"),
+                    ("learning_annotation_ms", "学習の注釈"),
+                    ("special_candidates_ms", "特殊な候補"),
+                    ("exact_match_ms", "完全一致"),
+                    ("commit_settle_ms", "確定の反映 (AKKCの外)"),
+                    ("user_dictionary_reload_ms", "辞書の再読込")]]
+            best_label, best_value, best_overlap = max(
+                stage_stats, key=lambda item: item[1] if item[1] is not None else float("-inf"))
+            best_text = f"{best_value:.3f}ms" if best_value is not None else "-ms"
+            if best_overlap:
+                best_text += " (参考・重複あり)"
+            lines.append(f"- 本体・辞書・格子・後処理 ({layer_name} {share * 100 / rt:.0f}%) : "
+                         f"最大の段階{best_label} {best_text}")
+        ratios = []
+        for gap, idle_items in by_gap.items():
+            c_group = [r for r in contention if r.get("device") == device and r.get("model") == model
+                       and r.get("gap") == gap]
+            if not c_group:
+                continue
+            c_med = median([r["rt_ms"] for r in c_group])
+            i_med = median([r["rt_ms"] for r in idle_items])
+            if c_med is not None and i_med:
+                ratios.append((c_med / i_med, gap, c_group))
+        if ratios:
+            best_ratio = max(ratios, key=lambda item: item[0])
+            if best_ratio[0] >= 2.0:
+                c_group = best_ratio[2]
+                cpu_ratio = median([r["sched_run_ms"] / r["server_ms"] for r in c_group
+                                    if r.get("sched_run_ms") is not None and r.get("server_ms")])
+                lines.append(f"- CPU競合 (間隔{best_ratio[1]:g}sでidleの{best_ratio[0]:.1f}倍) : "
+                             f"sched_run_ms / server_ms = {fmt(cpu_ratio, 2)}")
+        wait_values = [r.get("sched_wait_ms") for r in group if r.get("sched_wait_ms") is not None]
+        server_med = median([r["server_ms"] for r in group if r.get("server_ms") is not None])
+        if wait_values:
+            wait_med = median(wait_values)
+            if wait_med >= 2.0 or (server_med and wait_med >= server_med * 0.2):
+                pct = f" ({wait_med * 100 / server_med:.0f}%)" if server_med else ""
+                lines.append(f"- 実行待ち : sched_wait_msの中央値{fmt(wait_med)}ms{pct}")
+        offloaded = []
+        for s in ctx.sessions:
+            if s.model_label == model and s.device == device:
+                for entry in (s.analysis or {}).get("offloaded_layers", []):
+                    if (entry["offloaded"], entry["total"]) not in offloaded:
+                        offloaded.append((entry["offloaded"], entry["total"]))
+        # CPUのデバイスは全ての層がCPUに残るため、層の残りとCPU splitの手掛かりはGPUのみで出す
+        partial = [entry for entry in offloaded if entry[0] < entry[1]] if device != "CPU" else []
+        if partial:
+            lines.append("- 一部の層がCPUに残っている : " +
+                         ", ".join(f"offloaded {n}/{m} layers" for n, m in partial))
+        if device != "CPU" and not rule3 and not partial and rt:
+            cpu_splits = sum(r.get("counters", {}).get("llama_cpu_split_count", 0) or 0 for r in group)
+            split_ms = _median_stage(group, "llama_cpu_split_ms")
+            # 1打鍵ごとに数回出る小さなCPU splitは手掛かりにしない (しきい値は初期値)
+            if cpu_splits and split_ms is not None and split_ms >= rt * 0.1:
+                lines.append(f"- CPUで実行したsplitあり : {cpu_splits}回、"
+                             f"llama_cpu_split_ms {fmt(split_ms)}ms")
+        typo_cuts = sum(r.get("counters", {}).get("typo_budget_cut_count", 0) or 0 for r in group)
+        deadline_cuts = sum(r.get("counters", {}).get("zenzai_deadline_expired_count", 0) or 0 for r in group)
+        if typo_cuts or deadline_cuts:
+            lines.append(f"- 予算による打ち切り : 誤字訂正{typo_cuts}回、Zenzaiの期限{deadline_cuts}回")
+        bad = [r for r in group if layer_invalid_names(r) or layer_violations(r)]
+        if bad:
+            evidence = "; ".join(f"{r['session']}: {','.join(layer_violations(r)) or '負の層 ' + ','.join(sorted(layer_invalid_names(r)))}"
+                                 for r in bad[:5])
+            lines.append(f"- 計測の帰属の誤り : {evidence} (根拠: "
+                         f"{_format_layer_evidence(layer_table(bad[0]), LAYER_NAMES, unit='ms')})")
+        lines.append("")
+
+
 def report_idle(ctx, records, lines):
     """@brief 止めた後の1打鍵目の結果を追加する"""
     idle = [r for r in records if r.get("test") == "idle" and r.get("phase") == "first"]
@@ -2127,7 +3402,7 @@ def report_idle(ctx, records, lines):
 
 def report_startup(ctx, records, lines):
     """@brief 起動直後の結果を追加する"""
-    startup = [r for r in records if r.get("test") == "startup"]
+    startup = [r for r in records if r.get("test") == "startup" and r.get("phase") != "convert"]
     if not startup:
         return
     lines += ["## 起動直後 (設定の適用とサーバ内のウォームアップの後の打鍵)", "",
@@ -2148,7 +3423,7 @@ def report_startup(ctx, records, lines):
                      f"{sum(r['fusion_tests'] for r in group)} |")
     lines.append("")
     for s in ctx.sessions:
-        if not any(r.get("test") == "startup" for r in s.records):
+        if not any(r.get("test") == "startup" and r.get("phase") != "convert" for r in s.records):
             continue
         text = f"- {s.name} : 設定の適用 {fmt(s.configure_ms, 0)}ms"
         if s.device != "CPU" and s.stats_supported is not None:
@@ -2162,15 +3437,16 @@ def report_startup(ctx, records, lines):
 
 def report_commit(ctx, records, lines):
     """@brief 確定直後の1打鍵目の結果を追加する"""
-    commit = [r for r in records if r.get("test") == "commit" and r.get("index") == 0 and r.get("after")]
+    commit = [r for r in records if r.get("test") == "commit" and r.get("index") == 0 and r.get("after")
+              and r.get("phase") != "convert"]
     if not commit:
         return
     lines += ["## 確定直後の1打鍵目", "",
               "2番目の候補と先頭候補 (対照) で交互に確定し、確定の直後の1打鍵目を比べます。  ",
               "Nagamochiは2番目の候補の確定で訂正履歴を保存するため、保存の有無で分けます。  ", "",
               "| 構成 | 直前の確定 | 件数 | input_char 往復の中央値 / 最大 [ms] | "
-              "input_char サーバ内の中央値 [ms] | 1打鍵の往復の中央値 [ms] |",
-              "|:---|:---|---:|---:|---:|---:|"]
+              "input_charサーバ内の中央値[ms] | 1打鍵の往復の中央値[ms] | 確定の反映[ms] |",
+              "|:---|:---|---:|---:|---:|---:|---:|"]
     kinds = [("2番目の候補 (訂正履歴を保存)", lambda r: r["after"] == "second" and r.get("correction_recorded")),
              ("2番目の候補", lambda r: r["after"] == "second" and not r.get("correction_recorded")),
              ("先頭候補 (対照)", lambda r: r["after"] == "top")]
@@ -2180,9 +3456,11 @@ def report_commit(ctx, records, lines):
             if not group:
                 continue
             values = [r["rt_input_ms"] for r in group]
+            settle = [stage_total_or_none(r, "commit_settle_ms") for r in group]
+            settle = [v for v in settle if v is not None]
             lines.append(f"| {name} | {kind} | {len(group)} | {fmt(median(values))} / {fmt(max(values))} | "
                          f"{fmt(median([r['server_input_ms'] for r in group if r['server_input_ms'] is not None]))} | "
-                         f"{fmt(median([r['rt_ms'] for r in group]))} |")
+                         f"{fmt(median([r['rt_ms'] for r in group]))} | {fmt(median(settle)) if settle else '-'} |")
     lines.append("")
 
 
@@ -2212,9 +3490,45 @@ def report_slow(ctx, lines):
     lines.append("")
 
 
+def report_contention(ctx, records, lines):
+    """@brief CPU競合の試験の結果と、同じ間隔のidleとの比を追加する"""
+    contention = [r for r in records if r.get("test") == "contention" and r.get("phase") == "first"]
+    if not contention:
+        return
+    idle = [r for r in records if r.get("test") == "idle" and r.get("phase") == "first" and valid_idle(r)
+            and "+" not in r["session"]]
+    lines += ["## CPU競合 (CPUを使い切った状態での止めた後の1打鍵目)", "",
+              "同じモデル・デバイス・間隔の通常 (idle) の中央値との比を出します。  ",
+              "「実行待ち」はschedstatのrun_delay、「CPU/サーバ」はsched_run_ms / server_ms (待機スレッドの空回りの目安) です。  ", ""]
+    if ctx.sched_wait_unsupported:
+        lines += ["- このカーネルはschedstatのrun_delayに対応していないため、実行待ちは`-`と表示します。  ", ""]
+    lines += ["| 構成 | 止めた時間[s] | 競合p50 / 最大[ms] | idle p50 [ms] | 比 | 実行待ちp50 [ms] | CPU/サーバ |",
+              "|:---|---:|---:|---:|---:|---:|---:|"]
+    groups = collections.OrderedDict()
+    for r in contention:
+        groups.setdefault((r["device"], r["model"], r["gap"]), []).append(r)
+    for (device, model, gap), group in groups.items():
+        c_vals = [r["rt_ms"] for r in group]
+        i_vals = [r["rt_ms"] for r in idle
+                  if r["device"] == device and r["model"] == model and r["gap"] == gap]
+        c_med = median(c_vals)
+        i_med = median(i_vals)
+        ratio = (c_med / i_med) if (c_med is not None and i_med) else None
+        wait_vals = [r["sched_wait_ms"] for r in group if r.get("sched_wait_ms") is not None]
+        cpu_ratios = [r["sched_run_ms"] / r["server_ms"] for r in group
+                      if r.get("sched_run_ms") is not None and r.get("server_ms")]
+        lines.append(
+            f"| {device} / {model} | {gap:g} | {fmt(c_med)} / {fmt(max(c_vals) if c_vals else None)} | "
+            f"{fmt(i_med)} | {fmt(ratio, 2) + '倍' if ratio is not None else '-'} | "
+            f"{fmt(median(wait_vals))} | {fmt(median(cpu_ratios), 2)} |")
+    lines.append("")
+
+
 def report_counters(ctx, lines):
     """@brief AzooKeyKanaKanjiConverterのフォークの計測値 (セッションの合計) を追加する"""
-    sessions = [s for s in ctx.sessions if s.records and "+" not in s.name]
+    sessions = [s for s in ctx.sessions if any(r.get("phase") != "convert" for r in s.records)
+                and "+" not in s.name and s.variant != "contention"
+                and not any(r.get("test") == "contention" for r in s.records)]
     if not sessions:
         return
     lines += ["## 変換エンジンの計測値 (セッションの合計)", "",
@@ -2224,17 +3538,18 @@ def report_counters(ctx, lines):
               " | キャッシュ [%] | 推論 [ms] | ドラフト [ms] | 語彙の走査 [ms] | rich logits [ms] |",
               "|:---|---:|" + "---:|" * len(COUNTER_KEYS) + ":---|---:|---:|---:|---:|"]
     for s in sessions:
+        records = [r for r in s.records if r.get("phase") != "convert"]
         cache = []
         for prefix, _ in CACHE_KEYS:
-            hit = counter_sum(s.records, prefix + "_hit")
-            miss = counter_sum(s.records, prefix + "_miss")
+            hit = counter_sum(records, prefix + "_hit")
+            miss = counter_sum(records, prefix + "_miss")
             cache.append(f"{hit * 100 / (hit + miss):.0f}" if hit + miss else "-")
-        lines.append(f"| {s.name} | {len(s.records)} | " +
-                     " | ".join(str(counter_sum(s.records, key)) for key, _ in COUNTER_KEYS) +
-                     f" | {' / '.join(cache)} | {fmt(stage_sum(s.records, 'zenzai_inference_ms'), 0)} | "
-                     f"{fmt(stage_sum(s.records, 'zenzai_draft_ms'), 0)} | "
-                     f"{fmt(stage_sum(s.records, 'zenzai_vocab_scan_ms'), 0)} | "
-                     f"{fmt(stage_sum(s.records, 'zenzai_rich_inference_ms'), 0)} |")
+        lines.append(f"| {s.name} | {len(records)} | " +
+                     " | ".join(str(counter_sum(records, key)) for key, _ in COUNTER_KEYS) +
+                     f" | {' / '.join(cache)} | {fmt(stage_sum(records, 'zenzai_inference_ms'), 0)} | "
+                     f"{fmt(stage_sum(records, 'zenzai_draft_ms'), 0)} | "
+                     f"{fmt(stage_sum(records, 'zenzai_vocab_scan_ms'), 0)} | "
+                     f"{fmt(stage_sum(records, 'zenzai_rich_inference_ms'), 0)} |")
     lines.append("")
 
 
@@ -2283,7 +3598,8 @@ def report_mismatches(ctx, lines):
     if examples:
         lines += ["", "| 構成 | 読み | CPU | GPU |", "|:---|:---|:---|:---|"]
         for model, device, (reading, cpu, gpu) in examples[:MISMATCH_EXAMPLES]:
-            lines.append(f"| {device} / {model} | {reading} | {cpu} | {gpu} |")
+            text = reading if isinstance(reading, str) else f"{reading[0]} (左: {reading[1]} / 右: {reading[2]})"
+            lines.append(f"| {device} / {model} | {text} | {cpu} | {gpu} |")
     lines.append("")
 
 
@@ -2370,6 +3686,11 @@ def report_sessions(ctx, failures, lines):
             notes.append(f"グラフの分割数 {s.analysis['splits_max']} (通常は{NORMAL_GPU_SPLITS}。"
                          "GPUで動作しない演算がある)")
         notes += s.analysis["problems"]
+        if s.hwmon_end:
+            hw = " ".join(f"{v}{u}" for v, u in ((s.hwmon_end.get("power_w"), "W"),
+                                                 (s.hwmon_end.get("temp_c"), "℃")) if v is not None)
+            if hw:
+                notes.append(f"終了時の温度・電力{hw}")
         lines.append(f"- {s.name} (環境変数: {env_text}) : {'; '.join(notes) or '問題なし'}  ")
     for message in failures:
         lines.append(f"- 失敗 : {message}  ")
@@ -2395,6 +3716,7 @@ def build_report(ctx, state, failures, started):
                  f"perf ({'使用' if ctx.perf else ctx.perf_reason})  ")
     lines.append("")
     records = [r for s in ctx.sessions for r in s.records]
+    report_hints(ctx, records, lines)
     report_summary(ctx, lines)
     lines += ["## 環境", "", "| 項目 | 値 |", "|:---|:---|"]
     for name, value in ctx.environment_rows:
@@ -2409,9 +3731,11 @@ def build_report(ctx, state, failures, started):
     report_devices(ctx, state, lines)
     report_abnormal(ctx, state, lines)
     report_idle(ctx, records, lines)
+    report_contention(ctx, records, lines)
     report_startup(ctx, records, lines)
     report_commit(ctx, records, lines)
     report_slow(ctx, lines)
+    report_layers(ctx, records, lines)
     report_mismatches(ctx, lines)
     report_counters(ctx, lines)
     report_gpu_ops(ctx, lines)
@@ -2481,6 +3805,12 @@ def estimate_sessions(ctx, device, pools, gaps, repeats):
         plan.append(("perf", idle_sec / repeats))
     if "commit" in ctx.tests:
         plan.append(("commit", typing(pools["commit"][:count]) + count * 0.3))
+    if "contention" in ctx.tests:
+        contention_gaps = gaps[:2]
+        contention_sec = (sum(contention_gaps) * repeats
+                          + len(contention_gaps) * repeats * 6 * interval
+                          + typing(pools["idle"][:2]))
+        plan.append(("contention", contention_sec))
     return [(kind, sec + SESSION_OVERHEAD_SEC) for kind, sec in plan]
 
 
@@ -2494,11 +3824,13 @@ def run_session(ctx, kind, device, label, model_path, cache_env, estimate, pools
         "keepalive": f"{base} / 止めた後の1打鍵目 + keepalive",
         "perf": f"{base} / 止めた後の1打鍵目 + 演算時間の計測",
         "commit": f"{base} / 確定直後",
+        "contention": f"{base} / CPU競合",
         "fusion": f"{base} / 融合OFFの照合",
     }
     extra = {"keepalive": KEEPALIVE_ENV, "perf": GPU_PERF_ENV, "fusion": FUSION_OFF_ENV}.get(kind, {})
-    session = Session(ctx, names[kind], device, label, model_path, dict(cache_env, **extra), estimate,
-                      "fusion_off" if kind == "fusion" else "")
+    variant = "fusion_off" if kind == "fusion" else ("contention" if kind == "contention" else "")
+    session = Session(ctx, names[kind], device, label, model_path, dict(cache_env, **extra), estimate, variant)
+    session.kind = kind
     try:
         session.configure(learning=kind == "commit")
         if kind in ("startup", "fusion"):
@@ -2517,6 +3849,8 @@ def run_session(ctx, kind, device, label, model_path, cache_env, estimate, pools
             run_idle(session, pools["idle"], gaps, 1, False)
         elif kind == "commit":
             run_commit(session, pools["commit"], QUICK_COMMIT_READINGS if ctx.args.quick else COMMIT_READINGS)
+        elif kind == "contention":
+            run_contention(session, pools["idle"], gaps, repeats)
     finally:
         session.stop()
     return session
@@ -2554,13 +3888,49 @@ def kernel_log(ctx, since_epoch):
     ctx.kernel_lines, ctx.kernel_reason = read_kernel_log(since_epoch)
 
 
+def finals_json(finals):
+    """@brief先頭候補の辞書を生データ用の一覧に直す"""
+    items = []
+    for key, text in finals.items():
+        if isinstance(key, tuple):
+            reading, left, right = key
+            items.append({"reading": reading, "left": left, "right": right, "text": text})
+        else:
+            items.append({"reading": key, "text": text})
+    return items
+
+
 def write_outputs(ctx, state, failures, started):
     """@brief レポート (Markdown) と生データ (.json.gz) を書き出し、両方のパスを返す"""
+    apply_sched_wait_support(ctx)
     for s in ctx.sessions:
         for r in s.records:
             clock = (r.get("gpu") or {}).get("clock_mhz")
             if clock:
                 ctx.observed_max_clock[s.device] = max(ctx.observed_max_clock.get(s.device, 0), clock)
+    offloaded = []
+    timestamps = []
+    for s in ctx.sessions:
+        for entry in s.analysis.get("offloaded_layers", []):
+            if entry not in offloaded:
+                offloaded.append(entry)
+        for entry in s.analysis.get("vk_timestamp", []):
+            if entry not in timestamps:
+                timestamps.append(entry)
+    names = {name for name, _ in ctx.environment_rows}
+    if "offloaded_layers" not in names:
+        ctx.environment_rows.append(("offloaded_layers", "; ".join(
+            f"offloaded {e['offloaded']}/{e['total']} layers" for e in offloaded) or "-"))
+    if "vk_timestamp" not in names:
+        ctx.environment_rows.append(("vk_timestamp", "; ".join(
+            f"{e['device']} queue_family={e['queue_family']} valid_bits={e['valid_bits']} "
+            f"period={e['period']:g} gpu_spans={e['gpu_spans']}" for e in timestamps) or "-"))
+    if "gguf" not in names:
+        ctx.environment_rows.append(("gguf", "; ".join(
+            f"{label}: " + (f"file_type={g.get('file_type')} arch={g.get('architecture')} "
+                            f"tied_output={g.get('tied_output')} token_embd_bytes={g.get('token_embd_bytes')}"
+                            if g else "不明")
+            for label, g in ctx.gguf.items()) or "-"))
     report = nc.sanitize_text(build_report(ctx, state, failures, started))
     output = os.path.expanduser(ctx.args.output)
     if ctx.args.label:
@@ -2571,13 +3941,16 @@ def write_outputs(ctx, state, failures, started):
     data = {
         "commit": nc.git_short_commit(), "server_version": ctx.server_version, "args": public_args(ctx.args),
         "interrupted": ctx.interrupted, "state": state, "failures": failures, "environment": ctx.environment_rows,
+        "sched_schedstats": ctx.sched_schedstats, "sched_wait_unsupported": ctx.sched_wait_unsupported,
+        "gguf": ctx.gguf,
         "devices": ctx.device_info, "probe": {"details": ctx.probe_details, "lines": ctx.probe_lines},
         "kernel": {"lines": ctx.kernel_lines, "reason": ctx.kernel_reason},
         "mismatches": [{"model": m, "device": d, **info} for (m, d), info in ctx.mismatches.items()],
         "sessions": [{"name": s.name, "device": s.device, "model": s.model_label, "env": s.env,
                       "problems": s.problems, "failure": s.failure, "timed_out": s.timed_out,
                       "exit_code": s.exit_code, "crash_record": s.crash_record, "log_tail": s.log_tail,
-                      "stats_supported": s.stats_supported,
+                      "stats_supported": s.stats_supported, "hwmon_end": s.hwmon_end,
+                      "finals": finals_json(s.finals),
                       "analysis": {**s.analysis, "ops": dict(s.analysis["ops"].most_common(30)),
                                    "op_counts": dict(s.analysis["op_counts"])}} for s in ctx.sessions],
         "records": [r for s in ctx.sessions for r in s.records],
@@ -2665,12 +4038,16 @@ def run_main(args):
         pools = allocate_readings(readings, args.quick)
         gaps = QUICK_GAPS if args.quick else GAPS
         repeats = QUICK_REPEATS if args.quick else REPEATS
-        ctx.tests = args.only or ["startup", "idle", "commit"]
+        ctx.tests = args.only or ["startup", "idle", "commit", "contention"]
+        ctx.sched_schedstats = (read_text("/proc/sys/kernel/sched_schedstats") or "").strip() or None
+        ctx.gguf = {label: nc.read_gguf_summary(path) for label, path in models}
         devices_text = ", ".join(gpu_label(d, ctx.device_info.get(d)) for d in ["CPU"] + list(ctx.device_info))
         ctx.environment_rows, ctx.environment_warnings = nc.collect_environment(
             server_path, devices_text, bool(ctx.probe_details.get("fallback")))
         ctx.environment_rows.append(("診断したデバイス", ", ".join(gpu_label(d, ctx.device_info.get(d)) for d in devices)))
         ctx.environment_rows.append(("診断したモデル", ", ".join(label for label, _ in models)))
+        ctx.environment_rows.append(("sched_schedstats",
+                                     ctx.sched_schedstats if ctx.sched_schedstats is not None else "不明"))
         tools = tool_status()
         ctx.environment_rows.append(("道具", ", ".join(
             f"{k}={v or '無'}" if k in ("perf_event_paranoid", "ptrace_scope") else f"{k}={'有' if v else '無'}"
@@ -2735,6 +4112,7 @@ def run_main(args):
         return 130
     finally:
         ctx.procs.stop()
+        ctx.gpu_clock.stop()
         if ctx.power:
             ctx.power.stop()
         if ctx.nvml:
@@ -2884,6 +4262,23 @@ def follow_main(args):
     return 0
 
 
+FOLLOW_LAYER_COLUMNS = [LAYER_BODY, LAYER_AKKC, LAYER_NEURAL, LAYER_CPU, LAYER_WAIT]
+
+
+def follow_layer_record(event):
+    """@brief followの1イベントを、層の計算に使用する記録の形に直す"""
+    total = event.get("total_ms")
+    return {
+        "session": event.get("type", "?"),
+        "phase": "convert",
+        "stages": event.get("stages") or {}, "counters": event.get("counters") or {},
+        "input_stages": {}, "input_counters": {},
+        "zenzai": event.get("zenzai"),
+        "rt_input_ms": 0.0, "rt_candidates_ms": total or 0.0, "rt_ms": total or 0.0,
+        "server_input_ms": 0.0, "server_candidates_ms": total, "server_ms": total,
+    }
+
+
 def build_follow_report(events, gpu_states, power, target):
     """@brief followのレポートを組み立てる"""
     commit = nc.git_short_commit()
@@ -2893,14 +4288,38 @@ def build_follow_report(events, gpu_states, power, target):
              f"- 設定のGPUのPCI : {target or '不明'}  ",
              "- 証跡には入力した文字列は含まれません。", ""]
     by_type = collections.defaultdict(list)
+    by_type_records = collections.defaultdict(list)
+    all_records = []
     for item in events:
-        by_type[item["event"].get("type", "?")].append(item["event"].get("total_ms") or 0.0)
+        event = item["event"]
+        kind = event.get("type", "?")
+        by_type[kind].append(event.get("total_ms") or 0.0)
+        rec = follow_layer_record(event)
+        by_type_records[kind].append(rec)
+        all_records.append(rec)
     lines += ["## 要求の種類ごとの所要時間 (サーバ内) [ms]", "", "| 種類 | 件数 | p50 | p90 | p99 | 最大 |",
               "|:---|---:|---:|---:|---:|---:|"]
     for kind, values in sorted(by_type.items(), key=lambda x: -len(x[1])):
         lines.append(f"| {kind} | {len(values)} | {fmt(nc.percentile(values, 0.5))} | {fmt(nc.percentile(values, 0.9))} | "
                      f"{fmt(nc.percentile(values, 0.99))} | {fmt(max(values))} |")
     lines.append("")
+    lines += ["## 層ごとの時間 (サーバ内) [ms]", "",
+              "通信・起床 (L1) を除く5つの層です。層の表は、サーバの証跡の1要求ごとの記録から計算します。  ",
+              "負の値は丸めず、検査に違反した層は「不正」と表示します。  ",
+              "「AKKCニューラル制御」には、ニューラル変換がOFFの場合の「AKKCその他」を含みます。  ",
+              "「-」は計測できなかったことを表し、0とは異なります。  ",
+              "「GPU区間」はGPUのタイムスタンプによる参考値で、他の層と重なるため合計には含めません。  ", "",
+              "| 種類 | 件数 | 合計[ms] | " + " | ".join(FOLLOW_LAYER_COLUMNS) + " | GPU区間 (参考) |",
+              "|:---|---:|---:|" + "---:|" * len(FOLLOW_LAYER_COLUMNS) + "---:|"]
+    for kind, values in sorted(by_type.items(), key=lambda x: -len(x[1])):
+        typed_records = by_type_records[kind]
+        cells = [_layer_row(typed_records, name) for name in FOLLOW_LAYER_COLUMNS]
+        spans = [layer_gpu_span(rec) for rec in typed_records]
+        spans = [v for v in spans if v is not None]
+        lines.append(f"| {kind} | {len(values)} | {fmt(median(values))} | " + " | ".join(cells) +
+                     f" | {fmt(median(spans)) if spans else '-'} |")
+    lines.append("")
+    lines += _format_layer_violations(all_records, FOLLOW_LAYER_COLUMNS)
     buckets = [(0, 0.5), (0.5, 2), (2, 5), (5, 15), (15, float("inf"))]
     rows = collections.defaultdict(list)
     previous = None
@@ -2923,11 +4342,16 @@ def build_follow_report(events, gpu_states, power, target):
         lines.append(f"| {label} | {len(values)} | {fmt(nc.percentile(values, 0.5) if values else None)} | "
                      f"{fmt(nc.percentile(values, 0.9) if values else None)} | {fmt(max(values) if values else None)} |")
     lines.append("")
-    lines += ["## 遅かった20件", "", "| 時刻 | 種類 | サーバ内 [ms] | 候補生成 [ms] | 推論 [ms] | 直前からの間隔 [s] | 電源 | GPU |",
-              "|:---|:---|---:|---:|---:|---:|:---|:---|"]
+    lines += ["## 遅かった20件", "",
+              "| 時刻 | 種類 | サーバ内[ms] | 候補生成[ms] | 推論[ms] | " +
+              " | ".join(FOLLOW_LAYER_COLUMNS) + " | GPU区間 (参考) | 直前からの間隔[s] | 電源 | GPU |",
+              "|:---|:---|---:|---:|---:|" + "---:|" * len(FOLLOW_LAYER_COLUMNS) + "---:|---:|:---|:---|"]
     for item, gap in sorted(annotated, key=lambda x: -(x[0]["event"].get("total_ms") or 0.0))[:20]:
         event = item["event"]
         stages = event.get("stages", {})
+        rec = follow_layer_record(event)
+        span = layer_gpu_span(rec)
+        layer_cells = [_layer_row([rec], name) for name in FOLLOW_LAYER_COLUMNS]
         window = power.window(item["t"] - (gap or 0.1), item["t"])
         power_text = " ".join(f"{bdf[-7:]}:{v['before']}{'(停止' + str(v['suspended_ms']) + 'ms)' if v['suspended_ms'] else ''}"
                               for bdf, v in window.items())
@@ -2942,7 +4366,8 @@ def build_follow_report(events, gpu_states, power, target):
             texts.append(text.strip())
         lines.append(f"| {datetime.datetime.fromtimestamp(item['wall']):%H:%M:%S} | {event.get('type')} | "
                      f"{fmt(event.get('total_ms'))} | {fmt(stages.get('candidate_generation_ms'))} | "
-                     f"{fmt(stages.get('zenzai_inference_ms'))} | {fmt(gap, 2)} | {power_text} | "
+                     f"{fmt(stages.get('zenzai_inference_ms'))} | " + " | ".join(layer_cells) +
+                     f" | {fmt(span)} | {fmt(gap, 2)} | {power_text} | "
                      f"{' '.join(dict.fromkeys(texts))} |")
     lines += ["", "引っ掛かりを感じた時刻があれば、このファイルと一緒に Issue に書き添えてください。", ""]
     return "\n".join(lines)
@@ -2960,7 +4385,8 @@ def main():
     run.add_argument("--devices", help="測るデバイス (例: CPU,Vulkan0。既定はCPUと全てのGPU / iGPU)")
     run.add_argument("--readings", default=os.path.join(HERE, "readings.tsv"), help="読みのファイル")
     run.add_argument("--label", help="レポートの名前に付けるラベル")
-    run.add_argument("--only", action="append", choices=["startup", "idle", "commit"], help="試験を絞る (複数指定可)")
+    run.add_argument("--only", action="append", choices=["startup", "idle", "commit", "contention"],
+                     help="試験を絞る (複数指定可)")
     run.add_argument("--quick", action="store_true", help="短い診断 (読み・止める時間・回数を減らす)")
     run.add_argument("--output", default="~/hazkey-neural-diagnose.md", help="レポートの出力先")
     run.add_argument("--no-perf", action="store_true", help="perf を使用しない")

@@ -1,183 +1,199 @@
+# hazkey-serverのパッチと依存
+
+> 変換エンジンのフォーク (AzooKeyKanaKanjiConverter：AKKC) とllama.cppランタイムのフォークの固定先、ビルド時のパッチ、更新手順をまとめます。  
+
+<br>
+
 ## 概要
 
-このディレクトリは、ビルド時にコンバータ (AzooKeyKanaKanjiConverter) のチェックアウトへ当てるパッチと、その履歴を管理します。  
-現役のパッチは0003の1つだけです。  
-0001と0004〜0007はコンバータフォークの、0002はllama.cppフォークの通常のコミットへ移し、パッチファイルを廃止しました。  
+このディレクトリは、ビルド時に変換エンジンのチェックアウトへ適用するパッチと、その履歴を管理します。  
+現役のパッチは0003のみです。  
+
+0001と0004〜0007は変換エンジンのフォークへ、0002はllama.cppランタイムのフォークへ、通常のコミットとして移しました。  
+これらのパッチファイルは廃止しています。  
+
+<br>
 
 ## 現在のピン
 
 | 依存 | リポジトリ・ブランチ | commit | 備考 |
 |---|---|---|---|
-| llama.cpp (サブモジュール`hazkey-server/llama.cpp`) | presire/llama.cpp、ブランチhazkey | e5fd9d0 | 2026-12に上流94c8dd33をマージ (297f5c1) し、VulkanのGPUのスリープ防止を実行時に切り替える変更を追加。共有ライブラリのsonameは.so.1 (`libllama.so.1`など) |
-| コンバータ | presire/AzooKeyKanaKanjiConverter、ブランチhazkey | 5e126ad | 同梱の`llama.h`を再同期し、VulkanのGPUのスリープ防止の切替setGGMLVulkanKeepalive(device:seconds:)を追加。固定先は`hazkey-server/Package.resolved` |
+| llama.cppランタイムのフォーク<br>(サブモジュール`hazkey-server/llama.cpp`) | presire/llama.cpp<br>hazkeyブランチ | 47b0b9b | 共有ライブラリのsonameは.so.1 (`libllama.so.1`等) |
+| 変換エンジンのフォーク | presire/AzooKeyKanaKanjiConverter<br>hazkeyブランチ | 6728676 | 固定先は`hazkey-server/Package.resolved` |
 
-- コンバータフォークの公開先は<https://github.com/presire/AzooKeyKanaKanjiConverter>です。  
-- `hazkey-server/Package.swift`がこのURLのブランチhazkeyを直接解決します。ローカルの`/tmp`クローンはビルドにも解決にも不要です。  
-- 常駐の非スピンCPU ggmlスレッドプールは、パッチではなくフォークのコミット (07eb1bc、71181e8、39854fe) と上流ad714feのマージで実装済みです。  
-- コンバータはCPUコンテキストでだけプールを取得し、互換性のあるコンテキスト間で再利用し、コンテキストの破棄時に最後のリースを解放します。  
+- `hazkey-server/Package.swift`は、<https://github.com/presire/AzooKeyKanaKanjiConverter>のhazkeyブランチを直接解決します。  
+- 各フォークに加えた変更は、各フォークのコミット履歴と後述の「ヘッダの再同期の履歴」を参照してください。  
+
+<br>
 
 ## パッチ一覧
 
 | 番号 | ファイル | 状態 | 内容 | 移行先・理由 |
 |---|---|---|---|---|
-| 0001 | `0001-zenzai-pin-vulkan-icd.patch` | 廃止 | マルチGPU環境のSIGILLを緩和するため、ggml_backend_load_all()の前に単一のVulkan ICDを固定する (hazkey issue #29: <https://github.com/7ka-Hiira/hazkey/issues/29>) | コンバータフォークの723e43d。`ZenzContext.swift`内のpinVulkanICDIfNeeded()を、ZenzBackend.initializeIfNeeded()からllama_backend_init()の前に呼ぶ |
-| 0002 | 記録なし | 廃止 (以前に廃止) | GGML_VULKAN_SHADER_MAX_PARALLEL環境変数への対応 | llama.cppフォークのコミット「hazkey: restore GGML_VULKAN_SHADER_MAX_PARALLEL env-var support」。パッチファイルはコミットc352b6fで削除 |
-| 0003 | `0003-fix-standalone-unit-japanese-number.patch` | 現役 | 単独の数詞単位の読み (じゅう・ひゃく・せんなど) が、暗黙の「1」処理の前に拒否されず、parseTokens()に届くようにする。対象は`Sources/KanaKanjiConverterModule/DictionaryManagement/JapaneseNumber.swift` | ビルド時に適用する (後述)。対象ファイルが安定していてクリーンに適用でき、フォークへ折り込む必然性がまだないため残している |
-| 0004 | `0004-zenzai-inference-timer.patch` | 廃止 | get_logitsの周囲に、環境変数でゲートされるZenzInferencePerfアキュムレータを追加する | 0001と同じ723e43d |
-| 0005 | `0005-zenzai-llama-memory-api.patch` | 廃止 | 削除されたKVキャッシュAPIからllama.cppのllama_memory_\*APIへ移行し、ベンダリング済みヘッダ6件をリフレッシュする | 2つに分割。903cf04 (ヘッダ・modulemap部分) と5c2ad77 (`ZenzContext.swift`と`llama-mock.swift`の呼び出しサイト移行) |
-| 0006 | `0006-zenzai-preserve-user-dictionary.patch` | 廃止 (2026-09-08) | review()が同じfixRequiredまたはwholeResult制約を2回受けたとき、ignoreMemoryAndUserDictionaryを有効にせず既存のギブアップ経路をたどり、.isFromUserDictionaryを含む候補を保持する (.isLearnedだけの候補は既存のリトライのまま) | コンバータフォークの2cef753。上流ad714fe (#357、accepted-prediction prefix constraint) が`zenzai.swift`のnormalizedZenzConstraint()の呼び出しサイトを変え、適用コンテキストが壊れたため廃止。cfebb64でad714feをマージする際に焼き込み済み |
-| 0007 | `0007-jinen-qwen3-support.patch` | 廃止 | karukanのjinen-v2 GGUF (`togatogah/jinen-v2-small.gguf`、`jinen-v2-xsmall.gguf`、arch qwen3) をZenzai経路で動かす最小修正。general.architectureがqwen3のときだけ、NFKC正規化・BOS無効化・条件/右文脈/alignmentフィールドの抑止・NFKC空間での候補比較を有効にする。既存のzenz (GPT-2系) の前処理・BOS・条件トークンの動作は変えない | コンバータフォークの2cb1bad |
+| 0001 | `0001-zenzai-pin-vulkan-icd.patch` | 廃止 | マルチGPU環境のSIGILL<br>([hazkey issue #29](https://github.com/7ka-Hiira/hazkey/issues/29)) を緩和するため、<br>ggml_backend_load_all()の前に単一のVulkan ICDを固定する。 | 変換エンジンフォークの723e43d<br>ZenzBackend.initializeIfNeeded()が、<br>llama_backend_init()の前にpinVulkanICDIfNeeded()を呼ぶ。<br>現在の主な対策ではない (後述の「受け入れゲート」を参照) |
+| 0002 | 記録なし | 廃止 | GGML_VULKAN_SHADER_MAX_PARALLEL環境変数への対応 | llama.cppランタイムのコミット「hazkey: restore GGML_VULKAN_SHADER_MAX_PARALLEL env-var support」<br>パッチファイルはc352b6fで削除 |
+| 0003 | `0003-fix-standalone-unit-japanese-number.patch` | 現役 | 単独の数詞の単位の読み (じゅう・ひゃく・せん等) を、暗黙の「1」の処理の前に拒否せず、parseTokens()へ届ける<br>対象は`Sources/KanaKanjiConverterModule/DictionaryManagement/JapaneseNumber.swift` | ビルド時に適用する (後述)<br>対象のファイルが安定していて、クリーンに適用できるため残している |
+| 0004 | `0004-zenzai-inference-timer.patch` | 廃止 | get_logitsの周囲に、環境変数で有効にするZenzInferencePerfの集計を追加する | 0001と同じ723e43d |
+| 0005 | `0005-zenzai-llama-memory-api.patch` | 廃止 | 削除されたKVキャッシュのAPIから、llama_memory_\*のAPIへ移行し、同梱のヘッダ6件を更新する | 次の2つに分割<br>903cf04 (ヘッダとmodulemap)<br>5c2ad77 (`ZenzContext.swift`と`llama-mock.swift`の呼び出し箇所) |
+| 0006 | `0006-zenzai-preserve-user-dictionary.patch` | 廃止 (2026-09-08) | review()が同じfixRequiredまたはwholeResultの制約を2回受けた時、ignoreMemoryAndUserDictionaryを有効にせず、既存のギブアップの経路をたどる<br>.isFromUserDictionaryを含む候補を保持する (.isLearnedのみの候補は、既存の再試行のまま) | 変換エンジンのフォークの2cef753<br>上流ad714fe (#357) が`zenzai.swift`のnormalizedZenzConstraint()の呼び出し箇所を変え、適用できなくなったため廃止<br>cfebb64でad714feをマージする際に取り込み済み |
+| 0007 | `0007-jinen-qwen3-support.patch` | 廃止 | karukanのjinen-v2のGGUF (`togatogah/jinen-v2-small.gguf`、`jinen-v2-xsmall.gguf`、arch qwen3) を、Zenzaiの経路で動かす最小の修正<br>general.architectureがqwen3の時のみ、NFKC正規化・BOSの無効化・条件/右文脈/alignmentのフィールドの抑止・NFKCの空間での候補比較を有効にする<br>既存のzenz (GPT-2系) の動作は変えない | 変換エンジンのフォークの2cb1bad |
 
-廃止したパッチの適用ブロックは、`hazkey-server/build_swift.cmake`と`.github/workflows/test.yml`から削除済みです。  
-どのワークフローファイルも、0001・0004・0005・0006をもう参照していません。  
+<br>
 
 ## フォークへ移した理由
 
-- 0001・0004・0005は、上流が既に2度リファクタリングしていたコンバータのファイル (`ZenzContext.swift`、ベンダリング済みのllama.cppヘッダ) に触れていました。適用サイトの前提が壊れ、繰り返しのメンテナンスが必要になりました。  
-- 0006は、2026-09-08に上流ad714feがnormalizedZenzConstraint()の呼び出しサイトをリファクタリングし、コンテキストが壊れたため移しました。  
-- 移した修正はすべて、presire/AzooKeyKanaKanjiConverterのブランチhazkey上の通常のコミットです。`hazkey-server/Package.swift`が直接依存するので、ビルド時に適用するものは残っていません。  
-- 0003だけは、対象ファイルが安定していてパッチが今もクリーンに適用できるため、ビルド時適用パッチとして残しています。フォークに同等の修正が入ったら0003を廃止し、このファイルへ記録します。  
+- 0001・0004・0005は、上流が2度リファクタリングしたファイル (`ZenzContext.swift`、同梱のllama.cppのヘッダ) に触れていました。  
+  適用箇所の前提が崩れ、繰り返し保守が必要になったため、フォークへ移しました。  
+- 0006は、上流ad714feの変更により適用できなくなったため、フォークへ移しました。  
+- 移した修正は全て、presire/AzooKeyKanaKanjiConverterのhazkeyブランチ上の通常のコミットです。  
+  `hazkey-server/Package.swift`がこのブランチへ直接依存するため、ビルド時に適用するものは残っていません。  
+- 0003は、フォークに同等の修正が入った時に廃止して、このファイルへ記録します。  
 
-### 主なフォークコミット
-
-hazkey-converter-fork-update計画で、0001・0004・0005を上流93766c4の上へ通常のコミットとして移しました。  
-次の表は概ね新しい順です。  
-
-| commit | 題名 | 備考 |
-|---|---|---|
-| 2cb1bad | hazkey: support Qwen3 (jinen-v2) models in the Zenz conversion path | 0007の焼き込み |
-| 2cef753 | hazkey: preserve explicitly registered user-dictionary candidates across constraint retries | 0006の焼き込み |
-| cfebb64 | Merge commit 'ad714fe' into hazkey | 上流ad714fe (#357) の取り込み |
-| 20dc65d | feat: add learning memory enumeration API | |
-| 38ef2fa | hazkey: treat GGML integrated-GPU devices as GPU-capable in device selection | |
-| 59b529b | hazkey: remove unconditional candidate dump from predictive input path | |
-| 9064a9b | hazkey: propagate Zenzai device config through model construction | |
-| 39854fe | hazkey: store CPU threadpool state safely | CPUスレッドプール |
-| 71181e8 | hazkey: make CPU threadpool storage concurrency-safe | CPUスレッドプール |
-| 07eb1bc | hazkey: reuse a non-spinning CPU ggml threadpool | CPUスレッドプール。ピン27d0baccのヘルパーを公開 |
-| e4fba90 | hazkey: minimal compile fixes for llama.cpp pin 00842b94 | 2bd54a6の最小コンパイル修正 |
-| 2bd54a6 | hazkey: refresh vendored llama.cpp headers to hazkey pin 00842b94 | ヘッダのリフレッシュ |
-| 723e43d | hazkey: pin Vulkan ICD before backend init and add inference timing seam | 0001と0004 |
-| 53128a2 | hazkey: port device config API for GPU/CPU selection | 新機能 (GPU/CPUデバイス選択)。廃止パッチの移植ではないが、同じブランチ上にあるため記載 |
-| 5c2ad77 | hazkey: migrate to llama_memory_* API | 0005の呼び出しサイト移行 |
-| 903cf04 | hazkey: refresh vendored llama.cpp headers to hazkey pin 9d4f2c3f5 | 0005のヘッダ・modulemap部分 |
+<br>
 
 ## ビルド時の適用 (0003)
 
-`hazkey-server/build_swift.cmake`は次の順に処理します。  
+`hazkey-server/build_swift.cmake`は、次の順に処理します。  
 
-1. `swift package resolve --scratch-path=${CMAKE_CURRENT_BINARY_DIR}/swift-build`でコンバータのチェックアウトを用意します。失敗するとFATAL_ERRORで止まります。  
-2. チェックアウト`${CMAKE_CURRENT_BINARY_DIR}/swift-build/checkouts/AzooKeyKanaKanjiConverter`へ0003を無条件に適用します。`JapaneseNumber.swift`はコアのKanaKanjiConverterModuleに含まれるので、HAZKEY_SERVER_ZENZAI_TRAITによるゲートはありません。  
-3. 実際の`swift build`を実行します。  
+1. `swift package resolve --scratch-path=${CMAKE_CURRENT_BINARY_DIR}/swift-build`で、変換エンジンのチェックアウトを用意します。  
+   失敗した場合は、FATAL_ERRORで停止します。  
+2. チェックアウト (`${CMAKE_CURRENT_BINARY_DIR}/swift-build/checkouts/AzooKeyKanaKanjiConverter`) へ0003を適用します。  
+   `JapaneseNumber.swift`はKanaKanjiConverterModuleに含まれるため、HAZKEY_SERVER_ZENZAI_TRAITに関わらず適用します。  
+3. `swift build`を実行します。  
 
-適用の判定は次のとおりです (冪等でフェイルクローズ)。  
+<br>
+
+適用の判定は、次の通りです。  
+何度実行しても同じ結果になり、適用できない場合はビルドを中止します。  
 
 | 状況 | 動作 |
 |---|---|
-| `grep -q "hazkey-community patch"`が対象ファイルで成功する (アンカー文字列がある) | 適用済みとしてスキップ。パッチ適用済みのチェックアウトで再ビルドしても何も起きない |
-| 上記以外で`git apply --check`が通る | `git apply`で適用 |
-| `git apply --check`は失敗するが、`git apply --reverse --check`が通る (変更内容がすでに含まれている) | 適用済みとしてスキップ |
-| 順方向にも逆方向にも適用できない (フォーク側の変更でパッチが古くなった場合など)、または対象ファイルが存在しない | FATAL_ERRORでビルドを中止。修正を欠いたサーバを配布しないため |
+| 対象のファイルに文字列`hazkey-community patch`がある。(`grep -q`) | 適用済みとして省略する。 |
+| 上記以外で、`git apply --check`コマンドが成功する。 | `git apply`で適用する。 |
+| `git apply --check`は失敗するが、`git apply --reverse --check`が成功する | 変更が既に含まれているため、適用済みとして省略する。 |
+| 順方向にも逆方向にも適用できない、または対象のファイルが無い | FATAL_ERRORでビルドを中止する。<br>修正を欠いたサーバを配布しないため |
 
-CIの`.github/workflows/test.yml`も同じ規則 (アンカーガード・逆適用検査・適用不能時の失敗) で適用します。  
+<br>
 
-- 通常の`swift package resolve` (スクラッチパスは指定しない) で、チェックアウト`.build/checkouts/AzooKeyKanaKanjiConverter`を作ります。  
-- 0003を適用してから、`swift test --traits ZenzaiSupport`を実行します。  
+CIの`.github/workflows/test.yml`も、同じ規則で適用します。  
 
-`packaging/opensuse/make-swiftpm-vendor.sh`は同梱するチェックアウトから`.git`を除きますが、`git apply`はリポジトリが無くても動きます。  
+通常の`swift package resolve`で`.build/checkouts/AzooKeyKanaKanjiConverter`を作成して、0003を適用してから、  
+`swift test --traits ZenzaiSupport`コマンドを実行します。  
 
-## llama.cppの依存サーフェス
+`packaging/opensuse/make-swiftpm-vendor.sh`は、同梱するチェックアウトから`.git`を除きます。  
+`git apply`コマンドは、Gitのリポジトリが無くても動作するため、適用には影響しません。  
+
+<br>
+
+## llama.cppの依存
 
 ### CMakeの設定
 
-`hazkey-server/CMakeLists.txt`は、llama.cppへ次の設定を渡します。  
+`hazkey-server/CMakeLists.txt`は、llama.cppランタイムへ次の設定を渡します。  
 
-- 共通: BUILD_SHARED_LIBS=ON、LLAMA_STANDALONE=OFF、GGML_NATIVE=OFF、GGML_BACKEND_DL=ON、GGML_CPU_ALL_VARIANTS=ON、GGML_CPU=ON、GGML_CUDA=OFF、GGML_HIP=OFF  
-- GGML_VULKAN: optionで既定はON (CPU専用ビルドは-DGGML_VULKAN=OFF)  
-- GGML_LTO=ON (Releaseビルドのみ)  
-- インストールRPATH: $ORIGIN;$ORIGIN/.. (バックエンドのDSOは、主要なllama.cppライブラリの1つ下のディレクトリへインストールする)  
+| 設定 | 値 |
+|---|---|
+| 共通 | BUILD_SHARED_LIBS=ON<br>LLAMA_STANDALONE=OFF<br>GGML_NATIVE=OFF<br>GGML_BACKEND_DL=ON<br>GGML_CPU_ALL_VARIANTS=ON<br>GGML_CPU=ON<br>GGML_CUDA=OFF<br>GGML_HIP=OFF |
+| GGML_VULKAN | デフォルトはON<br>CPUのみのビルドは、`-DGGML_VULKAN=OFF` |
+| GGML_LTO | リリースビルドのみ有効 |
+| インストールのRPATH | `$ORIGIN;$ORIGIN/..`<br>バックエンドのDSOは、llama.cppランタイムの主なライブラリの1つ下のディレクトリへインストールする |
+
+<br>
+
+### Vulkanのビルドに必要なもの
+
+llama.cppランタイムの`ggml/src/ggml-vulkan/CMakeLists.txt`は、`find_package(SPIRV-Headers CONFIG REQUIRED)`を実行します。  
+ディストリビューションごとのパッケージ (`spirv-headers`、`spirv-headers-devel`等) は、[ビルド手順](../../docs/build.md)を参照してください。  
+
+パッケージが無い環境では、SPIRV-Headersをインストールしたプレフィックスを、`CMAKE_PREFIX_PATH`または環境変数`VULKAN_SDK`で渡します。  
+
+<br>
 
 ### 公開ヘッダ
 
-C APIはヘッダのABIの境界でもあります。  
-コンバータフォークは`Sources/llama.cpp/module.modulemap`を同梱し、次の7ヘッダを公開してllama・ggml・ggml-baseをリンクします。  
+C APIは、ヘッダのABIの境界でもあります。  
+変換エンジンのフォークは`Sources/llama.cpp/module.modulemap`を同梱し、次の7つのヘッダを公開して、llama・ggml・ggml-baseをリンクします。  
 
-- `llama.h`、`ggml.h`、`ggml-alloc.h`、`ggml-backend.h`、`ggml-cpu.h`、`ggml-opt.h`、`gguf.h` (`gguf.h`はピン00842b94で新規追加)  
+- `llama.h`、`ggml.h`、`ggml-alloc.h`、`ggml-backend.h`、`ggml-cpu.h`、`ggml-opt.h`、`gguf.h`  
 - `ggml-cpp.h`と`ggml-metal.h`も同梱しますが、modulemapには載せません。  
 
-ヘッダの再同期の履歴は次のとおりです。  
+<br>
 
-| フォークcommit | llama.cppのピン | 内容 |
+ヘッダの再同期の履歴は、次の通りです。  
+
+| フォークのcommit | llama.cppランタイムのピン | 内容 |
 |---|---|---|
-| 903cf04 | 9d4f2c3f5 | ヘッダとmodulemapをリフレッシュ |
-| 2bd54a6 | 00842b94 | ヘッダをリフレッシュ (gguf.hを追加)。e4fba90で最小のコンパイル修正 |
-| 07eb1bc | 27d0bacc | CPUスレッドプールのヘルパーを公開するために拡張 |
-| b603d7f | 297f5c1 | 2026-12の再同期。上の7ヘッダに加え、`ggml-cpp.h`と`ggml-metal.h`も新しい版へそろえた (`module.modulemap`は変更なし) |
-| 32a6501 | 28dad9a | `llama.h`に`llama_vulkan_set_keepalive`を追加 (GPUのスリープ防止。`ZenzContext.swift`のトップレベル関数`setGGMLVulkanKeepalive(device:seconds:)`が呼ぶ) |
+| 903cf04 | 9d4f2c3f5 | ヘッダとmodulemapを更新 |
+| 2bd54a6 | 00842b94 | ヘッダを更新して、`gguf.h`を追加<br>e4fba90で最小のコンパイル修正 |
+| 07eb1bc | 27d0bacc | CPUスレッドプールの関数を追加 |
+| b603d7f | 297f5c1 | 7つのヘッダと`ggml-cpp.h`・`ggml-metal.h`を更新<br>(`module.modulemap`は変更なし) |
+| 32a6501 | 28dad9a | `llama.h`に`llama_vulkan_set_keepalive`を追加<br>(GPUのスリープ防止) |
+| 6728676 | 47b0b9b | `llama.h`に`llama_hz_phase`・`llama_hz_perf`・`llama_hz_perf_set_enabled`・`llama_hz_perf_consume`を追加<br>(変換の遅れの層ごとの切り分け) |
 
-注意点は次のとおりです。  
+注意点は、次の通りです。  
 
-- llama_context_paramsは値渡しです。ヘッダを再同期しないと、構造体の並びの変更 (このときはdefrag_tholdの削除) が、警告もエラーも無いまま別の値を渡します。互換性はCMakeのコンパイルが通っただけでは判断できません。  
-- ヘッダのリフレッシュは今はパッチではなくフォークのコミットです。llama.cppを更新するときは、フォークの同梱ヘッダを直接更新します (更新手順を参照)。  
-- モデルフォーマットの軸は独立していますが、更新の判断とは結合しています。インストールされる`zenzai.gguf`は、そのライブラリでロードできる必要があります。  
+- `llama_context_params`は値渡しです。  
+  ヘッダを再同期しないと、構造体の並びの変更 (例: `defrag_thold`の削除) により、警告もエラーも無いまま別の値を渡します。  
+  CMakeのコンパイルが成功するだけでは、互換性を判断できません。  
+- ヘッダの更新は、パッチではなくフォークのコミットで行います。  
+  (後述の「更新手順」を参照)  
+- インストールする`zenzai.gguf`は、そのライブラリで読み込める必要があります。  
+  llama.cppランタイムを更新する時は、モデルの形式の互換性も確かめます。  
 
-### Zenzaiが使うAPI
+<br>
 
-- llama_backend_init、ggml_backend_load_all、llama_model_load\*、llama_init_from_model、llama_get_memory  
-- llama_memory_seq_pos_max、llama_memory_seq_rm、llama_memory_seq_cp  
-- llama_batch_init、llama_batch_add、llama_batch_free  
-- llama_decode、llama_get_logits、llama_n_ctx、llama_vocab_n_tokens  
+### Zenzaiが使用するAPI
 
-llama_memory_\*ファミリは歴史的に変更が激しいので、更新時はセマンティクスとシグネチャを最初に確認します。  
+| 用途 | API |
+|---|---|
+| 初期化・バックエンド | llama_backend_init<br>llama_backend_free<br>ggml_backend_load_all<br>ggml_backend_load_all_from_path<br>ggml_backend_dev_\* |
+| モデル・コンテキスト | llama_model_default_params<br>llama_model_load_from_file<br>llama_model_free<br>llama_model_is_recurrent<br>llama_model_meta_val_str<br><br>llama_context_default_params<br>llama_init_from_model<br>llama_free<br>llama_n_ctx |
+| 語彙 | llama_model_get_vocab<br>llama_vocab_n_tokens<br>llama_vocab_bos<br>llama_vocab_eos<br>llama_tokenize<br>llama_token_to_piece |
+| 推論 | llama_batch_init<br>llama_batch_free<br>llama_decode<br>llama_get_logits |
+| メモリ・状態 | llama_get_memory<br>llama_memory_seq_pos_max<br>llama_memory_seq_rm<br>llama_memory_seq_cp<br><br>llama_state_seq_get_size<br>llama_state_seq_get_data<br>llama_state_seq_set_data |
+| CPUスレッドプール | llama_attach_threadpool<br>llama_detach_threadpool<br><br>llama_cpu_threadpool_create<br>llama_cpu_threadpool_free (フォーク独自) |
+| フォーク独自の設定・診断 | llama_cpu_set_tiled_matmul<br>llama_vulkan_set_keepalive<br>llama_hz_perf_set_enabled<br>llama_hz_perf_consume (`HAZKEY_PERF_EVIDENCE`を設定した時のみ呼ぶ) |
 
-### Vulkanビルドの前提 (SPIRV-Headers)
+llama_memory_\*のAPIは、上流での変更が多いです。  
+更新時は、最初に動作と関数の形を確かめます。  
 
-- 上流の`ggml/src/ggml-vulkan/CMakeLists.txt`がfind_package(SPIRV-Headers CONFIG REQUIRED)を実行します。  
-- ggml-vulkanターゲットは、見つけたパッケージのインクルードディレクトリをコンパイラへ伝播しません。ローカルに用意したSPIRV-Headersのプレフィックスを、CMakeとコンパイラの両方へ渡す必要があります。  
-
-2026-09-01の同期で使った手順です (sudoなし、すべて`/tmp/opencode`配下)。  
-
-```
-git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git /tmp/opencode/spirv-headers-src
-cmake -S /tmp/opencode/spirv-headers-src -B /tmp/opencode/spirv-headers-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/opencode/spirv-headers-prefix && cmake --build /tmp/opencode/spirv-headers-build -j$(nproc) && cmake --install /tmp/opencode/spirv-headers-build
-```
-
-- 2つ目のコマンドで、プレフィックスに`share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake`と`include/spirv/unified1/spirv.hpp`がインストールされます。  
-- hazkeyのビルドは、次の3つを指定してconfigureします。  
-  - VULKAN_SDK=/tmp/opencode/spirv-headers-prefix  
-  - SPIRV-Headers_DIR=/tmp/opencode/spirv-headers-prefix/share/cmake/SPIRV-Headers (変数名にハイフンが含まれるので、`env 'SPIRV-Headers_DIR=...' cmake ...`のように渡す)  
-  - CXXFLAGS=-I/tmp/opencode/spirv-headers-prefix/include (CMAKE_CXX_FLAGSに入る。無いと`ggml-vulkan.cpp`が`spirv/unified1/spirv.hpp`を見つけられず失敗する)  
-- ディストリビューションのspirv-headers-develパッケージが`spirv/unified1/spirv.hpp`をコンパイラの既定のインクルードパスへ置くようになれば、ローカルのプレフィックスとCXXFLAGSは不要になります。  
+<br>
 
 ## 更新手順
 
-フォークへ移した後の更新は、presire/llama.cppフォークと同じ運用に従います。  
-
 1. 上流azooKey/AzooKeyKanaKanjiConverterの変更を取り込みます。  
-   - ローカルクローンで、フォークのブランチhazkeyへ`git merge azooKey/main` (または同等の上流リモート) を実行します。  
-   - `ZenzContext.swift`、`ConvertRequestOptions.swift`、`llama-mock.swift`、`Sources/llama.cpp/*`で競合したときも、rebaseやforce-pushはせず、マージコミットの中で解消します。`hazkey-server/Package.resolved`が固定したrevisionを失わないためです。  
-2. `hazkey-server/llama.cpp` (サブモジュール) を新しいピンへ更新したら、フォークの同梱ヘッダを再同期します。  
-   - 新しいピンから、7つの公開ヘッダ (`Sources/llama.cpp/llama.h`など) と`ggml-cpp.h`・`ggml-metal.h`、`module.modulemap`をリフレッシュします。過去の再同期 (上の履歴の表) を踏襲し、新しいコミットを追加します。コミット題名はhazkey:で始めます。  
-   - 再同期の後は、同梱ヘッダと新しいピンのヘッダを`diff`で比べ、差分が無いことを確かめます。  
-   - llama.cppの版が上がってsonameが変わったら (2026-12の297f5c1で.so.0から.so.1)、`.github/workflows/build.yml`のRPMの自己依存の検査 (`for _soname in ...`) と`hazkey-server/CMakeLists.txt`のコメントを合わせます。展開したパッケージのSONAME・NEEDED・シンボリックリンクの連鎖も確かめます。  
-   - ggml-vulkanがfind_package(SPIRV-Headers)を要求するピン (27d0baccなど) では、configureの前に、前節の手順でローカルのSPIRV-Headersプレフィックスとビルド時の環境を用意します。  
-3. 0003を、新しいフォークtipに対して再検証します。`hazkey-server/build_swift.cmake`の冪等性チェックは、`JapaneseNumber.swift`内の汎用文字列hazkey-community patchに頼っているので、信頼する前に確かめます。  
-   - 廃止したパッチ (0001・0004・0005・0006・0007) は、フォークのコミットとして存在します。それらの対象ファイルに触れる上流マージでは、パッチの再検証ではなく、焼き込み済みの挙動がコンパイルでき動作することを確認します。  
+   - ローカルのクローンで、フォークのhazkeyブランチへ`git merge azooKey/main` (または同等の上流のリモート) を実行します。  
+   - `ZenzContext.swift`、`ConvertRequestOptions.swift`、`llama-mock.swift`、`Sources/llama.cpp/*`で競合した場合も、  
+     rebaseやforce-pushはせず、マージコミットの中で解消します。  
+     `hazkey-server/Package.resolved`が固定したrevisionを失わないためです。  
+2. サブモジュール`hazkey-server/llama.cpp`を新しいピンへ更新した場合は、フォークの同梱のヘッダを再同期します。  
+   - 新しいピンから、7つの公開ヘッダ、`ggml-cpp.h`、`ggml-metal.h`、`module.modulemap`を更新します。  
+     コミットの題名は`hazkey:`で始め、上の「ヘッダの再同期の履歴」へ追加します。  
+   - 再同期の後は、同梱のヘッダと新しいピンのヘッダを`diff`で比べ、コメント以外の差分が無いことを確かめます。  
+   - sonameが変わった場合 (2026-12の297f5c1で.so.0から.so.1)、  
+     `.github/workflows/build.yml`のRPMの自己依存の検査 (`for _soname in ...`) と、`hazkey-server/CMakeLists.txt`のコメントを合わせます。  
+     展開したパッケージのSONAME・NEEDED・シンボリックリンクの連鎖も確かめます。  
+3. 新しいフォークの先端に対して、0003を再検証します。  
+   - `hazkey-server/build_swift.cmake`の判定は、`JapaneseNumber.swift`内の文字列`hazkey-community patch`に依存するため、先に確かめます。  
+   - 廃止したパッチ (0001・0004〜0007) は、フォークのコミットとして存在します。  
+     それらの対象のファイルに触れる上流マージでは、取り込み済みの修正がコンパイルでき、動作することを確かめます。  
 4. 次の確認を再実行します。  
-   - フォーク側のtraited (`swift build --traits Zenzai`) とuntraited (`swift build`) のコンパイル  
-   - hazkey-serverの全スイート (`swift test --traits ZenzaiSupport`)  
+   - フォークの`swift build --traits Zenzai`と`swift build`  
+   - hazkey-serverの全ての試験 (`swift test --traits ZenzaiSupport`)  
    - 実モデルのオプトイン試験 (ZenzaiRichLogitsReuseParityTests、ZenzaiRichLogitsReuseVulkanParityTests)  
-   - 実環境のチェックアウトへは、直接変更を適用しません。  
-5. フォークのブランチhazkeyの更新は、すべて<https://github.com/presire/AzooKeyKanaKanjiConverter>へプッシュします。`hazkey-server/Package.swift`の依存を変えたときは、結果のtip SHAも記録します。  
+5. フォークのhazkeyブランチの更新は、全て<https://github.com/presire/AzooKeyKanaKanjiConverter>へプッシュします。  
+   `hazkey-server/Package.resolved`の固定先を変えた場合は、「現在のピン」の表も更新します。  
+
+<br>
 
 ### 受け入れゲート
 
-この依存に触れる更新では、llama.cpp更新手順の従来の受け入れゲートが、すべて引き続き適用されます。  
+この依存に触れる更新では、次の全てを満たす必要があります。  
 
 | ゲート | 条件 |
 |---|---|
-| OutputParityスイート | パスする |
-| 実モデル | 上記のオプトイン試験が、実モデルでパスする |
-| マルチICDのSIGILLリグレッション | ICDが2つ以上インストールされた状態で、issue #29の起動時リグレッションが起きない。現在の主対策は`hazkey-server/Sources/hazkey-server/backendProbe.swift`の隔離バックエンドプローブで、RealServerBackendFallbackTestsが検証する。pinVulkanICDIfNeeded() (フォークコミット723e43d) は主対策ではない |
-| CPUフォールバック | GGML_VULKAN=OFFのビルドがパスする |
-| サブモジュールポインタ・依存ピン | 記録したサブモジュールポインタとコンバータフォークのtip SHAが、レビュー済みの意図したrevisionで、作業ツリーがクリーンである |
+| OutputParityTests | 成功する |
+| 実モデル | 上記のオプトイン試験が、実モデルで成功する |
+| 複数のICDでのSIGILL | ICDを2つ以上インストールした状態で、issue #29の起動時の不具合が再発しない。<br>主な対策は、`hazkey-server/Sources/hazkey-server/backendProbe.swift`の隔離バックエンドプローブで、<br>RealServerBackendFallbackTestsが検証する。 |
+| CPUのみのビルド | `-DGGML_VULKAN=OFF`のビルドが成功する。 |
+| サブモジュールと依存のピン | サブモジュールのポインタと変換エンジンのフォークの固定先が、<br>レビュー済みのrevisionであり、作業ツリーに未コミットの変更が無い。 |
