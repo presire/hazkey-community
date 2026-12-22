@@ -152,6 +152,60 @@ final class PerfProbeTests: XCTestCase {
         XCTAssertEqual(counter("getCandidates", "zenzai_inference_count"), [nil, nil, nil, nil])
     }
 
+    func testKeepsServingAfterEvidenceWriteFailure() throws {
+        // ulimit -fの単位が512バイトと1024バイトのどちらでも、上限は伸ばした後の大きさを下回る
+        let fileSizeLimit = 32_768
+        let extendedSize: UInt64 = 64 * 1024 * 1024
+        let errorLogName = "stderr.log"
+        try withServerProcess(
+            zenzaiEnabled: false, fileSizeLimit: fileSizeLimit, errorLogName: errorLogName
+        ) { client, evidenceURL, process in
+            func send(_ build: (inout Hazkey_RequestEnvelope) -> Void) throws -> Hazkey_ResponseEnvelope {
+                var request = Hazkey_RequestEnvelope()
+                build(&request)
+                let response = try client.send(request)
+                XCTAssertEqual(response.status, .success)
+                return response
+            }
+            func inputAndConvert(_ text: String) throws {
+                _ = try send { $0.inputChar = .with { $0.text = text } }
+                let response = try send { $0.getCandidates = .with { $0.isSuggest = false } }
+                guard case .candidates(let result)? = response.payload else {
+                    return XCTFail("候補が返らない")
+                }
+                XCTAssertFalse(result.candidates.isEmpty)
+                XCTAssertTrue(process.isRunning)
+            }
+            func setEvidenceSize(_ size: UInt64) throws {
+                let handle = try FileHandle(forWritingTo: evidenceURL)
+                defer { try? handle.close() }
+                try handle.truncate(atOffset: size)
+            }
+
+            // 正の対照として、失敗させる前は書き込めていることを確かめる
+            _ = try send { $0.newComposingText = Hazkey_Commands_NewComposingText() }
+            try inputAndConvert("か")
+            let types = try self.readEvents(at: evidenceURL).compactMap { $0["type"] as? String }
+            XCTAssertTrue(types.contains("inputChar"))
+            XCTAssertTrue(types.contains("getCandidates"))
+
+            // 上限を超える大きさの疎なファイルにし、次の追記をEFBIGで失敗させる
+            try setEvidenceSize(extendedSize)
+            try inputAndConvert("な")
+
+            // 再び書ける状態へ戻しても、追記は再開しない
+            try setEvidenceSize(0)
+            try inputAndConvert("し")
+            XCTAssertTrue(try Data(contentsOf: evidenceURL).isEmpty)
+
+            // 警告は応答の送信より前に出力されるため、最後の応答の後に読む
+            let errorLogURL = evidenceURL.deletingLastPathComponent().appendingPathComponent(errorLogName)
+            let errorLog = String(decoding: try Data(contentsOf: errorLogURL), as: UTF8.self)
+            let warnings = errorLog.components(separatedBy: "Failed to write HAZKEY_PERF_EVIDENCE").count - 1
+            XCTAssertEqual(warnings, 1, errorLog)
+        }
+    }
+
     private var packageRoot: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -173,6 +227,25 @@ final class PerfProbeTests: XCTestCase {
         zenzaiEnabled: Bool,
         _ body: (_ client: EnvelopeClient, _ evidenceURL: URL) throws -> Void
     ) throws {
+        try withServerProcess(zenzaiEnabled: zenzaiEnabled) { client, evidenceURL, _ in
+            try body(client, evidenceURL)
+        }
+    }
+
+    /// 一時サーバを起動し、そのプロセスも本体へ渡す
+    ///
+    /// - Parameters:
+    ///   - zenzaiEnabled: Zenzaiを有効にするかどうか
+    ///   - fileSizeLimit: サーバへ課す`ulimit -f`の値、nilの場合は制限しない
+    ///   - errorLogName: サーバの標準エラー出力を保存する一時ルート内 (証跡と同じ場所) のファイル名、nilの場合は引き継ぐ
+    ///   - body: 接続済みのクライアント、証跡のファイル、サーバのプロセスを受け取る試験の本体
+    /// - Throws: 起動、接続、または本体の処理に失敗した場合
+    private func withServerProcess(
+        zenzaiEnabled: Bool,
+        fileSizeLimit: Int? = nil,
+        errorLogName: String? = nil,
+        _ body: (_ client: EnvelopeClient, _ evidenceURL: URL, _ process: Process) throws -> Void
+    ) throws {
         let temporaryRoot = try TestTempRoot.make()
         defer { try? FileManager.default.removeItem(at: temporaryRoot) }
         for name in ["runtime", "data", "config", "cache", "state"] {
@@ -181,7 +254,9 @@ final class PerfProbeTests: XCTestCase {
                 withIntermediateDirectories: true)
         }
         let evidenceURL = temporaryRoot.appendingPathComponent("evidence.jsonl")
-        let process = try startServer(root: temporaryRoot, evidenceURL: evidenceURL)
+        let process = try startServer(
+            root: temporaryRoot, evidenceURL: evidenceURL, fileSizeLimit: fileSizeLimit,
+            errorLogURL: errorLogName.map { temporaryRoot.appendingPathComponent($0) })
         defer {
             process.terminate()
             process.waitUntilExit()
@@ -192,7 +267,7 @@ final class PerfProbeTests: XCTestCase {
         let client = try connectClient(process: process, socketPath: socketPath)
         defer { client.close() }
         try setDeterministicProfile(client: client, zenzaiEnabled: zenzaiEnabled)
-        try body(client, evidenceURL)
+        try body(client, evidenceURL, process)
     }
 
     /// 証跡のファイルを読み、各行をJSONとして解釈する
@@ -237,10 +312,36 @@ final class PerfProbeTests: XCTestCase {
         return ProbeRun(rawLines: rawLines, events: events)
     }
 
-    private func startServer(root: URL, evidenceURL: URL) throws -> Process {
+    /// 一時ルートを使用するサーバを起動する
+    ///
+    /// - Parameters:
+    ///   - root: サーバの各ディレクトリを置く一時ルート
+    ///   - evidenceURL: 証跡のファイル
+    ///   - fileSizeLimit: `ulimit -f`の値、nilの場合は制限しない
+    ///   - errorLogURL: 標準エラー出力の保存先、nilの場合は引き継ぐ
+    /// - Returns: 起動したサーバ
+    /// - Throws: 実行ファイルの用意、保存先を開く処理、または起動に失敗した場合
+    private func startServer(
+        root: URL, evidenceURL: URL, fileSizeLimit: Int? = nil, errorLogURL: URL? = nil
+    ) throws -> Process {
         let executable = try serverExecutable()
         let process = Process()
-        process.executableURL = executable
+        if let fileSizeLimit {
+            // SIGXFSZの無視と上限はexecの後も引き継がれ、PIDはサーバ自身のものになる
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = [
+                "-c", "trap '' XFSZ && ulimit -f \(fileSizeLimit) && exec \"$0\"", executable.path,
+            ]
+        } else {
+            process.executableURL = executable
+        }
+        var errorLog: FileHandle?
+        if let errorLogURL {
+            try Data().write(to: errorLogURL)
+            errorLog = try FileHandle(forWritingTo: errorLogURL)
+            process.standardError = errorLog
+        }
+        defer { try? errorLog?.close() }
         process.currentDirectoryURL = packageRoot
         var environment = ProcessInfo.processInfo.environment
         environment["XDG_RUNTIME_DIR"] = root.appendingPathComponent("runtime").path

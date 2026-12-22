@@ -63,7 +63,7 @@ hazkey-community-serverの起動時、ラッパースクリプトがこのファ
 | **`HAZKEY_POSTAL_CODE_DICTIONARY`** | 郵便番号辞書 (`postal_codes.tsv`) ファイルの明示指定 (上級者向け)<br>設定するとその値のみを用いて、読み込めなければ郵便番号変換は住所を表示しない<br>(システム配備へは切り替えない)<br><br>未設定時は、`/usr/share/hazkey-community/PostalCode/postal_codes.tsv`を使用 | ファイルのパス |
 | **`HAZKEY_SYMBOL_DICTIONARY`** | 補助記号辞書 (`symbol_dictionary.tsv`) ファイルの明示指定 (上級者向け)<br>設定するとその値のみを用いて、読み込めなければ記号変換は補助記号辞書の記号を表示しない<br>(システム配備へは切り替えない。変換エンジンの記号候補の繰り上げは動作する)<br><br>未設定時は、`/usr/share/hazkey-community/SymbolDictionary/symbol_dictionary.tsv`を使用 | ファイルのパス |
 | **`GGML_BACKEND_DIR`** | llama.cppバックエンド (`.so`) の探索ディレクトリ (上級者向け) | ディレクトリのパス (末尾`/`は自動補完) |
-| **`HAZKEY_PERF_EVIDENCE`** | 変換の所要時間の計測の記録 (1要求1行のJSON) の出力先<br>詳細は、[ニューラル変換のドキュメント](./neural-conversion.md#変換時間に占めるニューラル推論の割合)を参照 (上級者向け) | ファイルのパス<br>未設定時は記録しない。<br><br>自分が所有する通常ファイル (存在しなければ新規作成される)<br>パーミッションは0600<br>シンボリックリンク、他のユーザが所有するファイル、ハードリンクは拒否され無効 |
+| **`HAZKEY_PERF_EVIDENCE`** | 変換の所要時間の計測の記録 (1要求1行のJSON) の出力先<br>詳細は、[ニューラル変換のドキュメント](./neural-conversion.md#変換時間に占めるニューラル推論の割合)を参照 (上級者向け) | ファイルのパス<br>未設定時は記録しない。<br><br>自分が所有する通常ファイル (存在しなければ新規作成される)<br>パーミッションは0600<br>シンボリックリンク、他のユーザが所有するファイル、ハードリンクは拒否され無効<br><br>書き込みに失敗した場合は、サーバを再起動するまで記録を停止 (変換は継続) |
 
 <br>
 

@@ -42,15 +42,25 @@ final class PerfProbe: @unchecked Sendable {
         var counters: [ZenzInferencePerfCounters] = []
     }
 
+    /// 初回の参照時に生成する計測器
+    ///
+    /// [HAZKEY_PERF_EVIDENCE]が設定された場合のみ生成し、未設定や空文字ではnilになる
+    private static let instance: PerfProbe? = makeIfEnabled()
+
     /// プロセス全体で共有する計測器
     ///
-    /// [HAZKEY_PERF_EVIDENCE]が設定されたときだけ生成され未設定や空文字ではnilになる
-    static let shared: PerfProbe? = makeIfEnabled()
+    /// 計測が無効の場合と、証跡の書き込みに失敗した後はnilになる
+    static var shared: PerfProbe? {
+        guard let instance, !instance.hasStopped else { return nil }
+        return instance
+    }
 
     /// 証跡ファイルへの書き込みハンドル
     private let fileHandle: FileHandle
     /// 計測状態を守る排他ロック
     private let lock = NSLock()
+    /// 書き込みに失敗し、証跡の出力を停止したかどうか
+    private var isStopped = false
     /// 書き込み済みイベントの通番
     private var sequence = 0
     /// 段階別所要時間の集計(ミリ秒)
@@ -92,6 +102,13 @@ final class PerfProbe: @unchecked Sendable {
     /// ファイルハンドルを閉じる
     deinit {
         try? fileHandle.close()
+    }
+
+    /// 証跡の出力を停止したかどうかを排他ロックを取得して返す
+    private var hasStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isStopped
     }
 
     /// ペイロード種別を短い要求名に変換する
@@ -507,14 +524,25 @@ final class PerfProbe: @unchecked Sendable {
     ///
     /// 時刻差から総所要時間を算出し通番と要求名と段階集計を1行にする
     ///
-    /// Zenzai記録がある場合だけ追加し、最後に改行 (0x0A) を付ける
+    /// Zenzai記録がある場合のみ追加し、最後に改行 (0x0A) を付ける
+    ///
+    /// 書き込みに失敗した場合は1回のみ記録し、以後の証跡の出力を停止する
     ///
     /// - Parameter measurement: begin(type:)が返した計測値
     ///   本変換とそれ以外のAKKC呼び出しの値を枠ごとに証跡へ書く
     func finish(_ measurement: RequestMeasurement) {
         let finishedAt = now()
+        // ログの出力の待機をロックの区間に含めないため、ロックの解放後に記録する
+        var writeFailure: (any Error)?
+        defer {
+            if let writeFailure {
+                hazkeyLog(
+                    "Failed to write HAZKEY_PERF_EVIDENCE: \(writeFailure); evidence output disabled until restart")
+            }
+        }
         lock.lock()
         defer { lock.unlock() }
+        guard !isStopped else { return }
         sequence += 1
 
         var eventStages = stages
@@ -577,7 +605,15 @@ final class PerfProbe: @unchecked Sendable {
             sequence: sequence, type: measurement.type,
             totalMilliseconds: milliseconds(from: measurement.startedAt, to: finishedAt),
             stages: eventStages, counters: eventCounters, zenzai: zenzai)
-        fileHandle.write(Data(line.utf8))
+        do {
+            // write(_:)は失敗時にプロセスを異常終了させるため使用しない
+            try fileHandle.write(contentsOf: Data(line.utf8))
+        } catch {
+            isStopped = true
+            writeFailure = error
+            // 利用者が証跡を削除した時に、サーバの再起動を待たずに空き容量を戻す
+            try? fileHandle.close()
+        }
     }
 
     /// 証跡の1件をキーの昇順のJSONの1行にする
