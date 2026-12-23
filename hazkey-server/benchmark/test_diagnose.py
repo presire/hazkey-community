@@ -780,6 +780,17 @@ class ScriptReviewRegressionTests(unittest.TestCase):
         self.assertIn("| 不正 |", follow_md)
         self.assertIn("検査の違反", follow_md)
         self.assertIn("AKKCその他=-2.000", follow_md)
+        self.assertNotIn("読みの長さごと", follow_md)
+
+        long_events = [
+            {"t": 1.0 + i, "wall": 1000.0 + i, "event": {
+                "type": "getCandidates", "total_ms": total, "stages": {},
+                "counters": {"akkc_reading_length": length, "zenzai_draft_count": 3,
+                             "zenzai_inference_count": 2, "akkc_constraint_give_up_count": 1}}}
+            for i, (length, total) in enumerate([(24, 4.0), (25, 10.0), (49, 10.0)])]
+        long_md = diag.build_follow_report(long_events, [], power, None)
+        self.assertIn("| 0〜24 | 1 | 4.0 | 4.0 | 4.0 | 3.0 | 2.0 | 1 |", long_md)
+        self.assertIn("| 25〜49 | 2 | 10.0 | 10.0 | 10.0 | 3.0 | 2.0 | 2 |", long_md)
 
     def test_l5_breakdown_subtracts_wait_and_handles_missing_wait(self):
         """@brief L5内訳は待機を除いた時間を表示し、待機欠測は「-」にする"""

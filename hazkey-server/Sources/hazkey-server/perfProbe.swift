@@ -376,6 +376,13 @@ final class PerfProbe: @unchecked Sendable {
             total.checkpointCount += value.checkpointCount
             total.nagamochiTermsNanoseconds &+= value.nagamochiTermsNanoseconds
             total.deadlineExpiredCount += value.deadlineExpiredCount
+            total.readingLength = max(total.readingLength, value.readingLength)
+            total.zenzaiSearchNanoseconds &+= value.zenzaiSearchNanoseconds
+            total.constraintNanoseconds &+= value.constraintNanoseconds
+            total.latticePrepareNanoseconds &+= value.latticePrepareNanoseconds
+            total.candidateBuildNanoseconds &+= value.candidateBuildNanoseconds
+            total.evaluationNanoseconds &+= value.evaluationNanoseconds
+            total.constraintGiveUpCount += value.constraintGiveUpCount
         }
         return total
     }
@@ -403,6 +410,11 @@ final class PerfProbe: @unchecked Sendable {
             ("nagamochi_terms_ms", perf.nagamochiTermsNanoseconds),
             ("rich_assemble_ms", perf.richAssembleNanoseconds),
             ("neural_prediction_ms", perf.neuralPredictionNanoseconds),
+            ("zenzai_search_ms", perf.zenzaiSearchNanoseconds),
+            ("constraint_ms", perf.constraintNanoseconds),
+            ("lattice_prepare_ms", perf.latticePrepareNanoseconds),
+            ("candidate_build_ms", perf.candidateBuildNanoseconds),
+            ("evaluation_ms", perf.evaluationNanoseconds),
         ]
         for (name, nanoseconds) in entries where includeZero || nanoseconds != 0 {
             stages[prefix + name] = milliseconds(nanoseconds)
@@ -433,6 +445,8 @@ final class PerfProbe: @unchecked Sendable {
             ("model_load_failure_count", perf.modelLoadFailureCount),
             ("checkpoint_count", perf.checkpointCount),
             ("tokenize_retry_count", perf.tokenizeRetryCount),
+            ("reading_length", perf.readingLength),
+            ("constraint_give_up_count", perf.constraintGiveUpCount),
         ]
         for (name, value) in entries where includeZero || value != 0 {
             counters[prefix + name] = value

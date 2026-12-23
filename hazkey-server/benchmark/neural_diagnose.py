@@ -3150,10 +3150,14 @@ def report_layers(ctx, records, lines):
 
     l4_cols = [("モデル取得", "akkc_model_load_ms"), ("草稿", "zenzai_draft_ms"), ("語彙走査", "zenzai_vocab_scan_ms"),
                ("トークン化", "akkc_tokenize_ms"), ("組み立て", "akkc_rich_assemble_ms"),
-               ("チェックポイント", "akkc_checkpoint_ms"), ("ニューラル予測", "akkc_neural_prediction_ms")]
+               ("チェックポイント", "akkc_checkpoint_ms"), ("ニューラル予測", "akkc_neural_prediction_ms"),
+               ("探索全体 (参考)", "akkc_zenzai_search_ms"), ("制約の作成", "akkc_constraint_ms"),
+               ("ラティスの準備", "akkc_lattice_prepare_ms"), ("候補の作成", "akkc_candidate_build_ms"),
+               ("評価全体 (参考)", "akkc_evaluation_ms")]
     lines.append("### 内訳: AKKCニューラル制御 / AKKCその他 (L4)")
     lines.append("")
     lines.append("チェックポイント・ニューラル予測はllama.cppの時間を含む参考値です。  ")
+    lines.append("探索全体は草稿・制約の作成・ラティスの準備・候補の作成・評価全体を含み、評価全体もllama.cppの時間を含みます。  ")
     lines.append("")
     lines.append("| 構成 | 試験 | " + " | ".join(c[0] for c in l4_cols) + " |")
     lines.append("|:---|:---|" + "---:|" * len(l4_cols))
@@ -4342,6 +4346,25 @@ def build_follow_report(events, gpu_states, power, target):
         lines.append(f"| {label} | {len(values)} | {fmt(nc.percentile(values, 0.5) if values else None)} | "
                      f"{fmt(nc.percentile(values, 0.9) if values else None)} | {fmt(max(values) if values else None)} |")
     lines.append("")
+    by_length = collections.defaultdict(list)
+    for item in events:
+        length = item["event"].get("counters", {}).get("akkc_reading_length")
+        if length:
+            by_length[length // 25 * 25].append(item["event"])
+    if by_length:
+        lines += ["## 読みの長さごとの候補生成 (サーバ内) [ms]", "",
+                  "草稿・推論の回数は1要求の平均です。「打ち切り」はモデルの訂正を辞書から作れなかった回数の合計です。  ", "",
+                  "| 読みの文字数 | 件数 | p50 | p90 | 最大 | 草稿の回数 | 推論の回数 | 打ち切り |",
+                  "|:---|---:|---:|---:|---:|---:|---:|---:|"]
+        for low, group in sorted(by_length.items()):
+            values = [e.get("total_ms") or 0.0 for e in group]
+            drafts, inferences, give_ups = (
+                sum(e["counters"].get(key, 0) for e in group)
+                for key in ("zenzai_draft_count", "zenzai_inference_count", "akkc_constraint_give_up_count"))
+            lines.append(f"| {low}〜{low + 24} | {len(group)} | {fmt(nc.percentile(values, 0.5))} | "
+                         f"{fmt(nc.percentile(values, 0.9))} | {fmt(max(values))} | {fmt(drafts / len(group))} | "
+                         f"{fmt(inferences / len(group))} | {give_ups} |")
+        lines.append("")
     lines += ["## 遅かった20件", "",
               "| 時刻 | 種類 | サーバ内[ms] | 候補生成[ms] | 推論[ms] | " +
               " | ".join(FOLLOW_LAYER_COLUMNS) + " | GPU区間 (参考) | 直前からの間隔[s] | 電源 | GPU |",

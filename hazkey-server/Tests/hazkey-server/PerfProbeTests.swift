@@ -17,6 +17,7 @@ final class PerfProbeTests: XCTestCase {
             XCTAssertNil(stages["zenzai_inference_ms"])
             XCTAssertNotNil(stages["main_conversion_ms"])
             XCTAssertNotNil(stages["akkc_call_ms"])
+            XCTAssertNotNil(stages["akkc_zenzai_search_ms"])
             for key in stages.keys {
                 XCTAssertFalse(key.hasPrefix("zenzai_"), key)
                 XCTAssertFalse(key.hasPrefix("llama_"), key)
@@ -25,6 +26,9 @@ final class PerfProbeTests: XCTestCase {
             }
             let counters = try XCTUnwrap(event["counters"] as? [String: Any])
             XCTAssertNotNil(counters["akkc_lattice_all_count"])
+            // ニューラル変換を通らない場合、読みの長さは記録されない
+            XCTAssertEqual(counters["akkc_reading_length"] as? Int, 0)
+            XCTAssertEqual(counters["akkc_constraint_give_up_count"] as? Int, 0)
             XCTAssertNotNil(counters["typo_budget_cut_count"])
             for key in counters.keys {
                 XCTAssertFalse(key.hasPrefix("zenzai_"), key)
