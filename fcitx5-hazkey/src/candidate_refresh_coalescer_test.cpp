@@ -1,6 +1,6 @@
 /**
  * @file candidate_refresh_coalescer_test.cpp
- * @brief 候補更新の先頭即時実行と末尾デバウンスの判定を検証する
+ * @brief 候補更新の先頭即時実行と後続要求のまとめ判定を検証する
  *
  * 時刻は呼び出し側から渡し、時計やスレッドを使わずに判定だけを確認する
  */
@@ -28,10 +28,18 @@ struct Harness {
         coalescer.onRun(nowUsec);
     }
 
-    /// 即時実行できず保留へ回ることを確認する
+    /// 即時実行できず新しく保留へ回ることを確認する
     void defer(uint64_t nowUsec) {
         assert(!coalescer.shouldRunImmediately(nowUsec, kInterval));
         assert(coalescer.shouldSchedule(nowUsec, kInterval));
+    }
+
+    /// 保留中の要求が既存の期限へまとめられることを確認する
+    void merge(uint64_t nowUsec) {
+        const uint64_t deadline = coalescer.pendingDeadlineUsec();
+        assert(!coalescer.shouldRunImmediately(nowUsec, kInterval));
+        assert(!coalescer.shouldSchedule(nowUsec, kInterval));
+        assert(coalescer.pendingDeadlineUsec() == deadline);
     }
 };
 
@@ -64,29 +72,33 @@ void testImmediateAfterQuietPeriod() {
     std::cout << "[PASS] immediate after the quiet period\n";
 }
 
-/// 連続要求は最新の期限へ付け替えられ、期限到達の境界でだけ発火する
-void testRearmAndFireBoundary() {
+/// 連続要求は最初の期限を延ばさず、期限に達した時点から実行できる
+void testFixedDeadlineAndFireBoundary() {
     Harness harness;
     harness.runImmediately(0);
     harness.defer(1000);
     assert(harness.coalescer.pendingDeadlineUsec() == 31000);
-    harness.defer(5000);
-    assert(harness.coalescer.pendingDeadlineUsec() == 35000);
-    assert(harness.coalescer.lastRequestUsec() == 5000);
+    // 最小間隔より短い25ms間隔のキーリピートでも期限を延ばさない
+    harness.merge(26000);
+    assert(harness.coalescer.lastRequestUsec() == 26000);
 
-    assert(!harness.coalescer.shouldFire(34999));
-    assert(harness.coalescer.shouldFire(35000));
-    assert(harness.coalescer.shouldFire(35001));
+    assert(!harness.coalescer.shouldFire(30999));
+    assert(harness.coalescer.shouldFire(31000));
+    assert(harness.coalescer.shouldFire(31001));
 
     // 保留を消費した実行時刻が次の待機期間の基準になる
-    harness.coalescer.onRun(35000);
+    harness.coalescer.onRun(31000);
     assert(!harness.coalescer.hasPending());
-    assert(!harness.coalescer.shouldFire(35000));
+    assert(!harness.coalescer.shouldFire(31000));
     assert(!harness.coalescer.shouldFire(1000000));
-    assert(harness.coalescer.lastRunUsec() == 35000);
-    assert(!harness.coalescer.shouldRunImmediately(64999, kInterval));
-    assert(harness.coalescer.shouldRunImmediately(65000, kInterval));
-    std::cout << "[PASS] re-arm and fire boundary\n";
+    assert(harness.coalescer.lastRunUsec() == 31000);
+    assert(!harness.coalescer.shouldRunImmediately(60999, kInterval));
+    assert(harness.coalescer.shouldRunImmediately(61000, kInterval));
+
+    // 更新の実行後に届いた要求は、新しい期限で保留する
+    harness.defer(51000);
+    assert(harness.coalescer.pendingDeadlineUsec() == 81000);
+    std::cout << "[PASS] fixed deadline and fire boundary\n";
 }
 
 /// 取消は保留だけを消し、初期化は実行履歴まで消して先頭即時実行を復活させる
@@ -109,7 +121,7 @@ void testCancelAndReset() {
     harness.runImmediately(0);
     harness.defer(0);
 
-    // スケジュール後の取消は期限後も発火させない
+    // スケジュール後に取り消した更新は、期限を過ぎても実行しない
     CandidateRefreshCoalescer scheduled;
     scheduled.onRun(0);
     assert(scheduled.shouldSchedule(0, kInterval));
@@ -126,10 +138,9 @@ void testCompletionRebaseAndResetMonotonicity() {
     assert(harness.coalescer.lastRunUsec() == 250000);
     assert(!harness.coalescer.shouldRunImmediately(250001, kInterval));
     harness.defer(250001);
-    harness.defer(250002);
-    assert(harness.coalescer.pendingDeadlineUsec() == 280002);
-    assert(!harness.coalescer.shouldFire(280001));
-    assert(harness.coalescer.shouldFire(280002));
+    harness.merge(250002);
+    assert(!harness.coalescer.shouldFire(280000));
+    assert(harness.coalescer.shouldFire(280001));
 
     CandidateRefreshCoalescer slow;
     slow.onRun(0);
@@ -161,7 +172,7 @@ void testCompletionRebaseAndResetMonotonicity() {
 int main() {
     testLeadingEdgeAndPendingBlock();
     testImmediateAfterQuietPeriod();
-    testRearmAndFireBoundary();
+    testFixedDeadlineAndFireBoundary();
     testCancelAndReset();
     testCompletionRebaseAndResetMonotonicity();
     return 0;

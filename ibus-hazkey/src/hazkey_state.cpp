@@ -1858,7 +1858,7 @@ void HazkeyState::showPreeditCandidateList(bool focusFirstCandidate) {
 /// 候補リフレッシュの間引き
 //
 // fcitx5-hazkeyのHazkeyState::scheduleCandidateRefresh() / firePendingCandidateRefresh()の写し
-// 純粋な立ち上がりエッジと最新優先の立ち下がりデバウンス方針は、hazkey-frontend-common/candidate_refresh_coalescer.hを参照
+// 先頭の即時実行と、後続を最新の1回にまとめる方針は、hazkey-frontend-common/candidate_refresh_coalescer.hを参照
 //
 // フロントエンド固有なのはタイマ適合層だけ、Fcitx 5はイベントループ上のEventSourceTimeを使用して、IBusは共有SerialTaskExecutorに遅延タスクを積む
 // executorを使うことで間引き状態を全て単一ワーカースレッド上に保つ
@@ -1891,14 +1891,8 @@ void HazkeyState::scheduleCandidateRefresh(bool isSuggest) {
 
     if (refreshCoalescer_.shouldSchedule(
             nowUsec, hazkey::frontend::kCandidateRefreshCoalesceUsec)) {
-        // 最新優先では、新規予約の前に直前の遅延タスクを取り消す
-        // 新しい要求が期限を保持する
-        // バーストは打鍵ごとの発火ではなく、1回の立ち下がり実行に畳み込む
+        // 保留中の後続要求では予約し直さず、予約済みの1回にまとめる
         // 遅延はcoalescer自身の期限から導き、投入遅延で静寂期間を縮めない
-        if (refreshToken_ != hazkey::frontend::SerialTaskExecutor::kInvalidToken) {
-            executor_->cancel(refreshToken_);
-            refreshToken_ = hazkey::frontend::SerialTaskExecutor::kInvalidToken;
-        }
         const uint64_t deadline = refreshCoalescer_.pendingDeadlineUsec();
         const uint64_t delayUsec = deadline > nowUsec ? deadline - nowUsec : 0;
         auto self = shared_from_this();
@@ -1992,7 +1986,7 @@ void HazkeyState::showNonPredictCandidateList() {
     if (discardIfSecureInput()) {
         return;
     }
-    // 保留中の遅延suggestリフレッシュが後から発火し、非予測リストを上書きしてはならない
+    // 保留中の遅延suggestリフレッシュが後から実行され、非予測リストを上書きしてはならない
     // coalescer自身の保留リフレッシュ実行中は除く
     // その場合は正当に非予測となることがある
     if (!executingPendingRefresh_) {
@@ -2282,7 +2276,7 @@ void HazkeyState::clearLookupTable() {
 }
 
 void HazkeyState::resetUiKeepPendingCommit() {
-    // このリセット後に保留中の間引きリフレッシュを発火させてはならない
+    // このリセット後に保留中の間引きリフレッシュを実行してはならない
     // フォーカスアウト、disable、enableの経路にも当てはまる
     // Fcitx 5のHazkeyState::reset()に合わせて明示的に取り消す
     cancelPendingRefresh();

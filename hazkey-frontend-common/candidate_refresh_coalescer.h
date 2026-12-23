@@ -3,7 +3,7 @@
  * @brief 表示専用の候補更新要求をまとめる判定を提供する
  *
  * 先頭の要求はすぐに実行する
- * 連続入力中の後続要求は、最新の要求を1回だけ実行するようにまとめる
+ * 連続入力中の後続要求は、最初の保留から最小間隔が過ぎた時に最新の要求を1回のみ実行する
  *
  * 本方針はタイマも時計も持たない
  *
@@ -34,7 +34,8 @@ inline constexpr uint64_t kCandidateRefreshCoalesceUsec = 30000;  ///< 30ms相�
  * @brief 連続する表示専用候補更新要求をまとめる純粋な判定クラス
  *
  * @details 先頭の要求はすぐに実行する
- *          後続の要求は期限を更新し、最新の要求だけを遅延実行する
+ *          後続の要求は最初の保留が決めた期限にまとめ、最新の要求のみを遅延実行する
+ *          期限を延ばさないため、キーの長押し中も更新が続く
  *          最初の更新を遅らせず、連続入力中の描画負荷だけを抑える
  *
  *          タイマも時計も持たない
@@ -45,7 +46,7 @@ inline constexpr uint64_t kCandidateRefreshCoalesceUsec = 30000;  ///< 30ms相�
  *          呼び出し側の典型手順は次のとおりである
  *          - 要求時は、shouldRunImmediatelyで即時可否を判定する
  *          - 実行可能ならタイマを取り消し、onRun後に同期実行する
- *          - 実行できなければ、shouldScheduleで期限を更新する
+ *          - 実行できなければ、shouldScheduleが真を返した時のみタイマを設定する
  *          - タイマイベント開始時は、shouldFireを確認してからonRun後に最新要求を実行する
  *          - 破棄時は、onCancelまたはresetPolicyで保留状態を消す
  *
@@ -77,21 +78,24 @@ class CandidateRefreshCoalescer {
     }
 
     /**
-     * @brief 要求を受けて保留中の実行期限を更新する
+     * @brief 要求を保留し、タイマの設定が必要か判定する
      *
-     * 期限を現在時刻と最小間隔から計算し直す
-     * 最新の要求だけを残すことで、連続入力を1回の更新にまとめる
+     * 保留がない場合のみ、期限を現在時刻と最小間隔から決める
+     * 保留中の要求では期限を延ばさない
+     * 延ばすと、最小間隔より短いキーリピートの間は更新が実行されない
      *
      * @param nowUsec 現在時刻[us]
      * @param minIntervalUsec 最小間隔[us]
-     * @return 常に真
+     * @return 新しく保留した場合は真 (呼び出し側がpendingDeadlineUsecへタイマを設定する)
+     * @return 既に保留中の場合は偽 (設定済みのタイマをそのまま使用する)
      *
-     * @note 呼び出し側は、実際のタイマを新しい期限へ設定し直す
-     * @note 戻り値は、将来の意味変更に備えて明示するものである
      * @note 即時実行可否の判定には使用しないこと
      */
     bool shouldSchedule(uint64_t nowUsec, uint64_t minIntervalUsec) {
         lastRequestUsec_ = nowUsec;
+        if (pending_) {
+            return false;
+        }
         pendingDeadlineUsec_ = nowUsec + minIntervalUsec;
         pending_ = true;
         return true;
@@ -100,7 +104,7 @@ class CandidateRefreshCoalescer {
     /**
      * @brief 保留中の更新を今実行すべきか判定する
      *
-     * 保留がなく発火済みまたは取消済みまたは未設定の場合は偽を返す
+     * 保留がない場合 (実行済み・取消済み・未設定) は偽を返す
      * 期限未到達の早すぎる呼び出しにも偽を返す
      *
      * @param nowUsec 現在時刻[us]
@@ -146,7 +150,7 @@ class CandidateRefreshCoalescer {
     /**
      * @brief 保留中の更新を実行せずに取り消す
      *
-     * 再スケジュール時やフォーカスを失った時に使用する
+     * フォーカスを失った時等に使用する
      * 何度呼んでも同じ結果になる
      *
      * @note resetPolicyと保留消去の効果は同じである

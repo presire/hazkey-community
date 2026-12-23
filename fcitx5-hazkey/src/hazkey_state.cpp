@@ -1252,7 +1252,7 @@ void HazkeyState::showPreeditCandidateList() {
 // 間引き器は、候補取得を呼び出す頻度を抑え、短時間に発生した表示更新をまとめる
 //
 // 間引きは先行エッジ方式で、入力連続の最初の更新は同期実行する
-// 前回の更新から静穏期間内に続いた入力だけを遅延し、後続の1度の更新へまとめる
+// 前回の更新から静穏期間内に続いた入力のみを遅延し、最初の保留から30ms後の1度の更新へまとめる
 // 遅延更新も通常と同じ候補取得経路を通るため、RPCキャッシュと併用できる
 // 入力や削除等の状態変更処理は、間引き器を通さず同期実行する
 //
@@ -1274,10 +1274,11 @@ void HazkeyState::scheduleCandidateRefresh(bool isSuggest) {
     }
 
     if (coalescer_.shouldSchedule(nowUsec, hazkey::frontend::kCandidateRefreshCoalesceUsec)) {
-        // タイマの代入により、以前のイベントを破棄してから新しいタイマを設定する
-        // これにより、実際のタイマでも最新の要求だけが有効になる
+        // 保留中の後続要求ではタイマを設定し直さない
+        // 精度に0を渡すと、sd-eventは250msの遅れを許容し、長押し中に期限を過ぎてもコールバックが呼ばれない
+        constexpr uint64_t kTimerAccuracyUsec = 1;
         refreshTimer_ = engine_->instance()->eventLoop().addTimeEvent(
-            CLOCK_MONOTONIC, nowUsec + hazkey::frontend::kCandidateRefreshCoalesceUsec, 0,
+            CLOCK_MONOTONIC, coalescer_.pendingDeadlineUsec(), kTimerAccuracyUsec,
             [this](EventSourceTime*, uint64_t) {
                 firePendingCandidateRefresh();
                 return true;
@@ -1287,13 +1288,18 @@ void HazkeyState::scheduleCandidateRefresh(bool isSuggest) {
 
 /** @brief タイマから期限到来した候補更新を実行する */
 void HazkeyState::firePendingCandidateRefresh() {
-    const uint64_t nowUsec = now(CLOCK_MONOTONIC);
-    if (!coalescer_.shouldFire(nowUsec)) {
-        // 古い、または、重複したコールバックは実行しない
+    // libuvのイベントループでは、タイマのコールバックが期限より早く呼ばれる場合がある
+    // 後続の要求はタイマを設定し直さないため、期限前でも保留があれば実行する
+    if (!coalescer_.hasPending()) {
         return;
     }
-    coalescer_.onRun(nowUsec);
-    runPendingCandidateRefresh();
+    if (isSecureInput()) {
+        // 保留中に秘匿入力欄へ変わった場合は、組成を再描画せずに破棄する
+        discardForSecureInput();
+    } else {
+        coalescer_.onRun(now(CLOCK_MONOTONIC));
+        runPendingCandidateRefresh();
+    }
     // タイマ経由ではキーイベント処理後の自動通知がないため、更新後の表示を明示的に通知する
     ic_->updatePreedit();
     ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
