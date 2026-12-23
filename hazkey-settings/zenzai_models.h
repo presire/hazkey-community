@@ -103,8 +103,8 @@ struct ZenzaiModelFamily {
 /**
  * @brief アプリケーションが提供する固定Zenzaiモデル系列カタログを返す
  *
- * @details 先頭3件は単一バリアントのzenz系列で従来の順序と値を保ち、
- *          末尾2件はjinen-v2 small/xsmall系列である
+ * @details 先頭4件は単一バリアントのzenz系列 (2件目がzenz-v3.5-xsmall)、
+ *          続く2件はjinen-v2 small/xsmall系列、末尾2件はNagamochi v1 Stage 1/2系列である
  *          返される参照はプロセス内で保持される固定値で、モデルのダウンロード状態を反映して変更されない
  *
  * @return 固定系列カタログへの読み取り専用参照

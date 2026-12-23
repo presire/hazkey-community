@@ -96,8 +96,7 @@ ZenzaiFamilyRow::ZenzaiFamilyRow(const ZenzaiModelFamily& family,
     descriptionLabel_->setForegroundRole(QPalette::PlaceholderText);
     rowContainer->addWidget(descriptionLabel_);
 
-    // Attribution is only rendered for families that carry it. zenz families
-    // keep their pre-existing single-description appearance.
+    // 作者・ライセンス・配布元は、情報を持つモデルのみに表示する
     if (!family_.author.isEmpty() || !family_.sourceUrl.isEmpty() ||
         !family_.licenseName.isEmpty()) {
         QStringList lines;
@@ -178,8 +177,7 @@ void ZenzaiFamilyRow::applyBoundVariant() {
 
     const ZenzaiModelOption& option = artifact();
 
-    // The object names follow the bound artifact so that key-based lookups keep
-    // working exactly as they did before quantizations were introduced.
+    // モデルのキーで部品を検索できるように、オブジェクト名を選択中の量子化に合わせる
     radio_->setObjectName(QStringLiteral("rb_") + option.key);
     downloadButton_->setObjectName(QStringLiteral("dlBtn_") + option.key);
     deleteButton_->setObjectName(QStringLiteral("delBtn_") + option.key);

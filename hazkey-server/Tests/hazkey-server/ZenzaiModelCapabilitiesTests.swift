@@ -12,6 +12,7 @@ final class ZenzaiModelCapabilitiesTests: XCTestCase {
     private let cases: [Case] = [
         Case(name: "zenz-v3.2-small.gguf", expected: true),
         Case(name: "zenz-v3.2-xsmall.gguf", expected: true),
+        Case(name: "zenz-v3.5-xsmall.gguf", expected: true),
         Case(name: "zenz-v3.1-small.gguf", expected: false),
         Case(name: "zenz-v3-small.gguf", expected: false),
         Case(name: "zenz-v2-small.gguf", expected: false),
@@ -26,6 +27,7 @@ final class ZenzaiModelCapabilitiesTests: XCTestCase {
     private let alignmentCases: [Case] = [
         Case(name: "zenz-v3.2-small.gguf", expected: true),
         Case(name: "zenz-v3.2-xsmall.gguf", expected: true),
+        Case(name: "zenz-v3.5-xsmall.gguf", expected: true),
         Case(name: "zenz-v3.2-small", expected: true),
         Case(name: "zenz-v4.0-small.gguf", expected: true),
         Case(name: "zenz-v3.1-small.gguf", expected: false),

@@ -18,7 +18,7 @@
 
 | 依存 | リポジトリ・ブランチ | commit | 備考 |
 |---|---|---|---|
-| llama.cppランタイムのフォーク<br>(サブモジュール`hazkey-server/llama.cpp`) | presire/llama.cpp<br>hazkeyブランチ | 47b0b9b | 共有ライブラリのsonameは.so.1 (`libllama.so.1`等) |
+| llama.cppランタイムのフォーク<br>(サブモジュール`hazkey-server/llama.cpp`) | presire/llama.cpp<br>hazkeyブランチ | af65044 | 共有ライブラリのsonameは.so.1 (`libllama.so.1`等) |
 | 変換エンジンのフォーク | presire/AzooKeyKanaKanjiConverter<br>hazkeyブランチ | 6728676 | 固定先は`hazkey-server/Package.resolved` |
 
 - `hazkey-server/Package.swift`は、<https://github.com/presire/AzooKeyKanaKanjiConverter>のhazkeyブランチを直接解決します。  

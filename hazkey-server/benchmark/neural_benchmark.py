@@ -63,6 +63,7 @@ BASELINE_LABEL = "ニューラル変換 OFF"   # ニューラル変換を使用�
 REPORT_MODELS = [  # 利用者の環境に存在するもののみを計測する候補モデル (表示名, ファイル名)
     ("zenz-v3.2-small", "zenz-v3.2-small.gguf"),
     ("zenz-v3.2-xsmall", "zenz-v3.2-xsmall.gguf"),
+    ("zenz-v3.5-xsmall (Q8_0)", "zenz-v3.5-xsmall.gguf"),
     ("jinen-v2-small (Q4_K_M)", "jinen-v2-small-Q4_K_M.gguf"),
     ("jinen-v2-small (Q5_K_M)", "jinen-v2-small-Q5_K_M.gguf"),
     ("jinen-v2-small (Q8_0)", "jinen-v2-small-Q8_0.gguf"),

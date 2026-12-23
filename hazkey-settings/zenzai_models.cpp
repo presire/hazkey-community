@@ -347,11 +347,13 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
      * @brief アプリケーションが提供する固定モデル系列カタログ
      *
      * @details 各エントリのURL、SHA256、表示サイズ、推奨フラグ、旧世代フラグ、期待バイト数はアプリケーションデータ契約の一部であり、実行時には変更されない
-     *          先頭3件は単一バリアントのzenz系列 (推奨の現行small、小容量のxsmall、旧世代small) であり、
+     *          先頭4件は単一バリアントのzenz系列であり、
+     *          順に推奨の現行small、zenz-v3.5-xsmall、小容量のxsmall、旧世代smallが並ぶ
      *          続く2件はjinen-v2 small/xsmall系列 (各4量子化バリアント)、末尾2件はNagamochi v1 Stage 1/2系列 (各1バリアント) である
      *          全バリアントのexpectedBytesは実測値である (zenz系列はHugging Faceが返すx-linked-sizeで、同時に返るx-linked-etagがここに固定したSHA256と一致することを確認済み)
      *          このためダウンロードは全て正確なサイズ検証と上限判定の対象となり、未知サイズ用の上限 (kUnknownSizeModelDownloadLimitBytes) はカタログ外のオプションに対する安全網にとどまる
-     *          zenz系列の帰属フィールド (author/sourceUrl/licenseName/licenseUrl) は空のままで、帰属を要求するjinen系列とNagamochi系列のみ作成者・配布元・ライセンスの情報を保持する
+     *          zenz-v3.5-xsmallを除くzenz系列の帰属フィールド (author/sourceUrl/licenseName/licenseUrl) は空のままで、
+     *          zenz-v3.5-xsmall系列、jinen系列、Nagamochi系列は作成者・配布元・ライセンスの情報を保持する
      */
     static const QVector<ZenzaiModelFamily> families = {
         /** @brief 推奨される現行small系列 (単一バリアント、約74[MB]) */
@@ -359,13 +361,13 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             QStringLiteral("zenz-v3.2-small"),
             QStringLiteral("zenz-v3.2-small"),
             QCoreApplication::translate("MainWindow",
-                              "Recommended: Latest version. Best conversion accuracy."),
+                              "Recommended: Best conversion accuracy."),
             {
                 {
                     QStringLiteral("zenz-v3.2-small"),
                     QStringLiteral("zenz-v3.2-small (Q5_K_M)"),
                     QCoreApplication::translate("MainWindow",
-                                      "Recommended: Latest version. Best conversion accuracy."),
+                                      "Recommended: Best conversion accuracy."),
                     QStringLiteral(
                         "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/"
                         "main/ggml-model-Q5_K_M.gguf"),
@@ -382,6 +384,41 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             QString(), // 配布元URL (帰属表示なしのため空)
             QString(), // ライセンス名 (帰属表示なしのため空)
             QString(), // ライセンスURL (帰属表示なしのため空)
+            true,      // 条件付け対応
+            true,      // 右文脈対応
+            true,      // アラインメント区切り対応
+        },
+        /** @brief 新しい構造 (zenz-hc4) の小容量系列 (単一バリアント、約58[MB]) */
+        {
+            QStringLiteral("zenz-v3.5-xsmall"),
+            QStringLiteral("zenz-v3.5-xsmall"),
+            QCoreApplication::translate(
+                "MainWindow",
+                "Small model with a new architecture.\n"
+                "Lighter than zenz-v3.2-small, with lower accuracy."),
+            {
+                {
+                    QStringLiteral("zenz-v3.5-xsmall"),
+                    QStringLiteral("zenz-v3.5-xsmall (Q8_0)"),
+                    QCoreApplication::translate(
+                        "MainWindow",
+                        "Small model with a new architecture.\n"
+                        "Lighter than zenz-v3.2-small, with lower accuracy."),
+                    QStringLiteral(
+                        "https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf/resolve/"
+                        "3f1dd14ab8e172e9be09ed02b9772678b9b5705a/ggml-model-Q8_0.gguf"),
+                    QStringLiteral(
+                        "47267b1158ef284d6b1229afd96c66ac6e1c520c41f73219792c49c9381df64b"),
+                    QStringLiteral("~58 MB"),
+                    false,
+                    false,
+                    58415808,
+                },
+            },
+            QStringLiteral("Miwa-Keita"),
+            QStringLiteral("https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf"),
+            QStringLiteral("CC-BY-SA-4.0"),
+            QStringLiteral("https://creativecommons.org/licenses/by-sa/4.0/"),
             true,      // 条件付け対応
             true,      // 右文脈対応
             true,      // アラインメント区切り対応
@@ -688,7 +725,7 @@ const QVector<ZenzaiModelOption>& availableZenzaiModels() {
      * @brief 系列カタログを平坦化したアーティファクト一覧
      *
      * @details availableZenzaiModelFamilies()の各系列のvariantsを順に連結したもので、従来の呼び出し側 (mainwindow.cpp等) との互換性を保つ
-     *          先頭3件はzenz単一バリアントで従来と同一の順序・値である
+     *          先頭4件はzenz系列の単一バリアントである
      */
     static const QVector<ZenzaiModelOption> options = []() {
         QVector<ZenzaiModelOption> flat;

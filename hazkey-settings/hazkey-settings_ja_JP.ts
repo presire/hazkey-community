@@ -1120,7 +1120,7 @@ hazkey-community-serverへの接続を確認してください</translation>
         <translation>更新をダウンロード</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="1124"/>
+        <location filename="zenzai_models.cpp" line="1161"/>
         <source>Recommended: %1</source>
         <translation>推奨: %1</translation>
     </message>
@@ -1130,49 +1130,56 @@ hazkey-community-serverへの接続を確認してください</translation>
         <translation>ニューラル変換モデルが設定されていません</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="361"/>
-        <location filename="zenzai_models.cpp" line="367"/>
-        <source>Recommended: Latest version. Best conversion accuracy.</source>
-        <translation>推奨: 最新バージョン
-最も高い変換精度</translation>
+        <location filename="zenzai_models.cpp" line="363"/>
+        <location filename="zenzai_models.cpp" line="369"/>
+        <source>Recommended: Best conversion accuracy.</source>
+        <translation>推奨: 最も高い変換精度</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="393"/>
-        <location filename="zenzai_models.cpp" line="399"/>
+        <location filename="zenzai_models.cpp" line="430"/>
+        <location filename="zenzai_models.cpp" line="436"/>
         <source>Smaller size. Faster on CPU, slightly lower accuracy.</source>
         <translation>小サイズ
 CPUで高速、変換精度はやや低い</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="425"/>
-        <location filename="zenzai_models.cpp" line="431"/>
+        <location filename="zenzai_models.cpp" line="462"/>
+        <location filename="zenzai_models.cpp" line="468"/>
         <source>Previous version. Legacy compatibility.</source>
         <translation>旧バージョン
 互換性維持用</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="450"/>
-        <location filename="zenzai_models.cpp" line="456"/>
-        <location filename="zenzai_models.cpp" line="472"/>
-        <location filename="zenzai_models.cpp" line="488"/>
-        <location filename="zenzai_models.cpp" line="504"/>
+        <location filename="zenzai_models.cpp" line="395"/>
+        <location filename="zenzai_models.cpp" line="403"/>
+        <source>Small model with a new architecture.
+Lighter than zenz-v3.2-small, with lower accuracy.</source>
+        <translation>小容量の新しい構造のモデルです
+zenz-v3.2-smallより軽く、精度は低めです</translation>
+    </message>
+    <message>
+        <location filename="zenzai_models.cpp" line="487"/>
+        <location filename="zenzai_models.cpp" line="493"/>
+        <location filename="zenzai_models.cpp" line="509"/>
+        <location filename="zenzai_models.cpp" line="525"/>
+        <location filename="zenzai_models.cpp" line="541"/>
         <source>Jinen v2 small model. Choose a quantization.</source>
         <translation>Jinen v2 smallモデル
 量子化を選択してください</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="529"/>
-        <location filename="zenzai_models.cpp" line="535"/>
-        <location filename="zenzai_models.cpp" line="551"/>
-        <location filename="zenzai_models.cpp" line="567"/>
-        <location filename="zenzai_models.cpp" line="583"/>
+        <location filename="zenzai_models.cpp" line="566"/>
+        <location filename="zenzai_models.cpp" line="572"/>
+        <location filename="zenzai_models.cpp" line="588"/>
+        <location filename="zenzai_models.cpp" line="604"/>
+        <location filename="zenzai_models.cpp" line="620"/>
         <source>Jinen v2 xsmall model. Choose a quantization.</source>
         <translation>Jinen v2 xsmallモデル
 量子化を選択してください</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="608"/>
-        <location filename="zenzai_models.cpp" line="617"/>
+        <location filename="zenzai_models.cpp" line="645"/>
+        <location filename="zenzai_models.cpp" line="654"/>
         <source>Nagamochi v1 (RWKV-7) Stage 1.
 Recommended among the Nagamochi models.
 Trained on the same data as zenz.</source>
@@ -1181,8 +1188,8 @@ Nagamochiの中での推奨モデルです
 zenzと同じデータで学習したモデルです</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="646"/>
-        <location filename="zenzai_models.cpp" line="656"/>
+        <location filename="zenzai_models.cpp" line="683"/>
+        <location filename="zenzai_models.cpp" line="693"/>
         <source>Nagamochi v1 (RWKV-7) Stage 2.
 Extra training with input history and corrections.
 Less accurate than Stage 1 without context.
@@ -1654,7 +1661,7 @@ It is not shown for a longer reading or for predictions.</source>
         <translation>完全一致では活用形を作りません</translation>
     </message>
     <message>
-        <location filename="zenzai_models.cpp" line="1127"/>
+        <location filename="zenzai_models.cpp" line="1164"/>
         <source> (downloaded)</source>
         <translation>（ダウンロード済み）</translation>
     </message>
@@ -1674,22 +1681,22 @@ It is not shown for a longer reading or for predictions.</source>
         <translation>ダウンロード</translation>
     </message>
     <message>
-        <location filename="zenzai_family_row.cpp" line="105"/>
+        <location filename="zenzai_family_row.cpp" line="104"/>
         <source>Model by %1 · License: %2</source>
         <translation>作者: %1 · ライセンス: %2</translation>
     </message>
     <message>
-        <location filename="zenzai_family_row.cpp" line="109"/>
+        <location filename="zenzai_family_row.cpp" line="108"/>
         <source>Model by %1</source>
         <translation>作者: %1</translation>
     </message>
     <message>
-        <location filename="zenzai_family_row.cpp" line="113"/>
+        <location filename="zenzai_family_row.cpp" line="112"/>
         <source>Source: %1</source>
         <translation>配布元: %1</translation>
     </message>
     <message>
-        <location filename="zenzai_family_row.cpp" line="116"/>
+        <location filename="zenzai_family_row.cpp" line="115"/>
         <source>Downloaded on demand from the source above. Model weights are not bundled with Hazkey Community.</source>
         <translation>上記の配布元から必要時にダウンロードされます&lt;br&gt;モデルの重みはHazkey Communityに同梱されません</translation>
     </message>

@@ -433,6 +433,10 @@ Fcitx 5の最低要件は、従来どおり5.0.4のままです。
 [togatogah](https://huggingface.co/togatogah)氏が公開するQwen3ベースの**Jinen v2**および、  
 [Miwa-Keita](https://huggingface.co/Miwa-Keita)氏が公開するRWKV-7ベースの**Nagamochi**に対応します。  
 
+- zenz-v3.5-xsmall (`Q8_0`、CC-BY-SA-4.0、zenz-hc4ベース)  
+  zenz-v3.2-xsmallより正確な傾向で、zenz-v3.2-smallより軽いモデルです。  
+  
+  zenz-v3と同じ入力形式で、条件付け・右文脈・アラインメント区切りに対応します。  
 - Jinen v2: small / xsmall (CC-BY-SA-4.0)  
 - 量子化は、`f16` / `Q8_0` / `Q5_K_M` / `Q4_K_M`から選択できます。  
 - 設定画面の表記は、モデルに依存しない[ニューラル変換]に統一しています。  

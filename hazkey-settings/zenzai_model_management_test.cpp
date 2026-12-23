@@ -128,6 +128,8 @@ class ZenzaiModelManagementTest : public QObject {
     void testModelCapabilitySupport();
     /** @brief Nagamochi 2系列のフラグ・URL・SHA256・サイズを固定値で検証する */
     void testNagamochiCatalog();
+    /** @brief zenz-v3.5-xsmallの並び順・URL・SHA256・サイズ・帰属を固定値で検証する */
+    void testZenzV35Catalog();
     /** @brief GGUFヘッダのgeneral.architectureを合成ファイルで検証する */
     void testGgufArchitecture();
     /** @brief 作業スレッド用の整合性検証が、一致するファイルだけを受理しキャッシュに触れないことを検証する */
@@ -521,6 +523,7 @@ void ZenzaiModelManagementTest::testModelCapabilitySupport() {
         {"zenz-v3.2-small", true, true, true},
         {"zenz-v3.2-xsmall", true, true, true},
         {"zenz-v3.1-small", true, false, false},
+        {"zenz-v3.5-xsmall", true, true, true},
         {"jinen-v2-small", false, false, false},
         {"jinen-v2-xsmall", false, false, false},
         {"nagamochi-v1-stage1", true, true, true},
@@ -582,6 +585,40 @@ void ZenzaiModelManagementTest::testNagamochiCatalog() {
     const ZenzaiModelOption* recommended = findZenzaiModelByKey(QStringLiteral("zenz-v3.2-small"));
     QVERIFY(recommended != nullptr);
     QVERIFY(recommended->recommended);
+}
+
+void ZenzaiModelManagementTest::testZenzV35Catalog() {
+    const QString key = QStringLiteral("zenz-v3.5-xsmall");
+
+    // zenz-v3.2-xsmallの1つ上に並ぶ
+    const QVector<ZenzaiModelFamily>& families = availableZenzaiModelFamilies();
+    QVERIFY(families.size() > 2);
+    QCOMPARE(families.at(2).familyKey, QStringLiteral("zenz-v3.2-xsmall"));
+    const ZenzaiModelFamily& family = families.at(1);
+    QCOMPARE(family.familyKey, key);
+    QCOMPARE(family.displayName, key);
+    QCOMPARE(family.author, QStringLiteral("Miwa-Keita"));
+    QCOMPARE(family.sourceUrl,
+             QStringLiteral("https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf"));
+    QCOMPARE(family.licenseName, QStringLiteral("CC-BY-SA-4.0"));
+    QCOMPARE(family.licenseUrl,
+             QStringLiteral("https://creativecommons.org/licenses/by-sa/4.0/"));
+    QVERIFY(family.supportsConditioning);
+    QVERIFY(family.supportsRightContext);
+    QVERIFY(family.supportsAlignmentSeparator);
+    QCOMPARE(family.variants.size(), 1);
+
+    const ZenzaiModelOption& variant = family.variants.first();
+    QCOMPARE(variant.key, key);
+    QCOMPARE(variant.displayName, QStringLiteral("zenz-v3.5-xsmall (Q8_0)"));
+    QCOMPARE(variant.url,
+             QStringLiteral("https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf/resolve/"
+                            "3f1dd14ab8e172e9be09ed02b9772678b9b5705a/ggml-model-Q8_0.gguf"));
+    QCOMPARE(variant.sha256,
+             QStringLiteral("47267b1158ef284d6b1229afd96c66ac6e1c520c41f73219792c49c9381df64b"));
+    QCOMPARE(variant.expectedBytes, static_cast<qint64>(58415808));
+    QVERIFY(!variant.recommended);
+    QVERIFY(!variant.isLegacyGen);
 }
 
 void ZenzaiModelManagementTest::testGgufArchitecture() {
