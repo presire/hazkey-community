@@ -55,3 +55,15 @@ msgstr "ライブ変換を有効化しました"
 
 msgid "Live conversion disabled"
 msgstr "ライブ変換を無効化しました"
+
+msgid "Pinned"
+msgstr "固定"
+
+msgid "This candidate cannot be pinned"
+msgstr "この候補は固定できません"
+
+msgid "Candidates cannot be pinned while neural conversion is disabled"
+msgstr "ニューラル変換が無効のため固定できません"
+
+msgid "No conversion result to pin is displayed"
+msgstr "固定できる変換結果が表示されていません"

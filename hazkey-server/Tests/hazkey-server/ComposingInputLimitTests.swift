@@ -88,6 +88,8 @@ final class ComposingInputLimitTests: XCTestCase {
                 XCTAssertEqual(state.inputChar(inputString: "か").status, .success)
                 XCTAssertEqual(state.composingText.value.input.count, emptyInputs + 1)
                 state.currentCandidateList = [prediction(reading: "カナ")]
+                state.serverConfig.zenzaiAvailable = true
+                state.serverConfig.currentProfile.zenzaiEnable = true
                 let before = state.composingText.value
                 XCTAssertEqual(HazkeyServerState.predictionInputElementUpperBound(
                     reading: "カナ", composing: before), emptyInputs + 2)

@@ -37,3 +37,15 @@ msgstr ""
 
 msgid "Live conversion disabled"
 msgstr ""
+
+msgid "Pinned"
+msgstr ""
+
+msgid "This candidate cannot be pinned"
+msgstr ""
+
+msgid "Candidates cannot be pinned while neural conversion is disabled"
+msgstr ""
+
+msgid "No conversion result to pin is displayed"
+msgstr ""

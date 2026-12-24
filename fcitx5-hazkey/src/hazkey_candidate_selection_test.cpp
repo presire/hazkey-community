@@ -114,6 +114,47 @@ void testTypoCorrectionComment() {
 }
 
 /**
+ * @brief 固定中の表記を一覧の行から省き、表記全体は確定とpreeditに残ることを検証する
+ *
+ * 固定の表記で始まらない訂正候補は全体を表示し、注記は表示用の文字列の桁数で揃える
+ */
+void testPinnedCandidateDisplay() {
+    google::protobuf::RepeatedPtrField<
+        hazkey::commands::CandidatesResult_Candidate>
+        data;
+    data.Add()->set_text("会議で資料");
+    auto* prefixedCorrection = data.Add();
+    prefixedCorrection->set_text("会議で失敗した");
+    prefixedCorrection->set_is_typo_correction(true);
+    auto* unprefixedCorrection = data.Add();
+    unprefixedCorrection->set_text("失敗");
+    unprefixedCorrection->set_is_typo_correction(true);
+
+    fcitx::HazkeyCandidateList pinned(data, "会議で");
+    const auto& stripped = pinned.getCandidate(0);
+    assert(stripped.text().toString() == "資料");
+    assert(stripped.getPreedit()[0] == "会議で資料");
+    assert(stripped.fallbackCommitText() == "会議で資料");
+
+    const auto& corrected = pinned.getCandidate(1);
+    assert(corrected.text().toString() == "失敗した");
+    assert(corrected.getPreedit()[0] == "会議で失敗した");
+    assert(corrected.fallbackCommitText() == "会議で失敗した");
+#ifdef HAZKEY_HAS_CANDIDATE_COMMENT
+    const auto& unprefixed = pinned.getCandidate(2);
+    assert(unprefixed.text().toString() == "失敗");
+    // 注記は、固定の表記を省いた表示用の文字列の最大桁数に揃う
+    const int alignedColumns = hazkey::frontend::displayColumns(
+        corrected.text().toString() + corrected.comment().stringAt(0));
+    assert(alignedColumns == 12);
+    assert(hazkey::frontend::displayColumns(
+               unprefixed.text().toString() +
+               unprefixed.comment().stringAt(0)) == alignedColumns);
+#endif
+    std::cout << "[PASS] pinned candidate display\n";
+}
+
+/**
  * @brief ページ内位置の有効判定を表で検証する
  *
  * 複数ページ・末尾の不完全ページ・サーバ形状・不正寸法・極端なページ番号をまとめて確認する
@@ -470,6 +511,7 @@ int main() {
     testFinalPageEmptySlotIsNoOp();
     testCandidateListPagingSelection();
     testTypoCorrectionComment();
+    testPinnedCandidateDisplay();
     testPointerSelectionMapsPageLocalIndex();
     return 0;
 }

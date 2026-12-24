@@ -153,7 +153,8 @@ void HazkeyUi::updatePreeditSelection(const std::string& text,
 }
 
 void HazkeyUi::updatePreeditRange(const std::string& text, glong startChar,
-                                  glong endChar, guint cursorChar) {
+                                  glong endChar, guint cursorChar,
+                                  glong pinnedLen) {
     if (retired_ || secureInput_) {
         return;
     }
@@ -164,6 +165,13 @@ void HazkeyUi::updatePreeditRange(const std::string& text, glong startChar,
                                    IBUS_ATTR_UNDERLINE_SINGLE,
                                    static_cast<guint>(startChar),
                                    static_cast<guint>(endChar));
+    }
+    if (pinnedLen > 0) {
+        // IBusのWaylandクライアントは、この背景色と文字色の組を装飾として認識する
+        ibus_text_append_attribute(t, IBUS_ATTR_TYPE_BACKGROUND, 0xC8C8F0, 0,
+                                   static_cast<guint>(pinnedLen));
+        ibus_text_append_attribute(t, IBUS_ATTR_TYPE_FOREGROUND, 0x000000, 0,
+                                   static_cast<guint>(pinnedLen));
     }
     ibus_engine_update_preedit_text(engine_, t, cursorChar, TRUE);
 }

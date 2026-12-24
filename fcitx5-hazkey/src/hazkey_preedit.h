@@ -49,8 +49,10 @@ class HazkeyPreedit {
      * 非インライン表示ではパネル側の仕様に合わせて未設定 (-1) を維持する
      *
      * @param text 表示する文字列
+     * @param pinnedText 先頭に固定している表記 (textの先頭と一致する範囲を太字にする)
      */
-    void setSimplePreedit(const std::string &text);
+    void setSimplePreedit(const std::string &text,
+                          const std::string &pinnedText = "");
     /**
      * @brief 生かなのpreeditを下線表示し、指定したUTF-8バイト位置へカーソルを置く
      * @param text 表示する生かな文字列

@@ -347,6 +347,14 @@ class MainWindow : public QWidget {
      *          UI状態の読み取り専用でdirtyには触れない
      */
     void updateGpuKeepaliveUi();
+    /**
+     * @brief ニューラル変換の有効状態に合わせて候補の固定・解除ホットキーの有効状態とツールチップを更新する
+     *
+     * @details ニューラル変換が有効かつチェックされている時のみ入力欄とラベルを有効にする
+     *          無効表示でもキーの値は保持し、保存や未保存変更の判定には触れない
+     *          UI状態の読み取り専用でdirtyには触れない
+     */
+    void updateCandidatePinHotkeysUi();
     /** @brief ディスク状態とダウンロード状態からモデル管理ダイアログのボタンを復元する */
     void refreshZenzaiDialogButtonStates();
     /** @brief ダイアログ用のダウンロード済みモデル検査結果をディスクから再作成する */

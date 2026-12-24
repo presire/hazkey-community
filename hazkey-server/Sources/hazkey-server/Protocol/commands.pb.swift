@@ -294,13 +294,14 @@ nonisolated struct Hazkey_Commands_PrefixComplete: Sendable {
   init() {}
 }
 
-/// 予測候補を、先頭部分の表記として固定する
+/// 候補を、先頭部分の表記として固定する
 ///
-/// 候補の読みのうち未入力の残りを入力中テキストに追加する
+/// 候補の方が長い場合は、読みのうち未入力の残りを入力中テキストに追加する
 ///
 /// 固定した表記は、以降のZenzai変換で先頭に必ず来る表記として扱われる
 ///
 /// - Note: 既定のホットキーは[F5]キー
+/// - Note: 固定はニューラル変換が有効な場合のみ使用できる
 /// - Important: PrefixCompleteとは異なり、文字列をアプリケーションへ確定 (コミット) しない
 nonisolated struct Hazkey_Commands_AcceptPrediction: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -550,6 +551,88 @@ nonisolated struct Hazkey_Commands_ToggleZenzaiResult: Sendable {
   init() {}
 }
 
+/// AcceptPredictionの結果 (失敗時も理由を示すために返す)
+nonisolated struct Hazkey_Commands_AcceptPredictionResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// 固定の結果
+  var outcome: Hazkey_Commands_AcceptPredictionResult.Outcome = .unspecified
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  /// 固定の結果
+  nonisolated enum Outcome: SwiftProtobuf.Enum, Swift.CaseIterable {
+    typealias RawValue = Int
+
+    /// 未設定
+    case unspecified // = 0
+
+    /// 固定した
+    case pinned // = 1
+
+    /// 固定できない候補である
+    case notPinnable // = 2
+
+    /// ニューラル変換が無効のため固定できない
+    case neuralConversionDisabled // = 3
+    case UNRECOGNIZED(Int)
+
+    init() {
+      self = .unspecified
+    }
+
+    init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .pinned
+      case 2: self = .notPinnable
+      case 3: self = .neuralConversionDisabled
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .pinned: return 1
+      case .notPinnable: return 2
+      case .neuralConversionDisabled: return 3
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    static let allCases: [Hazkey_Commands_AcceptPredictionResult.Outcome] = [
+      .unspecified,
+      .pinned,
+      .notPinnable,
+      .neuralConversionDisabled,
+    ]
+
+  }
+
+  init() {}
+}
+
+/// 固定した表記を、最後に固定した分から1段解除する
+///
+/// 例えば「言峰」、「言峰神父」の順に固定した場合は、「言峰」の固定へ戻る
+///
+/// 入力中テキストは変更しない
+///
+/// - Note: 固定が無い場合も成功を返す
+nonisolated struct Hazkey_Commands_UnpinCandidate: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+}
+
 /// 文字列の戻り値
 nonisolated struct Hazkey_Commands_Text: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -578,6 +661,9 @@ nonisolated struct Hazkey_Commands_TextWithCursor: Sendable {
 
   /// カーソルより後の文字列
   var afterCursor: String = String()
+
+  /// 先頭に固定している表記 (固定が無い場合は空、GetHiraganaWithCursorの応答のみ)
+  var pinnedText: String = String()
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1378,6 +1464,59 @@ nonisolated extension Hazkey_Commands_ToggleZenzaiResult: SwiftProtobuf.Message,
   }
 }
 
+nonisolated extension Hazkey_Commands_AcceptPredictionResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".AcceptPredictionResult"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}outcome\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.outcome) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.outcome != .unspecified {
+      try visitor.visitSingularEnumField(value: self.outcome, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_AcceptPredictionResult, rhs: Hazkey_Commands_AcceptPredictionResult) -> Bool {
+    if lhs.outcome != rhs.outcome {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Hazkey_Commands_AcceptPredictionResult.Outcome: SwiftProtobuf._ProtoNameProviding {
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0OUTCOME_UNSPECIFIED\0\u{1}PINNED\0\u{1}NOT_PINNABLE\0\u{1}NEURAL_CONVERSION_DISABLED\0")
+}
+
+nonisolated extension Hazkey_Commands_UnpinCandidate: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".UnpinCandidate"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_UnpinCandidate, rhs: Hazkey_Commands_UnpinCandidate) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Hazkey_Commands_Text: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Text"
   static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0")
@@ -1410,7 +1549,7 @@ nonisolated extension Hazkey_Commands_Text: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Hazkey_Commands_TextWithCursor: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".TextWithCursor"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}beforeCursosr\0\u{1}onCursor\0\u{1}afterCursor\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}beforeCursosr\0\u{1}onCursor\0\u{1}afterCursor\0\u{3}pinned_text\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1421,6 +1560,7 @@ nonisolated extension Hazkey_Commands_TextWithCursor: SwiftProtobuf.Message, Swi
       case 1: try { try decoder.decodeSingularStringField(value: &self.beforeCursosr) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.onCursor) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.afterCursor) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.pinnedText) }()
       default: break
       }
     }
@@ -1436,6 +1576,9 @@ nonisolated extension Hazkey_Commands_TextWithCursor: SwiftProtobuf.Message, Swi
     if !self.afterCursor.isEmpty {
       try visitor.visitSingularStringField(value: self.afterCursor, fieldNumber: 3)
     }
+    if !self.pinnedText.isEmpty {
+      try visitor.visitSingularStringField(value: self.pinnedText, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1443,6 +1586,7 @@ nonisolated extension Hazkey_Commands_TextWithCursor: SwiftProtobuf.Message, Swi
     if lhs.beforeCursosr != rhs.beforeCursosr {return false}
     if lhs.onCursor != rhs.onCursor {return false}
     if lhs.afterCursor != rhs.afterCursor {return false}
+    if lhs.pinnedText != rhs.pinnedText {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

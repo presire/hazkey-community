@@ -189,6 +189,8 @@ class HazkeyServerConfig {
     ///
     /// バックエンドデバイスとモデルパスの両方が揃った場合に真になる
     var zenzaiAvailable: Bool
+    /// 現在のプロファイルでニューラル変換を使用できるかどうか
+    var isZenzaiUsable: Bool { zenzaiAvailable && currentProfile.zenzaiEnable }
     /// 有効なニューラル変換モデルのパスである
     ///
     /// モデルが見つからない場合はnilになる
@@ -537,6 +539,7 @@ class HazkeyServerConfig {
         newConf.autoConvertMinChars = 2
         newConf.autoConvertHotkey = "Control+Shift+L"
         newConf.acceptPredictionHotkey = "F5"
+        newConf.unpinCandidateHotkey = "Shift+F5"
         newConf.zenzaiToggleHotkey = "Control+Alt+Z"
         newConf.kanaCycleHotkey = "Muhenkan"
         newConf.undoCommitHotkey = "Control+Alt+U"
@@ -1091,6 +1094,10 @@ class HazkeyServerConfig {
         // 空文字列は確定取消の無効化を表すため、フィールドが無い場合だけ既定値で補う
         if !normalized.hasUndoCommitHotkey {
             normalized.undoCommitHotkey = defaults.undoCommitHotkey
+        }
+        // 空文字列は固定の解除の無効化を表すため、フィールドが無い場合だけ既定値で補う
+        if !normalized.hasUnpinCandidateHotkey {
+            normalized.unpinCandidateHotkey = defaults.unpinCandidateHotkey
         }
         if !normalized.specialConversionMode.hasHalfwidthKatakana {
             normalized.specialConversionMode.halfwidthKatakana =

@@ -146,6 +146,7 @@ final class PerfProbe: @unchecked Sendable {
         case .toggleZenzai: return "toggleZenzai"
         case .commitComposition: return "commitComposition"
         case .undoLastCommit: return "undoLastCommit"
+        case .unpinCandidate: return "unpinCandidate"
         case .none:
             return "none"
         }

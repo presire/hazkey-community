@@ -1393,11 +1393,18 @@ class HazkeyServerState {
         didSet {
             candidateCompositionSnapshot = currentCandidateList == nil ? nil : composingText.value
             candidateLeftContextSnapshot = currentCandidateList == nil ? nil : zenzaiLeftContextForModel
+            currentLiveCandidateIndex = nil
             if currentCandidateList == nil {
                 nagamochiCorrectionLookup = nil
             }
         }
     }
+    /// サジェストの候補リスト内で、ライブ変換として表示している候補の位置
+    ///
+    /// サジェスト以外の候補リストや、ライブ変換を表示していない場合はnil
+    ///
+    /// currentCandidateListを書き換えると消えるため、候補リストを格納した後に設定する
+    private var currentLiveCandidateIndex: Int?
     /// 最後に作った候補リストに対応する、Nagamochiの訂正の照合表
     ///
     /// Zenzaiが無効な変換では作らない
@@ -1879,6 +1886,7 @@ class HazkeyServerState {
             return Self.composingLimitFailure()
         }
         composingText.value = nextComposingText
+        releaseStalePin(for: nextComposingText)
         isSubInputMode = nextSubInputMode
         isShiftPressedAlone = false
         shiftPressedAt = nil
@@ -1978,6 +1986,7 @@ class HazkeyServerState {
         next.deleteBackwardFromCursorPosition(count: 1)
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
         composingText.value = next
+        releaseStalePin(for: next)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
         }
@@ -1994,6 +2003,7 @@ class HazkeyServerState {
         next.deleteForwardFromCursorPosition(count: 1)
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
         composingText.value = next
+        releaseStalePin(for: next)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
         }
@@ -2487,18 +2497,27 @@ class HazkeyServerState {
                 convertTarget: text.convertTarget)
         }
         composingText.value = text
+        // 部分確定では、残りの読みが偶然同じ読みで始まっても固定を引き継がない
+        // 全確定では、確定取消で固定も戻せるように残す
+        if !text.isEmpty {
+            _ = withConversionSession { converter.clearAcceptedPrefix() }
+        }
         return nil
     }
 
-    /// 予測候補を先頭の固定表記として受け入れる (上流ad714fe / #357)
+    /// 候補を先頭の表記として固定する (上流ad714fe / #357を拡張)
     ///
-    /// completePrefixと異なり確定はせず、候補の残りの読みを組成テキストに追加し、受け入れた表記を以降のZenzai変換の先頭の制約とする
+    /// completePrefixと異なり確定はせず、候補の方が長い場合は残りの読みを組成テキストに追加し、固定した表記を以降のZenzai変換の先頭の制約とする
     ///
     /// まだ確定していないため、学習データは更新しない
     ///
-    /// - Parameter candidateIndex: 候補リスト内の受け入れる候補の位置
-    /// - Returns: 成功時は[.success]、候補が見つからない場合や受け入れられない場合、組成の保持上限に抵触する場合は[.failed]を含むレスポンス
-    /// - Note: 受入のホットキーは設定で変更できる (既定は[F5]キー)
+    /// 固定済みの場合は、固定の段を重ねて範囲を後ろへ延ばす
+    ///
+    /// ライブ変換の候補を固定する時に末尾が確定前の[n]の場合は、[ん]に確定して変換し直した結果を固定する
+    ///
+    /// - Parameter candidateIndex: 候補リスト内の固定する候補の位置
+    /// - Returns: 成功時は[.success]、候補が見つからない場合や固定できない場合、組成の保持上限に抵触する場合は[.failed]を含むレスポンス
+    /// - Note: 固定のホットキーは設定で変更できる (既定は[F5]キー)
     func acceptPrediction(candidateIndex: Int) -> Hazkey_ResponseEnvelope {
         settlePendingCommit()
         if let failure = staleCandidateFailure() { return failure }
@@ -2510,13 +2529,71 @@ class HazkeyServerState {
                 $0.errorMessage = "Candidate index \(candidateIndex) not found."
             }
         }
-        guard case .fromConverter(let candidate) = list[candidateIndex] else {
-            return Hazkey_ResponseEnvelope.with {
-                $0.status = .failed
-                $0.errorMessage = "Candidate index \(candidateIndex) is not a converter candidate."
-            }
+        guard serverConfig.isZenzaiUsable else {
+            return Self.pinFailure(
+                .neuralConversionDisabled, "Pinning a candidate requires neural conversion.")
         }
-        // 受け入れ後の組成は候補の読み全体になるため、文字数・UTF-8バイト数と入力要素数の上界を検査する
+        if candidateIndex == currentLiveCandidateIndex,
+            trailingNResolvedReading(of: candidateRequestText(is_suggest: true)) != nil
+        {
+            return pinLiveCandidateResolvingTrailingN()
+        }
+        return pinCandidate(list[candidateIndex], at: candidateIndex)
+    }
+
+    /// 末尾の確定前の[n]を[ん]に確定してサジェストを作り直し、新しいライブ変換の候補を固定する
+    ///
+    /// - Returns: 固定の結果を含むレスポンス
+    /// - Note: 固定できない場合は、組成と候補リストを呼び出し前の状態へ戻す
+    private func pinLiveCandidateResolvingTrailingN() -> Hazkey_ResponseEnvelope {
+        let composing = composingText.value
+        let list = currentCandidateList
+        let liveIndex = currentLiveCandidateIndex
+        let leftContext = candidateLeftContextSnapshot
+        let correctionLookup = nagamochiCorrectionLookup
+        func restore() {
+            composingText.value = composing
+            currentCandidateList = list
+            currentLiveCandidateIndex = liveIndex
+            candidateLeftContextSnapshot = leftContext
+            nagamochiCorrectionLookup = correctionLookup
+        }
+
+        // サジェストは読み全体を変換しているため、カーソルを末尾へ移してから区切りを挿入する
+        composingText.value = candidateRequestText(is_suggest: true)
+        if let failure = ensureCompositionSeparatorForConversion() {
+            restore()
+            return failure
+        }
+        // 固定する前はライブ変換を表示できていたため、最小文字数の条件は適用しない
+        restoreLiveConversionComposition = composingText.value.convertTarget
+        let (candidatesResult, serverCandidates) = makeCandidatesResult(is_suggest: true)
+        let newLiveIndex = Int(candidatesResult.liveTextIndex)
+        guard serverCandidates.indices.contains(newLiveIndex) else {
+            restore()
+            return Self.pinFailure(.notPinnable, "No live conversion candidate to pin.")
+        }
+        currentCandidateList = serverCandidates
+        let response = pinCandidate(serverCandidates[newLiveIndex], at: newLiveIndex)
+        if response.status != .success { restore() }
+        return response
+    }
+
+    /// 検証済みの候補を固定して、組成を候補の読み全体まで伸ばす
+    ///
+    /// - Parameters:
+    ///   - entry: 固定する候補
+    ///   - candidateIndex: エラーメッセージに含める候補の位置
+    /// - Returns: 固定の結果を含むレスポンス
+    /// - Note: 失敗した場合は組成と候補リストを変更しない
+    private func pinCandidate(_ entry: DisplayedCandidate, at candidateIndex: Int) -> Hazkey_ResponseEnvelope {
+        // 半角カタカナを固定すると、続きの変換まで半角になるため対象外とする
+        guard case .fromConverter(let candidate) = entry,
+            !candidate.text.unicodeScalars.contains(where: { (0xFF61...0xFF9F).contains($0.value) })
+        else {
+            return Self.pinFailure(.notPinnable, "Candidate index \(candidateIndex) cannot be pinned.")
+        }
+        // 固定後の組成は候補の読み全体になり得るため、文字数・UTF-8バイト数と入力要素数の上界を検査する
         // 変換エンジンのセッション状態を書き換える前に、保持上限を超える候補を拒否する
         let candidateReading = candidate.data.map(\.ruby).joined()
         guard !Self.exceedsComposingLimit(candidateReading) else {
@@ -2531,15 +2608,63 @@ class HazkeyServerState {
             converter.acceptPredictionCandidate(candidate, composingText: &composing)
         } ?? false
         guard accepted else {
-            return Hazkey_ResponseEnvelope.with {
-                $0.status = .failed
-                $0.errorMessage = "Candidate \(candidate.text) is not an applicable prediction."
-            }
+            return Self.pinFailure(
+                .notPinnable, "Candidate index \(candidateIndex) does not match the composing text.")
         }
         composingText.value = composing
         currentCandidateList = nil
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
+            $0.acceptPredictionResult.outcome = .pinned
+        }
+    }
+
+    /// 固定できなかった理由を含む失敗応答を作る
+    private static func pinFailure(
+        _ outcome: Hazkey_Commands_AcceptPredictionResult.Outcome, _ message: String
+    ) -> Hazkey_ResponseEnvelope {
+        Hazkey_ResponseEnvelope.with {
+            $0.status = .failed
+            $0.errorMessage = message
+            $0.acceptPredictionResult.outcome = outcome
+        }
+    }
+
+    /// 先頭に固定した表記の最後の1段を解除する
+    ///
+    /// それより前の段は残る
+    ///
+    /// 組成テキストは変更せず、候補リストは表記が変わるため破棄する
+    ///
+    /// - Returns: 固定の有無に関わらず.successを含むレスポンス
+    func unpinCandidate() -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
+        _ = withConversionSession { converter.removeLastAcceptedPrefix() }
+        currentCandidateList = nil
+        return Hazkey_ResponseEnvelope.with { $0.status = .success }
+    }
+
+    /// 先頭に固定している表記 (固定が無い場合やニューラル変換を使用できない場合は空)
+    var pinnedText: String {
+        guard serverConfig.isZenzaiUsable else { return "" }
+        let pinned = withConversionSession {
+            converter.acceptedPrefixCandidate(for: composingText.value)
+        }
+        return pinned.flatMap { $0 }?.text ?? ""
+    }
+
+    /// 読みが先頭に残っていない固定の段を解除し、ニューラル変換を使用できない場合は全段を解除する
+    ///
+    /// 読みを打ち直した時や、ニューラル変換を有効に戻した時に、解除した固定を復活させない
+    ///
+    /// - Parameter text: 判定する組成テキスト (文節の境界の調整では境界までの読み)
+    func releaseStalePin(for text: ComposingText) {
+        _ = withConversionSession {
+            if serverConfig.isZenzaiUsable {
+                converter.releaseAcceptedPrefixes(notRemainingIn: text)
+            } else {
+                converter.clearAcceptedPrefix()
+            }
         }
     }
 
@@ -2629,13 +2754,14 @@ class HazkeyServerState {
         }
     }
 
-    /// 組成テキストのひらがなを、カーソル位置付きで返す
+    /// 組成テキストのひらがなを、カーソル位置と固定中の表記付きで返す
     ///
-    /// - Returns: 3分割したひらがなを含むレスポンス
+    /// - Returns: 3分割したひらがなと固定中の表記を含むレスポンス
     func getHiraganaWithCursor() -> Hazkey_ResponseEnvelope {
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
             $0.textWithCursor = Self.makeTextWithCursor(from: composingText.value)
+            $0.textWithCursor.pinnedText = pinnedText
         }
     }
 
@@ -2712,6 +2838,25 @@ class HazkeyServerState {
         guard !Self.exceedsComposingLimit(next) else { return Self.composingLimitFailure() }
         composingText.value = next
         return nil
+    }
+
+    /// 末尾の確定前の[n]が、組成の区切りの挿入で[ん]になる場合の読みを返す
+    ///
+    /// - Parameter text: カーソルが末尾にある組成テキスト
+    /// - Returns: 確定後の読み、末尾が[n]でない場合や区切りを挿入しても[ん]にならない場合はnil
+    private func trailingNResolvedReading(of text: ComposingText) -> String? {
+        let reading = text.toHiragana()
+        guard reading.hasSuffix("n"), let lastInput = text.input.last,
+            lastInput.piece != .compositionSeparator
+        else { return nil }
+        var withSeparator = text
+        withSeparator.insertAtCursorPosition([
+            ComposingText.InputElement(
+                piece: .compositionSeparator,
+                inputStyle: .mapped(id: .tableName(currentTableName)))
+        ])
+        let resolved = String(reading.dropLast()) + "ん"
+        return withSeparator.toHiragana() == resolved ? resolved : nil
     }
 
     /// 変換エンジンへ渡す組成テキストを返す
@@ -2969,6 +3114,8 @@ class HazkeyServerState {
         }
 
         let copiedComposingText = candidateRequestText(is_suggest: is_suggest)
+        releaseStalePin(for: copiedComposingText)
+        let isPinned = !pinnedText.isEmpty
         if let perfProbe {
             let request = CandidateRequestSignature(
                 composingText: composingText.value,
@@ -3053,31 +3200,22 @@ class HazkeyServerState {
         // 直接入力を含む組成は読みが確定していないため対象外とする
         // 読み全体が一致するため、先頭の語をライブ変換の表記にして、確定では他の特殊候補と同じくカーソルまでの読みを消費する
         // 学習の注釈・学習・訂正履歴の対象外であり、注釈の読みは空にして位置だけを対応させる
+        // 固定中は、固定した表記をライブ変換の表記から外さないように差し込まない
         // 完全一致の語の差し込みの区間を[exact_match_ms]へ積む
         let exactMatchStartedAt = perfProbe?.now()
-        if serverConfig.currentProfile.useUserDictionaryEffective,
+        if !isPinned, serverConfig.currentProfile.useUserDictionaryEffective,
             !copiedComposingText.input.contains(where: { $0.inputStyle == .direct })
         {
             var exactWords = userDictionary.exactMatchWords(reading: hiraganaPreedit)
             var setsLiveText = true
             if exactWords.isEmpty, is_suggest,
                 serverConfig.currentProfile.suggestionListMode != .suggestionListDisabled,
-                hiraganaPreedit.count >= 2, hiraganaPreedit.hasSuffix("n"),
-                let lastInput = copiedComposingText.input.last,
-                lastInput.piece != .compositionSeparator
+                hiraganaPreedit.count >= 2,
+                let nResolvedReading = trailingNResolvedReading(of: copiedComposingText)
             {
                 // 末尾が確定前の「n」のとき、変換の確定時に「ん」へ補われる読みの語も、ライブ変換の表記を変えずに候補へ並べる
-                var withSeparator = copiedComposingText
-                withSeparator.insertAtCursorPosition([
-                    ComposingText.InputElement(
-                        piece: .compositionSeparator,
-                        inputStyle: .mapped(id: .tableName(currentTableName)))
-                ])
-                let nResolvedReading = String(hiraganaPreedit.dropLast()) + "ん"
-                if withSeparator.toHiragana() == nResolvedReading {
-                    exactWords = userDictionary.exactMatchWords(reading: nResolvedReading)
-                    setsLiveText = false
-                }
+                exactWords = userDictionary.exactMatchWords(reading: nResolvedReading)
+                setsLiveText = false
             }
             for word in exactWords {
                 guard
@@ -3629,6 +3767,7 @@ class HazkeyServerState {
         candidatesResult.candidates = clientCandidates
 
         // 確定取消の復帰直後はauto_convert_min_charsを1回だけ迂回して、ライブ変換の表示を戻す
+        // 固定中は、固定した表記が見えるように常に迂回する
         let bypassAutoConvertMinChars =
             is_suggest
             && restoreLiveConversionComposition != nil
@@ -3640,7 +3779,7 @@ class HazkeyServerState {
         {
             let minChars = serverConfig.currentProfile.autoConvertMinChars > 0
                 ? Int(serverConfig.currentProfile.autoConvertMinChars) : 2
-            if !bypassAutoConvertMinChars && hiraganaPreedit.count < minChars {
+            if !bypassAutoConvertMinChars && !isPinned && hiraganaPreedit.count < minChars {
                 candidatesResult.liveText = ""
                 candidatesResult.liveTextIndex = -1
             }
@@ -3690,6 +3829,20 @@ class HazkeyServerState {
         }
     }
 
+    /// 作成した候補リストを記録し、サジェストではライブ変換の候補の位置も記録する
+    ///
+    /// - Parameters:
+    ///   - serverCandidates: makeCandidatesResultが返したサーバ側の候補リスト
+    ///   - result: 同じ呼び出しで返った候補結果
+    private func storeCandidates(
+        _ serverCandidates: [DisplayedCandidate], from result: Hazkey_Commands_CandidatesResult
+    ) {
+        currentCandidateList = serverCandidates
+        if currentCandidateListIsSuggest, result.liveTextIndex >= 0 {
+            currentLiveCandidateIndex = Int(result.liveTextIndex)
+        }
+    }
+
     // TODO: エラーメッセージを返す
 
     /// 候補リストを生成して返して、確定等のためにサーバ側の候補リストを記録する
@@ -3705,7 +3858,7 @@ class HazkeyServerState {
         }
         let (candidatesResult, serverCandidates) = makeCandidatesResult(
             is_suggest: is_suggest, appliesTypoTimeBudget: is_suggest)
-        self.currentCandidateList = serverCandidates
+        storeCandidates(serverCandidates, from: candidatesResult)
 
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -3811,7 +3964,7 @@ class HazkeyServerState {
         let (candidatesResult, serverCandidates) = makeCandidatesResult(
             is_suggest: currentCandidateListIsSuggest,
             appliesTypoTimeBudget: currentCandidateListIsSuggest)
-        currentCandidateList = serverCandidates
+        storeCandidates(serverCandidates, from: candidatesResult)
 
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success

@@ -94,6 +94,7 @@ const char* requestType(const hazkey::RequestEnvelope& request) {
         case hazkey::RequestEnvelope::kToggleZenzai: return "toggle_zenzai";
         case hazkey::RequestEnvelope::kCommitComposition: return "commit_composition";
         case hazkey::RequestEnvelope::kUndoLastCommit: return "undo_last_commit";
+        case hazkey::RequestEnvelope::kUnpinCandidate: return "unpin_candidate";
         case hazkey::RequestEnvelope::kGetDefaultProfile: return "get_default_profile";
         case hazkey::RequestEnvelope::kGetLearningHistory: return "get_learning_history";
         case hazkey::RequestEnvelope::kDeleteLearningEntries: return "delete_learning_entries";
@@ -729,7 +730,9 @@ HazkeyServerConnector::getComposingHiraganaWithCursor() {
         hazkey::frontend::makeValidUtf8(
             responseVal.text_with_cursor().oncursor()),
         hazkey::frontend::makeValidUtf8(
-            responseVal.text_with_cursor().aftercursor())};
+            responseVal.text_with_cursor().aftercursor()),
+        hazkey::frontend::makeValidUtf8(
+            responseVal.text_with_cursor().pinned_text())};
     return cachedHiraganaWithCursor_.value();
 }
 
@@ -1110,11 +1113,13 @@ HazkeyServerConnector::undoLastCommit(const std::string& expectedCommittedText,
 }
 
 /**
- * @brief 予測候補を先頭表記として受理する
- * @param index 受理する候補位置
- * @return 受理できた場合はtrue
+ * @brief 候補を先頭の表記として固定する
+ * @param index 固定する候補位置
+ * @return 固定の結果
  */
-bool HazkeyServerConnector::acceptPrediction(int index) {
+hazkey::commands::AcceptPredictionResult::Outcome
+HazkeyServerConnector::acceptPrediction(int index) {
+    using Result = hazkey::commands::AcceptPredictionResult;
     // completePrefixと異なり組成を維持するため、呼び出し側は表示を更新する
     invalidateCache();
     hazkey::RequestEnvelope request;
@@ -1123,14 +1128,30 @@ bool HazkeyServerConnector::acceptPrediction(int index) {
     auto response = transact(request);
     if (response == std::nullopt) {
         HAZKEY_LOG_ERROR() << "Error while transacting acceptPrediction().";
-        return false;
+        return Result::NOT_PINNABLE;
     }
-    auto responseVal = response.value();
-    if (responseVal.status() != hazkey::SUCCESS) {
-        HAZKEY_LOG_DEBUG() << "acceptPrediction: server request failed";
-        return false;
+    // 旧サーバは結果の種類を返さないため、処理結果で判定する
+    if (response->status() == hazkey::SUCCESS) {
+        return Result::PINNED;
     }
-    return true;
+    HAZKEY_LOG_DEBUG() << "acceptPrediction: server request failed";
+    return response->accept_prediction_result().outcome() ==
+                   Result::NEURAL_CONVERSION_DISABLED
+               ? Result::NEURAL_CONVERSION_DISABLED
+               : Result::NOT_PINNABLE;
+}
+
+/** @brief 先頭に固定した表記を解除する */
+void HazkeyServerConnector::unpinCandidate() {
+    invalidateCache();
+    hazkey::RequestEnvelope request;
+    request.mutable_unpin_candidate();
+    auto response = transact(request);
+    if (response == std::nullopt) {
+        HAZKEY_LOG_ERROR() << "Error while transacting unpinCandidate().";
+    } else if (response->status() != hazkey::SUCCESS) {
+        HAZKEY_LOG_ERROR() << "unpinCandidate: server request failed";
+    }
 }
 
 /**
@@ -1138,6 +1159,8 @@ bool HazkeyServerConnector::acceptPrediction(int index) {
  * @return 切替後の有効状態、失敗時はstd::nullopt
  */
 std::optional<bool> HazkeyServerConnector::toggleZenzai() {
+    // 無効にすると固定が外れるため、固定中の表記を含むキャッシュを捨てる
+    invalidateCache();
     hazkey::RequestEnvelope request;
     request.mutable_toggle_zenzai();
     auto response = transact(request);

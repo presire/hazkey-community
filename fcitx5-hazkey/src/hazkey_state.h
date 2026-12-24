@@ -54,15 +54,15 @@ class HazkeyState : public InputContextProperty {
      *  @return 今回の安全入力状態で初めて破棄した場合はtrue
      */
     bool discardForSecureInput();
-    /** @brief 確定時から持ち越した周辺テキストと確定取消キーの消費状態を捨てる
+    /** @brief 確定時から持ち越した周辺テキストと、確定取消・固定キーの消費状態を捨てる
      *  @note フォーカス移動やアプリケーションからのリセット要求・秘匿入力切替等、入力境界を跨ぐ時に呼ぶ
      *  @note 消費済みキーの解放待ちも解除し、次の確定取消を受け付ける
      */
     void discardSurroundingCarry() {
         surroundingFreeze_.release();
-        undoKeyConsumed_ = false;
-        undoKeyCode_ = 0;
-        undoKeySym_ = FcitxKey_None;
+        keyConsumed_ = false;
+        consumedKeyCode_ = 0;
+        consumedKeySym_ = FcitxKey_None;
     }
 
     /** @brief サーバプロファイルのキャッシュを破棄する
@@ -142,6 +142,25 @@ class HazkeyState : public InputContextProperty {
         const std::optional<hazkey::frontend::SurroundingSnapshot>& preUndoBase,
         const std::optional<hazkey::frontend::SurroundingSnapshot>&
             fallbackBase);
+    /** @brief 処理したキーを、解放まで押下・リピートも含めて消費する
+     *  @param event 処理したキーの押下イベント
+     */
+    void consumeKeyUntilRelease(KeyEvent& event);
+    /** @brief 候補を先頭の表記として固定する
+     *  @param event 固定を起こしたキーイベント
+     *  @param candidateIndex 固定する候補の番号 (負の場合は固定できる変換結果が無い)
+     *  @note 固定できない候補では、一覧と選択を保って理由を補助表示に出す
+     */
+    void handlePinCandidate(KeyEvent& event, int candidateIndex);
+    /** @brief 最後に固定した表記を解除する
+     *  @param event 解除を起こしたキーイベント
+     *  @note 候補の選択中と文節境界の調整中は入力中の表示へ戻し、固定が無い場合は表示と選択を保つ
+     */
+    void handleUnpinCandidate(KeyEvent& event);
+    /** @brief 先頭に固定している表記を返す
+     *  @return 組成が無い場合や固定が無い場合は空文字列
+     */
+    std::string pinnedText() const;
     /** @brief 直前全確定の取消窓と、その成立条件の記録を消す */
     void clearLastCommitWindow();
     /** @brief 直前の全確定を取り消し、確定前の組成状態へ復元する
@@ -283,6 +302,7 @@ class HazkeyState : public InputContextProperty {
     /** @brief AuxDownへ状態に応じた文字列を設定する
      *  @param text 表示する文字列
      *  @note nulloptの場合は状態表示のみ
+     *  @note 固定中の表記と固定できなかった理由は、他の表示の前に常に加える
      */
     void setAuxDownText(std::optional<std::string>);
     /** @brief 未変換ひらがなをAuxUpへ表示する */
@@ -342,7 +362,8 @@ class HazkeyState : public InputContextProperty {
     // プロファイル・ホットキー状態
     fcitx::Key liveConvertHotkey_{"Control+Shift+L"};  ///< [Ctrl] + [Shift] + [L]ライブ変換切替ホットキー
     fcitx::Key zenzaiToggleHotkey_{"Control+Alt+Z"};   ///< [Ctrl] + [Alt] + [Z]ニューラル変換切替ホットキー
-    fcitx::Key acceptPredictionHotkey_{"F5"};          ///< [F5]予測候補受入ホットキー
+    fcitx::Key acceptPredictionHotkey_{"F5"};          ///< [F5]候補の固定ホットキー
+    fcitx::Key unpinCandidateHotkey_{"Shift+F5"};      ///< [Shift] + [F5]候補の固定の解除ホットキー (無効なキーは無効化を表す)
     fcitx::Key deleteLearningHotkey_{"Control+D"};     ///< [Ctrl] + [D]学習データ削除ホットキー
     fcitx::Key kanaCycleHotkey_{"Muhenkan"};           ///< [無変換]カナ種切替ホットキー (無効なキーは無効化を表す)
     fcitx::Key undoCommitHotkey_{"Control+Alt+U"};     ///< [Ctrl] + [Alt] + [U]確定取消ホットキー (無効なキーは無効化を表す)
@@ -350,9 +371,10 @@ class HazkeyState : public InputContextProperty {
     bool lastCommitNeedsReport_ = false;  ///< 取消窓が確定後の周辺テキスト報告を待つか
     std::uint64_t surroundingReportSerial_ = 0;  ///< 周辺テキストの更新報告の通番
     std::uint64_t lastCommitReportSerial_ = 0;   ///< 取消窓を作った時点の更新報告の通番
-    bool undoKeyConsumed_ = false;                     ///< 消費済み確定取消キーの解放・リピート抑止フラグ
-    uint32_t undoKeyCode_ = 0;                         ///< 消費済み確定取消キーの物理キーコード
-    KeySym undoKeySym_ = FcitxKey_None;                ///< 消費済み確定取消キーのKeySym
+    bool keyConsumed_ = false;                         ///< 処理済みの確定取消・固定キーの解放・リピート抑止フラグ
+    uint32_t consumedKeyCode_ = 0;                     ///< 処理済みキーの物理キーコード
+    KeySym consumedKeySym_ = FcitxKey_None;            ///< 処理済みキーのKeySym
+    std::string pinNotice_;                            ///< 固定できなかった理由 (次のキー押下まで補助表示に出す)
     bool candidateDigitSelectAndCommit_ = true;        ///< 候補選択中の数字キーで確定するか (falseはカーソル移動のみ)
     hazkey::config::Profile::KeypadInputMode keypadInputMode_ =
         hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの文字キーの入力方法 (IMEの素通り・半角・全角)

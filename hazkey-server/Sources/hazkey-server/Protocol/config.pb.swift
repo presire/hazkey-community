@@ -146,7 +146,7 @@ nonisolated struct Hazkey_Config_BackendDevice: Sendable {
 ///
 /// 設定画面で編集し、SetConfigでサーバへ保存する
 ///
-/// - Note: optionalのフィールドが欠けている場合は、サーバが既定値で補う
+/// - Note: optionalのフィールドが欠けている場合は、サーバがデフォルト値で補う
 nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -162,7 +162,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `serverVersion`. Subsequent reads from it will return its default value.
   mutating func clearServerVersion() {_uniqueStorage()._serverVersion = nil}
 
-  /// プロファイル名 (既定は[Default])
+  /// プロファイル名 (デフォルトは[Default])
   var profileName: String {
     get {_storage._profileName}
     set {_uniqueStorage()._profileName = newValue}
@@ -174,7 +174,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     set {_uniqueStorage()._profileID = newValue}
   }
 
-  /// 入力表示の設定に既定値を使う (現在は未使用)
+  /// 入力表示の設定にデフォルト値を使う (現在は未使用)
   var useDefaultInputUiSettings: Bool {
     get {_storage._useDefaultInputUiSettings ?? false}
     set {_uniqueStorage()._useDefaultInputUiSettings = newValue}
@@ -214,7 +214,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `suggestionListMode`. Subsequent reads from it will return its default value.
   mutating func clearSuggestionListMode() {_uniqueStorage()._suggestionListMode = nil}
 
-  /// 入力中の候補リストにZenzaiの候補を使う (既定はfalse)
+  /// 入力中の候補リストにZenzaiの候補を使う (デフォルトはfalse)
   var useRichSuggestion: Bool {
     get {_storage._useRichSuggestion ?? false}
     set {_uniqueStorage()._useRichSuggestion = newValue}
@@ -224,7 +224,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useRichSuggestion`. Subsequent reads from it will return its default value.
   mutating func clearUseRichSuggestion() {_uniqueStorage()._useRichSuggestion = nil}
 
-  /// 入力中の候補リストの表示数 (1〜10、既定は3)
+  /// 入力中の候補リストの表示数 (1〜10、デフォルトは3)
   var numSuggestions: Int32 {
     get {_storage._numSuggestions ?? 0}
     set {_uniqueStorage()._numSuggestions = newValue}
@@ -234,7 +234,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `numSuggestions`. Subsequent reads from it will return its default value.
   mutating func clearNumSuggestions() {_uniqueStorage()._numSuggestions = nil}
 
-  /// ライブ変換を始める最小の文字数 (1〜10、既定は2)
+  /// ライブ変換を始める最小の文字数 (1〜10、デフォルトは2)
   var autoConvertMinChars: Int32 {
     get {_storage._autoConvertMinChars ?? 0}
     set {_uniqueStorage()._autoConvertMinChars = newValue}
@@ -244,7 +244,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `autoConvertMinChars`. Subsequent reads from it will return its default value.
   mutating func clearAutoConvertMinChars() {_uniqueStorage()._autoConvertMinChars = nil}
 
-  /// 変換候補の設定に既定値を使う (現在は未使用)
+  /// 変換候補の設定にデフォルト値を使う (現在は未使用)
   var useDefaultConversionUiSettings: Bool {
     get {_storage._useDefaultConversionUiSettings ?? false}
     set {_uniqueStorage()._useDefaultConversionUiSettings = newValue}
@@ -254,7 +254,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useDefaultConversionUiSettings`. Subsequent reads from it will return its default value.
   mutating func clearUseDefaultConversionUiSettings() {_uniqueStorage()._useDefaultConversionUiSettings = nil}
 
-  /// 変換候補の1ページあたりの表示数 (1〜10、既定は9)
+  /// 変換候補の1ページあたりの表示数 (1〜10、デフォルトは9)
   var numCandidatesPerPage: Int32 {
     get {_storage._numCandidatesPerPage ?? 0}
     set {_uniqueStorage()._numCandidatesPerPage = newValue}
@@ -264,7 +264,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `numCandidatesPerPage`. Subsequent reads from it will return its default value.
   mutating func clearNumCandidatesPerPage() {_uniqueStorage()._numCandidatesPerPage = nil}
 
-  /// 変換候補にZenzaiの候補を使う (既定はfalse)
+  /// 変換候補にZenzaiの候補を使う (デフォルトはfalse)
   var useRichCandidates: Bool {
     get {_storage._useRichCandidates ?? false}
     set {_uniqueStorage()._useRichCandidates = newValue}
@@ -274,7 +274,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useRichCandidates`. Subsequent reads from it will return its default value.
   mutating func clearUseRichCandidates() {_uniqueStorage()._useRichCandidates = nil}
 
-  /// 入力履歴の設定に既定値を使う (現在は未使用)
+  /// 入力履歴の設定にデフォルト値を使う (現在は未使用)
   var useDefaultHistorySettings: Bool {
     get {_storage._useDefaultHistorySettings ?? false}
     set {_uniqueStorage()._useDefaultHistorySettings = newValue}
@@ -284,7 +284,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useDefaultHistorySettings`. Subsequent reads from it will return its default value.
   mutating func clearUseDefaultHistorySettings() {_uniqueStorage()._useDefaultHistorySettings = nil}
 
-  /// trueならプロファイルごとに学習データを分けて保存する (既定はfalse)
+  /// trueならプロファイルごとに学習データを分けて保存する (デフォルトはfalse)
   var useProfileIndependentHistory: Bool {
     get {_storage._useProfileIndependentHistory ?? false}
     set {_uniqueStorage()._useProfileIndependentHistory = newValue}
@@ -294,7 +294,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useProfileIndependentHistory`. Subsequent reads from it will return its default value.
   mutating func clearUseProfileIndependentHistory() {_uniqueStorage()._useProfileIndependentHistory = nil}
 
-  /// 入力履歴を変換に使う (既定はtrue)
+  /// 入力履歴を変換に使う (デフォルトはtrue)
   var useInputHistory: Bool {
     get {_storage._useInputHistory ?? false}
     set {_uniqueStorage()._useInputHistory = newValue}
@@ -314,7 +314,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `stopStoreNewHistory`. Subsequent reads from it will return its default value.
   mutating func clearStopStoreNewHistory() {_uniqueStorage()._stopStoreNewHistory = nil}
 
-  /// 特殊変換の設定に既定値を使う (現在は未使用)
+  /// 特殊変換の設定にデフォルト値を使う (現在は未使用)
   var useDefaultSpecialConversionSettings: Bool {
     get {_storage._useDefaultSpecialConversionSettings ?? false}
     set {_uniqueStorage()._useDefaultSpecialConversionSettings = newValue}
@@ -334,7 +334,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `specialConversionMode`. Subsequent reads from it will return its default value.
   mutating func clearSpecialConversionMode() {_uniqueStorage()._specialConversionMode = nil}
 
-  /// キーマップの設定に既定値を使う (現在は未使用)
+  /// キーマップの設定にデフォルト値を使う (現在は未使用)
   var useDefaultKeymapSettings: Bool {
     get {_storage._useDefaultKeymapSettings ?? false}
     set {_uniqueStorage()._useDefaultKeymapSettings = newValue}
@@ -350,7 +350,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     set {_uniqueStorage()._enabledKeymaps = newValue}
   }
 
-  /// 入力テーブルの設定に既定値を使う (現在は未使用)
+  /// 入力テーブルの設定にデフォルト値を使う (現在は未使用)
   var useDefaultTableSettings: Bool {
     get {_storage._useDefaultTableSettings ?? false}
     set {_uniqueStorage()._useDefaultTableSettings = newValue}
@@ -360,13 +360,13 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useDefaultTableSettings`. Subsequent reads from it will return its default value.
   mutating func clearUseDefaultTableSettings() {_uniqueStorage()._useDefaultTableSettings = nil}
 
-  /// 有効にした入力テーブル (既定は[Romaji])
+  /// 有効にした入力テーブル (デフォルトは[Romaji])
   var enabledTables: [Hazkey_Config_Profile.EnabledInputTable] {
     get {_storage._enabledTables}
     set {_uniqueStorage()._enabledTables = newValue}
   }
 
-  /// [Shift]キーと同時に入力すると直接入力モードに入る文字 (既定はA〜Zの大文字)
+  /// [Shift]キーと同時に入力すると直接入力モードに入る文字 (デフォルトはA〜Zの大文字)
   var submodeEntryPointChars: String {
     get {_storage._submodeEntryPointChars ?? String()}
     set {_uniqueStorage()._submodeEntryPointChars = newValue}
@@ -376,7 +376,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `submodeEntryPointChars`. Subsequent reads from it will return its default value.
   mutating func clearSubmodeEntryPointChars() {_uniqueStorage()._submodeEntryPointChars = nil}
 
-  /// ライブ変換を切り替えるホットキー (既定は[Control] + [Shift] + [L]キー)
+  /// ライブ変換を切り替えるホットキー (デフォルトは[Control] + [Shift] + [L]キー)
   var autoConvertHotkey: String {
     get {_storage._autoConvertHotkey ?? String()}
     set {_uniqueStorage()._autoConvertHotkey = newValue}
@@ -396,7 +396,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useUserDictionary`. Subsequent reads from it will return its default value.
   mutating func clearUseUserDictionary() {_uniqueStorage()._useUserDictionary = nil}
 
-  /// Zenzaiの設定に既定値を使う (現在は未使用)
+  /// Zenzaiの設定にデフォルト値を使う (現在は未使用)
   var useDefaultZenzaiSettings: Bool {
     get {_storage._useDefaultZenzaiSettings ?? false}
     set {_uniqueStorage()._useDefaultZenzaiSettings = newValue}
@@ -406,7 +406,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useDefaultZenzaiSettings`. Subsequent reads from it will return its default value.
   mutating func clearUseDefaultZenzaiSettings() {_uniqueStorage()._useDefaultZenzaiSettings = nil}
 
-  /// Zenzaiを有効にする (既定はtrue)
+  /// Zenzaiを有効にする (デフォルトはtrue)
   var zenzaiEnable: Bool {
     get {_storage._zenzaiEnable ?? false}
     set {_uniqueStorage()._zenzaiEnable = newValue}
@@ -416,7 +416,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `zenzaiEnable`. Subsequent reads from it will return its default value.
   mutating func clearZenzaiEnable() {_uniqueStorage()._zenzaiEnable = nil}
 
-  /// 1回の変換での推論回数の上限 (1〜100、既定は10)
+  /// 1回の変換での推論回数の上限 (1〜100、デフォルトは10)
   var zenzaiInferLimit: Int32 {
     get {_storage._zenzaiInferLimit ?? 0}
     set {_uniqueStorage()._zenzaiInferLimit = newValue}
@@ -426,7 +426,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `zenzaiInferLimit`. Subsequent reads from it will return its default value.
   mutating func clearZenzaiInferLimit() {_uniqueStorage()._zenzaiInferLimit = nil}
 
-  /// カーソル左側の文脈 (SetContext) を変換に使う (既定はtrue)
+  /// カーソル左側の文脈 (SetContext) を変換に使う (デフォルトはtrue)
   var zenzaiContextualMode: Bool {
     get {_storage._zenzaiContextualMode ?? false}
     set {_uniqueStorage()._zenzaiContextualMode = newValue}
@@ -508,7 +508,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// フォーカス中の候補の学習データを削除するホットキー
   ///
-  /// - Note: 既定は[Ctrl] + [D]キー
+  /// - Note: デフォルトは[Ctrl] + [D]キー
   var deleteLearningHotkey: String {
     get {_storage._deleteLearningHotkey ?? String()}
     set {_uniqueStorage()._deleteLearningHotkey = newValue}
@@ -518,7 +518,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `deleteLearningHotkey`. Subsequent reads from it will return its default value.
   mutating func clearDeleteLearningHotkey() {_uniqueStorage()._deleteLearningHotkey = nil}
 
-  /// 予測候補を先頭部分の表記として固定するホットキー (既定は[F5]キー)
+  /// 候補を先頭部分の表記として固定するホットキー (デフォルトは[F5]キー)
   var acceptPredictionHotkey: String {
     get {_storage._acceptPredictionHotkey ?? String()}
     set {_uniqueStorage()._acceptPredictionHotkey = newValue}
@@ -528,7 +528,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `acceptPredictionHotkey`. Subsequent reads from it will return its default value.
   mutating func clearAcceptPredictionHotkey() {_uniqueStorage()._acceptPredictionHotkey = nil}
 
-  /// Zenzaiを切り替えるホットキー (既定は[Control] + [Alt] + [Z]キー)
+  /// ニューラル変換を切り替えるホットキー (デフォルトは[Control] + [Alt] + [Z]キー)
   var zenzaiToggleHotkey: String {
     get {_storage._zenzaiToggleHotkey ?? String()}
     set {_uniqueStorage()._zenzaiToggleHotkey = newValue}
@@ -540,7 +540,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// 住所辞書 (日本全国の難読地名) を変換候補に使用する
   ///
-  /// - Note: 既定はOFF
+  /// - Note: デフォルトはOFF
   var useAddressDictionary: Bool {
     get {_storage._useAddressDictionary ?? false}
     set {_uniqueStorage()._useAddressDictionary = newValue}
@@ -552,7 +552,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// 工学用語辞書 (機械・電気・電子・情報・建築・土木等の専門用語) を変換候補に使用する
   ///
-  /// - Note: 既定はOFF
+  /// - Note: デフォルトはOFF
   var useEngineeringDictionary: Bool {
     get {_storage._useEngineeringDictionary ?? false}
     set {_uniqueStorage()._useEngineeringDictionary = newValue}
@@ -564,7 +564,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// 誤字の訂正候補を変換候補に追加する
   ///
-  /// - Note: 既定はOFF
+  /// - Note: デフォルトはOFF
   var useTypoCorrection: Bool {
     get {_storage._useTypoCorrection ?? false}
     set {_uniqueStorage()._useTypoCorrection = newValue}
@@ -575,7 +575,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   mutating func clearUseTypoCorrection() {_uniqueStorage()._useTypoCorrection = nil}
 
   /// Zenzaiの右文脈 (カーソルの右側にある周辺テキスト、最大40文字) を変換に使用する
-  /// - Note: 既定はOFF。zenz-v3.2以降のモデルでのみ有効。「文脈変換を使用」(zenzai_contextual_mode) がOFFのときは無効
+  /// - Note: デフォルトはOFF。zenz-v3.2以降のモデルでのみ有効。「文脈変換を使用」(zenzai_contextual_mode) がOFFのときは無効
   var zenzaiRightContext: Bool {
     get {_storage._zenzaiRightContext ?? false}
     set {_uniqueStorage()._zenzaiRightContext = newValue}
@@ -587,7 +587,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// Zenzaiのアラインメント区切り (U+EE08) を変換に使用する
   /// 組成中のカーソルが読みの途中にある通常変換 (文節境界の調整等) で、カーソル位置と残りの読みを変換器へ伝える
-  /// - Note: 既定はOFF。zenz-v3.2以降のモデルでのみ有効。サジェスト (ライブ変換) には適用しない
+  /// - Note: デフォルトはOFF。zenz-v3.2以降のモデルでのみ有効。サジェスト (ライブ変換) には適用しない
   var zenzaiAlignmentSeparator: Bool {
     get {_storage._zenzaiAlignmentSeparator ?? false}
     set {_uniqueStorage()._zenzaiAlignmentSeparator = newValue}
@@ -624,7 +624,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// 郵便番号変換 (7桁の郵便番号を住所の候補へ変換する) を使用する
   ///
-  /// - Note: 既定はOFF。通常変換のみで、サジェスト (ライブ変換) には適用しない
+  /// - Note: デフォルトはOFF。通常変換のみで、サジェスト (ライブ変換) には適用しない
   var usePostalCodeConversion: Bool {
     get {_storage._usePostalCodeConversion ?? false}
     set {_uniqueStorage()._usePostalCodeConversion = newValue}
@@ -697,6 +697,19 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `zenzaiGpuKeepaliveSeconds`. Subsequent reads from it will return its default value.
   mutating func clearZenzaiGpuKeepaliveSeconds() {_uniqueStorage()._zenzaiGpuKeepaliveSeconds = nil}
 
+  /// 先頭に固定した表記を、最後に固定した分から1段ずつ解除するホットキー
+  ///
+  /// - Note: フィールドが無い場合は[Shift] + [F5]キー (Shift+F5)、空文字列の場合は無効
+  /// - Note: 番号140は別の機能で使用する予定のため、使用しない
+  var unpinCandidateHotkey: String {
+    get {_storage._unpinCandidateHotkey ?? String()}
+    set {_uniqueStorage()._unpinCandidateHotkey = newValue}
+  }
+  /// Returns true if `unpinCandidateHotkey` has been explicitly set.
+  var hasUnpinCandidateHotkey: Bool {_storage._unpinCandidateHotkey != nil}
+  /// Clears the value of `unpinCandidateHotkey`. Subsequent reads from it will return its default value.
+  mutating func clearUnpinCandidateHotkey() {_uniqueStorage()._unpinCandidateHotkey = nil}
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// ライブ変換 (入力中に変換結果を表示する機能) の動作
@@ -712,7 +725,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 常にライブ変換する
     case autoConvertAlways // = 2
 
-    /// 読みが[auto_convert_min_chars]文字以上の場合だけライブ変換する (既定)
+    /// 読みが[auto_convert_min_chars]文字以上の場合だけライブ変換する (デフォルト)
     case autoConvertForMultipleChars // = 3
     case UNRECOGNIZED(Int)
 
@@ -763,7 +776,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 常に表示する
     case auxTextShowAlways // = 2
 
-    /// カーソルが末尾にない場合だけ表示する (既定)
+    /// カーソルが末尾にない場合だけ表示する (デフォルト)
     case auxTextShowWhenCursorNotAtEnd // = 3
     case UNRECOGNIZED(Int)
 
@@ -814,7 +827,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 通常の変換結果を表示する
     case suggestionListShowNormalResults // = 2
 
-    /// 予測変換の結果を含めて表示する (既定)
+    /// 予測変換の結果を含めて表示する (デフォルト)
     case suggestionListShowPredictiveResults // = 3
     case UNRECOGNIZED(Int)
 
@@ -861,7 +874,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 未設定 (選択して確定する扱い)
     case unspecified // = 0
 
-    /// 選択して確定する (既定)
+    /// 選択して確定する (デフォルト)
     case candidateDigitSelectAndCommit // = 1
 
     /// カーソルを移すだけ。確定は[Enter]キー
@@ -909,7 +922,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 未設定 (IMEを素通りする扱い)
     case unspecified // = 0
 
-    /// IMEを素通りする (既定)。組成中・候補選択中は確定してから半角文字を入力する
+    /// IMEを素通りする (デフォルト)。組成中・候補選択中は確定してから半角文字を入力する
     case keypadInputPassthrough // = 1
 
     /// IMEで捕捉し、半角文字を組成へ入力する
@@ -955,7 +968,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
 
   /// 特殊な変換候補の有効 / 無効
   ///
-  /// - Note: 既定では全て有効
+  /// - Note: デフォルトでは全て有効
   nonisolated struct SpecialConversionMode: Sendable {
     // SwiftProtobuf.Message conformance is added in an extension below. See the
     // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1221,7 +1234,7 @@ nonisolated struct Hazkey_Config_SetConfig: Sendable {
   init() {}
 }
 
-/// 既定のプロファイルを取得する (設定画面の[リセット]ボタンで使う)
+/// デフォルトのプロファイルを取得する (設定画面の[リセット]ボタンで使う)
 nonisolated struct Hazkey_Config_GetDefaultProfile: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1604,7 +1617,7 @@ nonisolated extension Hazkey_Config_BackendDevice: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Profile"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0\u{3}zenzai_cpu_tiled_matmul\0\u{3}zenzai_gpu_keepalive\0\u{3}zenzai_gpu_keepalive_seconds\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0\u{3}zenzai_cpu_tiled_matmul\0\u{3}zenzai_gpu_keepalive\0\u{3}zenzai_gpu_keepalive_seconds\0\u{4}\u{2}unpin_candidate_hotkey\0")
 
   fileprivate class _StorageClass {
     var _serverVersion: String? = nil
@@ -1660,6 +1673,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
     var _zenzaiCpuTiledMatmul: Bool? = nil
     var _zenzaiGpuKeepalive: Bool? = nil
     var _zenzaiGpuKeepaliveSeconds: Int32? = nil
+    var _unpinCandidateHotkey: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1723,6 +1737,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       _zenzaiCpuTiledMatmul = source._zenzaiCpuTiledMatmul
       _zenzaiGpuKeepalive = source._zenzaiGpuKeepalive
       _zenzaiGpuKeepaliveSeconds = source._zenzaiGpuKeepaliveSeconds
+      _unpinCandidateHotkey = source._unpinCandidateHotkey
     }
   }
 
@@ -1794,6 +1809,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         case 137: try { try decoder.decodeSingularBoolField(value: &_storage._zenzaiCpuTiledMatmul) }()
         case 138: try { try decoder.decodeSingularBoolField(value: &_storage._zenzaiGpuKeepalive) }()
         case 139: try { try decoder.decodeSingularInt32Field(value: &_storage._zenzaiGpuKeepaliveSeconds) }()
+        case 141: try { try decoder.decodeSingularStringField(value: &_storage._unpinCandidateHotkey) }()
         default: break
         }
       }
@@ -1965,6 +1981,9 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       try { if let v = _storage._zenzaiGpuKeepaliveSeconds {
         try visitor.visitSingularInt32Field(value: v, fieldNumber: 139)
       } }()
+      try { if let v = _storage._unpinCandidateHotkey {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 141)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2027,6 +2046,7 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         if _storage._zenzaiCpuTiledMatmul != rhs_storage._zenzaiCpuTiledMatmul {return false}
         if _storage._zenzaiGpuKeepalive != rhs_storage._zenzaiGpuKeepalive {return false}
         if _storage._zenzaiGpuKeepaliveSeconds != rhs_storage._zenzaiGpuKeepaliveSeconds {return false}
+        if _storage._unpinCandidateHotkey != rhs_storage._unpinCandidateHotkey {return false}
         return true
       }
       if !storagesAreEqual {return false}

@@ -31,7 +31,7 @@ message RequestEnvelope {
         hazkey.commands.GetCurrentInputModeInfo get_current_input_mode = 12;                // 現在の入力モード (通常 / 直接入力) を取得する
         hazkey.commands.SaveLearningData save_learning_data = 13;                           // 未保存の学習データをファイルへ保存する
         hazkey.commands.AdjustClauseBoundary adjust_clause_boundary = 14;                   // 文節の区切り位置を調整する
-        hazkey.commands.AcceptPrediction accept_prediction = 15;                            // 予測候補を先頭部分の表記として固定する
+        hazkey.commands.AcceptPrediction accept_prediction = 15;                            // 候補を先頭部分の表記として固定する
         hazkey.commands.DeleteCandidateLearningData delete_candidate_learning_data = 16;    // フォーカス中の候補の学習データを削除する
         hazkey.commands.ToggleZenzai toggle_zenzai = 17;                                    // Zenzaiの有効 / 無効を切り替える
         hazkey.config.GetConfig get_config = 100;                                           // 現在の設定を取得する
@@ -43,6 +43,7 @@ message RequestEnvelope {
         hazkey.config.DeleteLearningEntries delete_learning_entries = 106;                  // 指定した入力履歴を削除する
         hazkey.commands.CommitComposition commit_composition = 18;                          // 組成を確定する (全確定時は取消用のスナップショットを保持する)
         hazkey.commands.UndoLastCommit undo_last_commit = 19;                               // 直前の全確定を取り消して確定前の入力状態へ戻す
+        hazkey.commands.UnpinCandidate unpin_candidate = 20;                                // 先頭に固定した表記を1段解除する
     }
 }
 
@@ -76,6 +77,7 @@ message ResponseEnvelope {
         hazkey.config.DeleteLearningEntriesResult delete_learning_entries_result = 102;                 // 入力履歴削除の結果 (DeleteLearningEntries)
         hazkey.commands.CommitCompositionResult commit_composition_result = 10;                         // 組成確定の結果 (CommitComposition)
         hazkey.commands.UndoLastCommitResult undo_last_commit_result = 11;                              // 確定取消の結果 (UndoLastCommit)
+        hazkey.commands.AcceptPredictionResult accept_prediction_result = 12;                           // 候補の固定の結果 (AcceptPrediction)
     }
 
     // 保存済み設定のリビジョン番号 (単調増加)

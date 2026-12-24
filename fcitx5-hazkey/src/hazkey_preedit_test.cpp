@@ -142,6 +142,48 @@ void testSimplePreedit() {
 }
 
 /**
+ * @brief 固定中の表記と一致する先頭のみが太字になり、表示とカーソルは変わらないことを検証する
+ */
+void testSimplePreeditPinned() {
+    /// 固定中の表示の一件分
+    struct Case {
+        const char* text;    ///< 表示する文字列
+        const char* pinned;  ///< 先頭に固定している表記
+        const char* bold;    ///< 太字になる範囲
+    };
+    const std::vector<Case> cases = {{"会議を使う", "会議", "会議"},
+                                     {"会議", "会議", "会議"},
+                                     {"かいぎ", "会議", ""},
+                                     {"会", "会議", ""},
+                                     {"会議を使う", "", ""}};
+    for (const auto& mode : kModes) {
+        for (const auto& tc : cases) {
+            fcitx::InputContextManager manager;
+            FakeInputContext ic(
+                manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                            : fcitx::CapabilityFlags{});
+            fcitx::HazkeyPreedit preedit(&ic);
+            preedit.setSimplePreedit(tc.text, tc.pinned);
+
+            const std::string text(tc.text);
+            const auto& shown = activePreedit(ic, mode.inlinePreedit);
+            assert(joinedText(shown) == text);
+            assert(shown.cursor() ==
+                   (mode.inlinePreedit ? static_cast<int>(text.size()) : -1));
+            std::string bold;
+            for (size_t i = 0; i < shown.size(); ++i) {
+                assert(shown.formatAt(static_cast<int>(i)).test(fcitx::TextFormatFlag::Underline));
+                if (shown.formatAt(static_cast<int>(i)).test(fcitx::TextFormatFlag::Bold)) {
+                    bold += shown.stringAt(static_cast<int>(i));
+                }
+            }
+            assert(bold == tc.bold);
+        }
+    }
+    std::cout << "[PASS] simple preedit pinned\n";
+}
+
+/**
  * @brief setRawPreeditWithCaretがインライン有無に依らず指定UTF-8バイト位置へカーソルを置くことを検証する
  */
 void testRawPreeditWithCaret() {
@@ -283,6 +325,7 @@ void testTextAndCommitPreedit() {
  */
 int main() {
     testSimplePreedit();
+    testSimplePreeditPinned();
     testRawPreeditWithCaret();
     testSimplePreeditHighlighted();
     testMultiSegmentPreedit();

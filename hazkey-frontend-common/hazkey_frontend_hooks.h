@@ -218,6 +218,7 @@ struct ComposingTextWithCursor {
      std::string before;    ///< カーソルより前のテキスト
      std::string onCursor;  ///< カーソル位置のテキスト
      std::string after;     ///< カーソルより後のテキスト
+     std::string pinnedText{};  ///< 先頭に固定している表記 (固定が無い場合は空)
 
     /**
      * @brief 3つの部分を結合して全文を返す

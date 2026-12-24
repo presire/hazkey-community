@@ -47,14 +47,14 @@ message BackendDevice {
 //
 // 設定画面で編集し、SetConfigでサーバへ保存する
 //
-// - Note: optionalのフィールドが欠けている場合は、サーバが既定値で補う
+// - Note: optionalのフィールドが欠けている場合は、サーバがデフォルト値で補う
 message Profile {
     // ライブ変換 (入力中に変換結果を表示する機能) の動作
     enum AutoConvertMode {
         AUTO_CONVERT_MODE_UNSPECIFIED = 0;      // 未設定
         AUTO_CONVERT_DISABLED = 1;              // ライブ変換しない
         AUTO_CONVERT_ALWAYS = 2;                // 常にライブ変換する
-        AUTO_CONVERT_FOR_MULTIPLE_CHARS = 3;    // 読みが[auto_convert_min_chars]文字以上の場合だけライブ変換する (既定)
+        AUTO_CONVERT_FOR_MULTIPLE_CHARS = 3;    // 読みが[auto_convert_min_chars]文字以上の場合だけライブ変換する (デフォルト)
     }
 
     // 補助表示 (入力中のひらがなとカーソル位置) の表示方法
@@ -62,7 +62,7 @@ message Profile {
         AUX_TEXT_MODE_UNSPECIFIED = 0;              // 未設定 (カーソルが末尾にない場合だけ表示する扱い)
         AUX_TEXT_DISABLED = 1;                      // 表示しない
         AUX_TEXT_SHOW_ALWAYS = 2;                   // 常に表示する
-        AUX_TEXT_SHOW_WHEN_CURSOR_NOT_AT_END = 3;   // カーソルが末尾にない場合だけ表示する (既定)
+        AUX_TEXT_SHOW_WHEN_CURSOR_NOT_AT_END = 3;   // カーソルが末尾にない場合だけ表示する (デフォルト)
     }
 
     // 入力中に表示する候補リスト (サジェスト) の内容
@@ -70,7 +70,7 @@ message Profile {
         SUGGESTION_LIST_MODE_UNSPECIFIED = 0;           // 未設定
         SUGGESTION_LIST_DISABLED = 1;                   // 表示しない
         SUGGESTION_LIST_SHOW_NORMAL_RESULTS = 2;        // 通常の変換結果を表示する
-        SUGGESTION_LIST_SHOW_PREDICTIVE_RESULTS = 3;    // 予測変換の結果を含めて表示する (既定)
+        SUGGESTION_LIST_SHOW_PREDICTIVE_RESULTS = 3;    // 予測変換の結果を含めて表示する (デフォルト)
     }
 
     // 候補にフォーカスがあるときの数字キー ([1]〜[9]・[0]、テンキーを含む) の動作
@@ -78,7 +78,7 @@ message Profile {
     // - Note: [Alt] + 数字キーは、この設定に関係なく常に選択して確定する
     enum CandidateDigitKeyAction {
         CANDIDATE_DIGIT_KEY_ACTION_UNSPECIFIED = 0;     // 未設定 (選択して確定する扱い)
-        CANDIDATE_DIGIT_SELECT_AND_COMMIT = 1;          // 選択して確定する (既定)
+        CANDIDATE_DIGIT_SELECT_AND_COMMIT = 1;          // 選択して確定する (デフォルト)
         CANDIDATE_DIGIT_MOVE_CURSOR = 2;                // カーソルを移すだけ。確定は[Enter]キー
     }
 
@@ -88,14 +88,14 @@ message Profile {
     // - Note: 候補にフォーカスがあるときのテンキーの0〜9は、candidate_digit_key_actionに従う
     enum KeypadInputMode {
         KEYPAD_INPUT_MODE_UNSPECIFIED = 0;  // 未設定 (IMEを素通りする扱い)
-        KEYPAD_INPUT_PASSTHROUGH = 1;       // IMEを素通りする (既定)。組成中・候補選択中は確定してから半角文字を入力する
+        KEYPAD_INPUT_PASSTHROUGH = 1;       // IMEを素通りする (デフォルト)。組成中・候補選択中は確定してから半角文字を入力する
         KEYPAD_INPUT_HALFWIDTH = 2;         // IMEで捕捉し、半角文字を組成へ入力する
         KEYPAD_INPUT_FULLWIDTH = 3;         // IMEで捕捉し、全角文字を組成へ入力する
     }
 
     // 特殊な変換候補の有効 / 無効
     //
-    // - Note: 既定では全て有効
+    // - Note: デフォルトでは全て有効
     message SpecialConversionMode {
         optional bool comma_separated_number = 1;   // 数字を3桁区切りにした候補 (1000 → 1,000)
         optional bool mail_domain = 2;              // メールアドレスのドメインの候補
@@ -139,57 +139,57 @@ message Profile {
 
     optional string server_version = 4;     // 設定を保存したサーバのバージョン (現在は未使用)
 
-    string profile_name = 5;                // プロファイル名 (既定は[Default])
+    string profile_name = 5;                // プロファイル名 (デフォルトは[Default])
     string profile_id = 6;                  // プロファイルの識別子 (プロファイル別の学習データの保存先に使う)
 
     // --- 入力表示の設定 ---
 
-    optional bool use_default_input_ui_settings = 10;           // 入力表示の設定に既定値を使う (現在は未使用)
+    optional bool use_default_input_ui_settings = 10;           // 入力表示の設定にデフォルト値を使う (現在は未使用)
     optional AutoConvertMode auto_convert_mode = 11;            // ライブ変換の動作
     optional AuxTextMode aux_text_mode = 12;                    // 補助表示の表示方法
     optional SuggestionListMode suggestion_list_mode = 13;      // 入力中に表示する候補リストの内容
-    optional bool use_rich_suggestion = 14;                     // 入力中の候補リストにZenzaiの候補を使う (既定はfalse)
-    optional int32 num_suggestions = 15;                        // 入力中の候補リストの表示数 (1〜10、既定は3)
-    optional int32 auto_convert_min_chars = 16;                 // ライブ変換を始める最小の文字数 (1〜10、既定は2)
+    optional bool use_rich_suggestion = 14;                     // 入力中の候補リストにZenzaiの候補を使う (デフォルトはfalse)
+    optional int32 num_suggestions = 15;                        // 入力中の候補リストの表示数 (1〜10、デフォルトは3)
+    optional int32 auto_convert_min_chars = 16;                 // ライブ変換を始める最小の文字数 (1〜10、デフォルトは2)
 
     // --- 変換候補の設定 ---
 
-    optional bool use_default_conversion_ui_settings = 20;      // 変換候補の設定に既定値を使う (現在は未使用)
-    optional int32 num_candidates_per_page = 21;                // 変換候補の1ページあたりの表示数 (1〜10、既定は9)
-    optional bool use_rich_candidates = 22;                     // 変換候補にZenzaiの候補を使う (既定はfalse)
+    optional bool use_default_conversion_ui_settings = 20;      // 変換候補の設定にデフォルト値を使う (現在は未使用)
+    optional int32 num_candidates_per_page = 21;                // 変換候補の1ページあたりの表示数 (1〜10、デフォルトは9)
+    optional bool use_rich_candidates = 22;                     // 変換候補にZenzaiの候補を使う (デフォルトはfalse)
 
     // --- 入力履歴 (学習) の設定 ---
 
-    optional bool use_default_history_settings = 30;           // 入力履歴の設定に既定値を使う (現在は未使用)
-    optional bool use_profile_independent_history = 31;         // trueならプロファイルごとに学習データを分けて保存する (既定はfalse)
-    optional bool use_input_history = 32;                       // 入力履歴を変換に使う (既定はtrue)
+    optional bool use_default_history_settings = 30;           // 入力履歴の設定にデフォルト値を使う (現在は未使用)
+    optional bool use_profile_independent_history = 31;         // trueならプロファイルごとに学習データを分けて保存する (デフォルトはfalse)
+    optional bool use_input_history = 32;                       // 入力履歴を変換に使う (デフォルトはtrue)
     optional bool stop_store_new_history = 23;                  // trueなら新しい入力履歴を保存しない (既存の履歴は使う)
 
     // --- 特殊変換の設定 ---
 
-    optional bool use_default_special_conversion_settings = 40; // 特殊変換の設定に既定値を使う (現在は未使用)
+    optional bool use_default_special_conversion_settings = 40; // 特殊変換の設定にデフォルト値を使う (現在は未使用)
     optional SpecialConversionMode special_conversion_mode = 41; // 特殊な変換候補の有効 / 無効
 
     // --- キーマップの設定 ---
 
-    optional bool use_default_keymap_settings = 50;             // キーマップの設定に既定値を使う (現在は未使用)
+    optional bool use_default_keymap_settings = 50;             // キーマップの設定にデフォルト値を使う (現在は未使用)
     repeated EnabledKeymap enabled_keymaps = 51;                // 有効にしたキーマップ
 
     // --- 入力テーブルの設定 ---
 
-    optional bool use_default_table_settings = 55;              // 入力テーブルの設定に既定値を使う (現在は未使用)
-    repeated EnabledInputTable enabled_tables = 56;             // 有効にした入力テーブル (既定は[Romaji])
+    optional bool use_default_table_settings = 55;              // 入力テーブルの設定にデフォルト値を使う (現在は未使用)
+    repeated EnabledInputTable enabled_tables = 56;             // 有効にした入力テーブル (デフォルトは[Romaji])
 
-    optional string submode_entry_point_chars = 60;             // [Shift]キーと同時に入力すると直接入力モードに入る文字 (既定はA〜Zの大文字)
-    optional string auto_convert_hotkey = 61;                   // ライブ変換を切り替えるホットキー (既定は[Control] + [Shift] + [L]キー)
+    optional string submode_entry_point_chars = 60;             // [Shift]キーと同時に入力すると直接入力モードに入る文字 (デフォルトはA〜Zの大文字)
+    optional string auto_convert_hotkey = 61;                   // ライブ変換を切り替えるホットキー (デフォルトは[Control] + [Shift] + [L]キー)
     optional bool use_user_dictionary = 70;                     // ユーザ辞書を変換に使う
 
     // --- Zenzai (ニューラル変換) の設定 ---
 
-    optional bool use_default_zenzai_settings = 100;            // Zenzaiの設定に既定値を使う (現在は未使用)
-    optional bool zenzai_enable = 101;                          // Zenzaiを有効にする (既定はtrue)
-    optional int32 zenzai_infer_limit = 102;                    // 1回の変換での推論回数の上限 (1〜100、既定は10)
-    optional bool zenzai_contextual_mode = 103;                 // カーソル左側の文脈 (SetContext) を変換に使う (既定はtrue)
+    optional bool use_default_zenzai_settings = 100;            // Zenzaiの設定にデフォルト値を使う (現在は未使用)
+    optional bool zenzai_enable = 101;                          // Zenzaiを有効にする (デフォルトはtrue)
+    optional int32 zenzai_infer_limit = 102;                    // 1回の変換での推論回数の上限 (1〜100、デフォルトは10)
+    optional bool zenzai_contextual_mode = 103;                 // カーソル左側の文脈 (SetContext) を変換に使う (デフォルトはtrue)
     optional bool use_zenzai_custom_weight = 105;               // [zenzai_weight_path]のモデルファイルを使う
     optional string zenzai_weight_path = 106;                   // 任意のモデルファイル (GGUF) のパス
     optional string zenzai_backend_device_name = 107;           // 推論に使うバックエンドデバイス名 (空の場合は[CPU])
@@ -203,34 +203,34 @@ message Profile {
 
     // フォーカス中の候補の学習データを削除するホットキー
     //
-    // - Note: 既定は[Ctrl] + [D]キー
+    // - Note: デフォルトは[Ctrl] + [D]キー
     optional string delete_learning_hotkey = 124;
 
-    optional string accept_prediction_hotkey = 125;             // 予測候補を先頭部分の表記として固定するホットキー (既定は[F5]キー)
-    optional string zenzai_toggle_hotkey = 126;                 // Zenzaiを切り替えるホットキー (既定は[Control] + [Alt] + [Z]キー)
+    optional string accept_prediction_hotkey = 125;             // 候補を先頭部分の表記として固定するホットキー (デフォルトは[F5]キー)
+    optional string zenzai_toggle_hotkey = 126;                 // ニューラル変換を切り替えるホットキー (デフォルトは[Control] + [Alt] + [Z]キー)
 
     // 住所辞書 (日本全国の難読地名) を変換候補に使用する
     //
-    // - Note: 既定はOFF
+    // - Note: デフォルトはOFF
     optional bool use_address_dictionary = 127;
 
     // 工学用語辞書 (機械・電気・電子・情報・建築・土木等の専門用語) を変換候補に使用する
     //
-    // - Note: 既定はOFF
+    // - Note: デフォルトはOFF
     optional bool use_engineering_dictionary = 128;
 
     // 誤字の訂正候補を変換候補に追加する
     //
-    // - Note: 既定はOFF
+    // - Note: デフォルトはOFF
     optional bool use_typo_correction = 129;
 
     // Zenzaiの右文脈 (カーソルの右側にある周辺テキスト、最大40文字) を変換に使用する
-    // - Note: 既定はOFF。zenz-v3.2以降のモデルでのみ有効。「文脈変換を使用」(zenzai_contextual_mode) がOFFのときは無効
+    // - Note: デフォルトはOFF。zenz-v3.2以降のモデルでのみ有効。「文脈変換を使用」(zenzai_contextual_mode) がOFFのときは無効
     optional bool zenzai_right_context = 130;
 
     // Zenzaiのアラインメント区切り (U+EE08) を変換に使用する
     // 組成中のカーソルが読みの途中にある通常変換 (文節境界の調整等) で、カーソル位置と残りの読みを変換器へ伝える
-    // - Note: 既定はOFF。zenz-v3.2以降のモデルでのみ有効。サジェスト (ライブ変換) には適用しない
+    // - Note: デフォルトはOFF。zenz-v3.2以降のモデルでのみ有効。サジェスト (ライブ変換) には適用しない
     optional bool zenzai_alignment_separator = 131;
 
     // 組成中・候補表示中に、組成全体のカナ種を切り替えるホットキー
@@ -246,7 +246,7 @@ message Profile {
 
     // 郵便番号変換 (7桁の郵便番号を住所の候補へ変換する) を使用する
     //
-    // - Note: 既定はOFF。通常変換のみで、サジェスト (ライブ変換) には適用しない
+    // - Note: デフォルトはOFF。通常変換のみで、サジェスト (ライブ変換) には適用しない
     optional bool use_postal_code_conversion = 134;
 
     // テンキーの文字キー (0〜9 . + - * / = ,) の入力方法
@@ -276,6 +276,12 @@ message Profile {
     // - Note: デフォルトは3秒。範囲は1〜60秒
     // - Note: GPUがスリープするまでの時間 (例: Radeon RX 550では5秒) より短くする
     optional int32 zenzai_gpu_keepalive_seconds = 139;
+
+    // 先頭に固定した表記を、最後に固定した分から1段ずつ解除するホットキー
+    //
+    // - Note: フィールドが無い場合は[Shift] + [F5]キー (Shift+F5)、空文字列の場合は無効
+    // - Note: 番号140は別の機能で使用する予定のため、使用しない
+    optional string unpin_candidate_hotkey = 141;
 }
 
 // リクエスト用メッセージ
@@ -291,7 +297,7 @@ message SetConfig {
     repeated Profile profiles = 2;      // 保存するプロファイル (先頭が現在のプロファイル)
 }
 
-// 既定のプロファイルを取得する (設定画面の[リセット]ボタンで使う)
+// デフォルトのプロファイルを取得する (設定画面の[リセット]ボタンで使う)
 message GetDefaultProfile {}
 
 // 現在のプロファイルの学習データを全て削除する

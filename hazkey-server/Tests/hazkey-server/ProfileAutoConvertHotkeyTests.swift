@@ -14,6 +14,7 @@ final class ProfileAutoConvertHotkeyTests: XCTestCase {
             ("autoConvertHotkey", { $0.autoConvertHotkey = "Control+Shift+L" }, { $0.autoConvertHotkey }),
             ("deleteLearningHotkey", { $0.deleteLearningHotkey = "Control+Delete" }, { $0.deleteLearningHotkey }),
             ("acceptPredictionHotkey", { $0.acceptPredictionHotkey = "F5" }, { $0.acceptPredictionHotkey }),
+            ("unpinCandidateHotkey", { $0.unpinCandidateHotkey = "Shift+F5" }, { $0.unpinCandidateHotkey }),
             ("zenzaiToggleHotkey", { $0.zenzaiToggleHotkey = "Control+Alt+Z" }, { $0.zenzaiToggleHotkey }),
         ]
         for row in rows {
@@ -35,6 +36,7 @@ final class ProfileAutoConvertHotkeyTests: XCTestCase {
             ("autoConvertHotkey", decoded.hasAutoConvertHotkey),
             ("deleteLearningHotkey", decoded.hasDeleteLearningHotkey),
             ("acceptPredictionHotkey", decoded.hasAcceptPredictionHotkey),
+            ("unpinCandidateHotkey", decoded.hasUnpinCandidateHotkey),
         ]
         for row in rows {
             XCTAssertFalse(row.present, row.name)

@@ -19,13 +19,23 @@ namespace {
  *
  * @param text 表示する文字列
  * @param caretByteOffset 明示的に設定するUTF-8バイト位置、未設定のままならstd::nullopt
+ * @param pinnedText 先頭に固定している表記 (textの先頭と一致する範囲を太字にする)
  * @return 構築したpreeditテキスト
  */
 Text makeUnderlinedPreedit(const std::string &text,
-                           std::optional<int> caretByteOffset) {
+                           std::optional<int> caretByteOffset,
+                           const std::string &pinnedText = "") {
     auto preedit = Text();
-    if (!text.empty()) {
-        preedit.append(text, TextFormatFlag::Underline);
+    const size_t pinnedLength =
+        text.compare(0, pinnedText.size(), pinnedText) == 0 ? pinnedText.size()
+                                                            : 0;
+    if (pinnedLength > 0) {
+        preedit.append(
+            pinnedText,
+            TextFormatFlags{TextFormatFlag::Underline, TextFormatFlag::Bold});
+    }
+    if (text.size() > pinnedLength) {
+        preedit.append(text.substr(pinnedLength), TextFormatFlag::Underline);
     }
     if (caretByteOffset.has_value()) {
         preedit.setCursor(*caretByteOffset);
@@ -68,8 +78,9 @@ void HazkeyPreedit::setSimplePreeditHighlighted(const std::string &text) {
     setMultiSegmentPreedit(texts, 0);
 }
 
-void HazkeyPreedit::setSimplePreedit(const std::string &text) {
-    auto preedit = makeUnderlinedPreedit(text, std::nullopt);
+void HazkeyPreedit::setSimplePreedit(const std::string &text,
+                                     const std::string &pinnedText) {
+    auto preedit = makeUnderlinedPreedit(text, std::nullopt, pinnedText);
     if (ic_->capabilityFlags().test(CapabilityFlag::Preedit)) {
         // インラインpreeditでカーソル未設定 (-1) にするとGTK・Qt・XIMが先頭へ丸めるため末尾を明示する
         // 空文字列でも0を設定し、Fcitx 5.0.4系と5.1.1以降でカーソル位置を揃える

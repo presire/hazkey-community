@@ -323,14 +323,55 @@
                   </size>
                  </property>
                  <property name="text">
-                  <string>Accept prediction hotkey</string>
+                  <string>Pin candidate hotkey</string>
+                 </property>
+                 <property name="toolTip">
+                  <string>Pins the selected candidate, or the displayed conversion result if none is selected.
+Press again after typing more to extend the pinned range.
+Only works while neural conversion is enabled.</string>
                  </property>
                 </widget>
                </item>
                <item row="7" column="1">
-                <widget class="QKeySequenceEdit" name="acceptPredictionHotkey"/>
+                <widget class="QKeySequenceEdit" name="acceptPredictionHotkey">
+                 <property name="toolTip">
+                  <string>Pins the selected candidate, or the displayed conversion result if none is selected.
+Press again after typing more to extend the pinned range.
+Only works while neural conversion is enabled.</string>
+                 </property>
+                </widget>
                </item>
                <item row="8" column="0">
+                <widget class="QLabel" name="unpinCandidateHotkeyLabel">
+                 <property name="minimumSize">
+                  <size>
+                   <width>200</width>
+                   <height>0</height>
+                  </size>
+                 </property>
+                 <property name="text">
+                  <string>Unpin candidate hotkey</string>
+                 </property>
+                 <property name="toolTip">
+                  <string>Unpins the most recently pinned part, one step at a time.
+Clear the field to disable it.
+Only works while neural conversion is enabled.</string>
+                 </property>
+                </widget>
+               </item>
+               <item row="8" column="1">
+                <widget class="QKeySequenceEdit" name="unpinCandidateHotkey">
+                 <property name="toolTip">
+                  <string>Unpins the most recently pinned part, one step at a time.
+Clear the field to disable it.
+Only works while neural conversion is enabled.</string>
+                 </property>
+                 <property name="clearButtonEnabled">
+                  <bool>true</bool>
+                 </property>
+                </widget>
+               </item>
+               <item row="9" column="0">
                 <widget class="QLabel" name="kanaCycleHotkeyLabel">
                  <property name="minimumSize">
                   <size>
@@ -343,7 +384,7 @@
                  </property>
                 </widget>
                </item>
-               <item row="8" column="1">
+               <item row="9" column="1">
                 <widget class="QKeySequenceEdit" name="kanaCycleHotkey">
                  <property name="toolTip">
                   <string>While composing, converts the whole text to full-width katakana, half-width katakana and hiragana in turn.
@@ -354,7 +395,7 @@ Clear the field to disable it.</string>
                  </property>
                 </widget>
                </item>
-               <item row="9" column="0">
+               <item row="10" column="0">
                 <widget class="QLabel" name="undoCommitHotkeyLabel">
                  <property name="minimumSize">
                   <size>
@@ -367,7 +408,7 @@ Clear the field to disable it.</string>
                  </property>
                 </widget>
                </item>
-               <item row="9" column="1">
+               <item row="10" column="1">
                 <widget class="QKeySequenceEdit" name="undoCommitHotkey">
                  <property name="toolTip">
                   <string>Undoes the last full commit and restores the composing text without learning it.

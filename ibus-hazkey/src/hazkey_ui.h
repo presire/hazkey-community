@@ -19,10 +19,10 @@ namespace hazkey::ibus {
 /**
  * @brief 候補テーブルへ渡す1件の候補
  *
- * 確定・preeditには表記 (text) だけを使い、注記は表示にだけ付ける
+ * 一覧の行の表示にのみ使用し、確定・preeditにはHazkeyCandidateの表記を使用する
  */
 struct LookupCandidate {
-    std::string text;               ///< 候補の表記
+    std::string text;               ///< 候補一覧の行に表示する表記 (固定中は先頭の固定表記を除く)
     bool isTypoCorrection = false;  ///< 誤字の訂正候補なら、true
 };
 
@@ -119,9 +119,11 @@ class HazkeyUi {
      * @param startChar 下線開始位置 (文字数単位)
      * @param endChar 下線終了位置 (文字数単位)
      * @param cursorChar カーソル位置 (文字数単位)
+     * @param pinnedLen 先頭に固定している表記の文字数 (背景色を付ける、固定が無い場合は0)
      */
     void updatePreeditRange(const std::string& text, glong startChar,
-                            glong endChar, guint cursorChar);
+                            glong endChar, guint cursorChar,
+                            glong pinnedLen = 0);
     /**
      * @brief 文字列全体をハイライトするpreeditを表示する
      * @param text 表示するpreedit文字列

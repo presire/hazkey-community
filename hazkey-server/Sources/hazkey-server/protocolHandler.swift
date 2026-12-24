@@ -131,6 +131,8 @@ class ProtocolHandler {
             response = state.deleteCandidateLearningData(candidateIndex: Int(req.index))
         case .toggleZenzai:
             response = state.serverConfig.toggleZenzai()
+            // 無効から有効へ戻した時に、以前の固定を復活させない
+            state.releaseStalePin(for: state.composingText.value)
         case .commitComposition(let req):
             response = state.commitComposition(
                 kind: req.kind, candidateIndex: Int(req.candidateIndex),
@@ -139,6 +141,8 @@ class ProtocolHandler {
             response = state.undoLastCommit(
                 expectedCommittedText: req.expectedCommittedText,
                 restoreLiveConversion: req.restoreLiveConversion)
+        case .unpinCandidate:
+            response = state.unpinCandidate()
         case .none:
             NSLog("Payload not specified")
             response = Hazkey_ResponseEnvelope.with {
@@ -209,6 +213,7 @@ class ProtocolHandler {
         case .toggleZenzaiResult: return "toggleZenzaiResult"
         case .commitCompositionResult: return "commitCompositionResult"
         case .undoLastCommitResult: return "undoLastCommitResult"
+        case .acceptPredictionResult: return "acceptPredictionResult"
         case .none: return "none"
         }
     }

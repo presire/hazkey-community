@@ -43,3 +43,15 @@ msgstr "[Tabキーで選択] インジケーターを表示する"
 
 msgid "Open Hazkey Community Settings"
 msgstr "Hazkey Communityの設定を開く"
+
+msgid "Pinned"
+msgstr "固定"
+
+msgid "This candidate cannot be pinned"
+msgstr "この候補は固定できません"
+
+msgid "Candidates cannot be pinned while neural conversion is disabled"
+msgstr "ニューラル変換が無効のため固定できません"
+
+msgid "No conversion result to pin is displayed"
+msgstr "固定できる変換結果が表示されていません"

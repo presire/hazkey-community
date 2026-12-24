@@ -19,6 +19,7 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertEqual(profile.autoConvertMinChars, 2)
         XCTAssertEqual(profile.autoConvertHotkey, "Control+Shift+L")
         XCTAssertEqual(profile.acceptPredictionHotkey, "F5")
+        XCTAssertEqual(profile.unpinCandidateHotkey, "Shift+F5")
         XCTAssertEqual(profile.zenzaiToggleHotkey, "Control+Alt+Z")
         XCTAssertEqual(profile.undoCommitHotkey, "Control+Alt+U")
     }

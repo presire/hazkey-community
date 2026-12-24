@@ -74,13 +74,14 @@ message PrefixComplete {
     int32 index = 1;    // 候補リスト内の対象候補の位置
 }
 
-// 予測候補を、先頭部分の表記として固定する
+// 候補を、先頭部分の表記として固定する
 //
-// 候補の読みのうち未入力の残りを入力中テキストに追加する
+// 候補の方が長い場合は、読みのうち未入力の残りを入力中テキストに追加する
 //
 // 固定した表記は、以降のZenzai変換で先頭に必ず来る表記として扱われる
 //
 // - Note: 既定のホットキーは[F5]キー
+// - Note: 固定はニューラル変換が有効な場合のみ使用できる
 // - Important: PrefixCompleteとは異なり、文字列をアプリケーションへ確定 (コミット) しない
 message AcceptPrediction {
     int32 index = 1;    // 候補リスト内の対象候補の位置
@@ -161,6 +162,28 @@ message ToggleZenzaiResult {
     bool enabled = 1;   // 切り替え後にZenzaiが有効ならtrue
 }
 
+// AcceptPredictionの結果 (失敗時も理由を示すために返す)
+message AcceptPredictionResult {
+    // 固定の結果
+    enum Outcome {
+        OUTCOME_UNSPECIFIED = 0;        // 未設定
+        PINNED = 1;                     // 固定した
+        NOT_PINNABLE = 2;               // 固定できない候補である
+        NEURAL_CONVERSION_DISABLED = 3; // ニューラル変換が無効のため固定できない
+    }
+
+    Outcome outcome = 1;    // 固定の結果
+}
+
+// 固定した表記を、最後に固定した分から1段解除する
+//
+// 例えば「言峰」、「言峰神父」の順に固定した場合は、「言峰」の固定へ戻る
+//
+// 入力中テキストは変更しない
+//
+// - Note: 固定が無い場合も成功を返す
+message UnpinCandidate {}
+
 // レスポンス用メッセージ
 
 // 文字列の戻り値
@@ -173,6 +196,7 @@ message TextWithCursor {
     string beforeCursosr = 1;   // カーソルより前の文字列 (フィールド名のtypoは互換性のため維持する)
     string onCursor = 2;        // カーソル上の1文字 (カーソルが末尾にある場合は空)
     string afterCursor = 3;     // カーソルより後の文字列
+    string pinned_text = 4;     // 先頭に固定している表記 (固定が無い場合は空、GetHiraganaWithCursorの応答のみ)
 }
 
 // 候補リスト

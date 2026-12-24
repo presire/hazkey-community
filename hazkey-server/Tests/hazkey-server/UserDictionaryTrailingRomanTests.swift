@@ -157,6 +157,9 @@ final class UserDictionaryTrailingRomanTests: HazkeyTestCase {
             }),
             "predicted user dictionary entry missing for ban: \(texts)")
 
+        // 固定はニューラル変換を使用できる場合のみ受け付ける
+        state.serverConfig.zenzaiAvailable = true
+        state.serverConfig.currentProfile.zenzaiEnable = true
         XCTAssertEqual(state.acceptPrediction(candidateIndex: index).status, .success)
         XCTAssertEqual(state.composingText.value.convertTarget.toHiragana(), "ばんぐみ")
     }

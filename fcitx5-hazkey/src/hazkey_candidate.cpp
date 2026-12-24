@@ -102,15 +102,18 @@ void HazkeyCandidateWord::select(InputContext* ic) const {
 HazkeyCandidateList::HazkeyCandidateList(
     const google::protobuf::RepeatedPtrField<
         ::hazkey::commands::CandidatesResult_Candidate>
-        candidates)
+        candidates,
+    std::string_view pinnedText)
     : CommonCandidateList() {
-    // 訂正候補の注記を、最も長い訂正候補の表記の後ろで揃える
+    // 訂正候補の注記を、固定の表記を省いた表示用文字列で最も長い訂正候補の後ろに揃える
     int annotationAlignColumns = 0;
     for (const auto& candidate : candidates) {
         if (candidate.is_typo_correction()) {
             annotationAlignColumns = std::max(
                 annotationAlignColumns,
-                hazkey::frontend::displayColumns(candidate.text()));
+                hazkey::frontend::displayColumns(
+                    hazkey::frontend::candidateDisplayText(candidate.text(),
+                                                           pinnedText)));
         }
     }
 
@@ -120,7 +123,7 @@ HazkeyCandidateList::HazkeyCandidateList(
         append(std::make_unique<HazkeyCandidateWord>(
             i, candidate,
             [this](int globalIndex) { selectCandidate(globalIndex); },
-            annotationAlignColumns));
+            annotationAlignColumns, pinnedText));
         i++;
     }
 

@@ -60,6 +60,9 @@ const char* requestType(const hazkey::RequestEnvelope& request) {
         case hazkey::RequestEnvelope::kGetCandidates: return "get_candidates";
         case hazkey::RequestEnvelope::kGetCurrentInputMode: return "get_current_input_mode";
         case hazkey::RequestEnvelope::kSetConfig: return "set_config";
+        case hazkey::RequestEnvelope::kAcceptPrediction: return "accept_prediction";
+        case hazkey::RequestEnvelope::kUnpinCandidate: return "unpin_candidate";
+        case hazkey::RequestEnvelope::kToggleZenzai: return "toggle_zenzai";
         default: return "other";
     }
 }
@@ -242,6 +245,21 @@ class FakeServer {
                 text->set_beforecursosr("B" + stamp);
                 text->set_oncursor("|");
                 text->set_aftercursor("A" + stamp);
+                text->set_pinned_text("P" + stamp);
+                break;
+            }
+            case hazkey::RequestEnvelope::kAcceptPrediction: {
+                // 候補番号を結果の種類として返す (0は結果を付けない旧サーバの成功応答)
+                const int index = request.accept_prediction().index();
+                if (index == 0) {
+                    break;
+                }
+                const auto outcome = static_cast<
+                    hazkey::commands::AcceptPredictionResult::Outcome>(index);
+                response->mutable_accept_prediction_result()->set_outcome(outcome);
+                if (outcome != hazkey::commands::AcceptPredictionResult::PINNED) {
+                    response->set_status(hazkey::FAILED);
+                }
                 break;
             }
             case hazkey::RequestEnvelope::kGetComposingString:
@@ -377,6 +395,12 @@ void mutationInvalidates(FakeServer& server, HazkeyServerConnector& connector) {
              c.setServerConfig(config);
          },
          "set_config"},
+        {"acceptPrediction",
+         [](HazkeyServerConnector& c) { c.acceptPrediction(0); }, "accept_prediction"},
+        {"unpinCandidate",
+         [](HazkeyServerConnector& c) { c.unpinCandidate(); }, "unpin_candidate"},
+        {"toggleZenzai",
+         [](HazkeyServerConnector& c) { c.toggleZenzai(); }, "toggle_zenzai"},
     };
     for (const auto& mutationCase : cases) {
         server.resetCounts();
@@ -549,6 +573,23 @@ void testClauseBoundaryPreservesCandidateMetadata(HazkeyServerConnector& connect
     CHECK(corrected.is_typo_correction());
 }
 
+/**
+ * @brief 候補の固定の結果と、固定中の表記が届くことを検証する
+ * @param connector 接続器
+ */
+void testPinOutcomeAndPinnedText(HazkeyServerConnector& connector) {
+    using Result = hazkey::commands::AcceptPredictionResult;
+    CHECK(connector.acceptPrediction(0) == Result::PINNED);  // 結果を付けない旧サーバ
+    CHECK(connector.acceptPrediction(Result::PINNED) == Result::PINNED);
+    CHECK(connector.acceptPrediction(Result::NOT_PINNABLE) == Result::NOT_PINNABLE);
+    CHECK(connector.acceptPrediction(Result::NEURAL_CONVERSION_DISABLED) ==
+          Result::NEURAL_CONVERSION_DISABLED);
+
+    const auto composing = connector.getComposingHiraganaWithCursor();
+    CHECK(composing.pinnedText.rfind("P", 0) == 0);
+    CHECK(composing.toString().find(composing.pinnedText) == std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -574,6 +615,7 @@ int main() {
         reconnectInvalidates(server, connector);
         setContextSkipsDuplicates(server, connector);
         testClauseBoundaryPreservesCandidateMetadata(connector);
+        testPinOutcomeAndPinnedText(connector);
     }
 
     std::cout << "[PASS] hazkey_client_cache_test: all scenarios green"

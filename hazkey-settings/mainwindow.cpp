@@ -203,9 +203,10 @@ MainWindow::MainWindow(QWidget* parent)
       downloadProgressDialog_(nullptr) {
     ui_->setupUi(this);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    // 確定取消ホットキーは1つのキーの組み合わせだけを受け付ける
+    // 確定取消ホットキーと候補の固定の解除ホットキーは1つのキーの組み合わせだけを受け付ける
     // (setMaximumSequenceLength は Qt 6.5 で追加されたため、それ未満では他のホットキー欄と同じ挙動になる)
     ui_->undoCommitHotkey->setMaximumSequenceLength(1);
+    ui_->unpinCandidateHotkey->setMaximumSequenceLength(1);
 #endif
 
     // 入力テーブル設定のモード切替タブを均等幅にする
@@ -332,6 +333,7 @@ QString MainWindow::uiStateKey() const {
     state.insert("liveConvertHotkey", ui_->liveConvertHotkey->keySequence().toString());
     state.insert("deleteLearningHotkey", ui_->deleteLearningHotkey->keySequence().toString());
     state.insert("acceptPredictionHotkey", ui_->acceptPredictionHotkey->keySequence().toString());
+    state.insert("unpinCandidateHotkey", ui_->unpinCandidateHotkey->keySequence().toString());
     state.insert("zenzaiToggleHotkey", ui_->zenzaiToggleHotkey->keySequence().toString());
     state.insert("kanaCycleHotkey", ui_->kanaCycleHotkey->keySequence().toString());
     state.insert("undoCommitHotkey", ui_->undoCommitHotkey->keySequence().toString());
@@ -494,7 +496,10 @@ void MainWindow::connectSignals() {
     connect(ui_->useRichCandidates, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->enableZenzai, &QCheckBox::toggled, this,
-            [this](bool) { recomputeDirtyState(); });
+            [this](bool) {
+                updateCandidatePinHotkeysUi();
+                recomputeDirtyState();
+            });
     connect(ui_->zenzaiContextualConversion, &QCheckBox::toggled, this,
             [this](bool) {
                 updateRightContextUi();
@@ -562,6 +567,9 @@ void MainWindow::connectSignals() {
     connect(ui_->deleteLearningHotkey, &QKeySequenceEdit::keySequenceChanged,
             this, [this](const QKeySequence&) { recomputeDirtyState(); });
     connect(ui_->acceptPredictionHotkey,
+            &QKeySequenceEdit::keySequenceChanged, this,
+            [this](const QKeySequence&) { recomputeDirtyState(); });
+    connect(ui_->unpinCandidateHotkey,
             &QKeySequenceEdit::keySequenceChanged, this,
             [this](const QKeySequence&) { recomputeDirtyState(); });
     connect(ui_->zenzaiToggleHotkey, &QKeySequenceEdit::keySequenceChanged,
@@ -783,6 +791,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
     }
 
     updateGpuKeepaliveUi();
+    updateCandidatePinHotkeysUi();
 }
 
 void MainWindow::updateConditioningUi() {
@@ -906,6 +915,30 @@ void MainWindow::updateGpuKeepaliveUi() {
     ui_->zenzaiGpuKeepaliveLabel->setEnabled(keepaliveUsable);
     ui_->zenzaiGpuKeepaliveSeconds->setEnabled(secondsUsable);
     ui_->zenzaiGpuKeepaliveSecondsLabel->setEnabled(secondsUsable);
+}
+
+void MainWindow::updateCandidatePinHotkeysUi() {
+    // 候補の固定・解除はニューラル変換が有効な時のみ働く
+    // 無効表示でもキーの値は保持し、保存や未保存変更の判定には影響させない
+    const bool available = ui_->enableZenzai->isEnabled() && ui_->enableZenzai->isChecked();
+    ui_->acceptPredictionHotkey->setEnabled(available);
+    ui_->acceptPredictionHotkeyLabel->setEnabled(available);
+    ui_->unpinCandidateHotkey->setEnabled(available);
+    ui_->unpinCandidateHotkeyLabel->setEnabled(available);
+    const QString pinTip = available
+                               ? tr("Pins the selected candidate, or the displayed conversion result if none is selected.\n"
+                                    "Press again after typing more to extend the pinned range.\n"
+                                    "Only works while neural conversion is enabled.")
+                               : tr("Unavailable because neural conversion is disabled.");
+    const QString unpinTip = available
+                                 ? tr("Unpins the most recently pinned part, one step at a time.\n"
+                                      "Clear the field to disable it.\n"
+                                      "Only works while neural conversion is enabled.")
+                                 : tr("Unavailable because neural conversion is disabled.");
+    ui_->acceptPredictionHotkey->setToolTip(pinTip);
+    ui_->acceptPredictionHotkeyLabel->setToolTip(pinTip);
+    ui_->unpinCandidateHotkey->setToolTip(unpinTip);
+    ui_->unpinCandidateHotkeyLabel->setToolTip(unpinTip);
 }
 
 bool MainWindow::loadCurrentConfig(bool fetchConfig) {
@@ -1125,11 +1158,23 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     }
 
     {
-        // 予測候補確定ホットキー
+        // 候補の固定ホットキー
         // 空の場合はクライアント内蔵の既定値を使用する
         const std::string storedAcceptHotkey = currentProfile_->accept_prediction_hotkey();
         const QString fcitxAcceptStr = QString::fromStdString(storedAcceptHotkey.empty() ? "F5" : storedAcceptHotkey);
         ui_->acceptPredictionHotkey->setKeySequence(qKeySequenceFromFcitxKeyString(fcitxAcceptStr));
+    }
+
+    {
+        // 候補の固定の解除ホットキー
+        // 他のホットキーと異なり、空文字列は無効を表すため既定値で置き換えない
+        // フィールドが無い場合 (旧サーバ) だけ、クライアントと同じ既定値を表示する
+        const QString fcitxUnpinStr =
+            currentProfile_->has_unpin_candidate_hotkey()
+                ? QString::fromStdString(currentProfile_->unpin_candidate_hotkey())
+                : QStringLiteral("Shift+F5");
+        ui_->unpinCandidateHotkey->setKeySequence(
+            qKeySequenceFromFcitxKeyString(fcitxUnpinStr));
     }
 
     {
@@ -1190,6 +1235,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     syncAdvancedToBasic();
 
     updateGpuKeepaliveUi();
+    updateCandidatePinHotkeysUi();
 
     setConfigLoading(false);
 
@@ -1306,6 +1352,10 @@ bool MainWindow::saveCurrentConfig() {
     currentProfile_->set_accept_prediction_hotkey(
         fcitxKeyStringFromQKeySequence(
             ui_->acceptPredictionHotkey->keySequence())
+            .toStdString());
+    currentProfile_->set_unpin_candidate_hotkey(
+        fcitxKeyStringFromQKeySequence(
+            ui_->unpinCandidateHotkey->keySequence())
             .toStdString());
     currentProfile_->set_zenzai_toggle_hotkey(
         fcitxKeyStringFromQKeySequence(ui_->zenzaiToggleHotkey->keySequence())

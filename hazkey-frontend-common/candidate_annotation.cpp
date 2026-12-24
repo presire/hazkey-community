@@ -29,6 +29,20 @@ bool isWide(char32_t c) {
            (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD);
 }
 
+/// 空白 (半角・全角) のみの文字列か、空の文字列かを返す
+bool isBlank(std::string_view text) {
+    while (!text.empty()) {
+        if (text.starts_with(' ')) {
+            text.remove_prefix(1);
+        } else if (text.starts_with(kFullWidthSpace)) {
+            text.remove_prefix(kFullWidthSpace.size());
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int displayColumns(std::string_view utf8) {
@@ -76,6 +90,13 @@ std::string annotationGap(std::string_view text, int alignColumns) {
     }
     gap += kBaseGap;
     return gap;
+}
+
+std::string candidateDisplayText(std::string_view text, std::string_view pinnedText) {
+    if (text.starts_with(pinnedText) && !isBlank(text.substr(pinnedText.size()))) {
+        text.remove_prefix(pinnedText.size());
+    }
+    return std::string(text);
 }
 
 }  // namespace hazkey::frontend

@@ -69,6 +69,33 @@ final class UserDictionaryExactMatchTests: HazkeyTestCase {
         return result
     }
 
+    /// 末尾の[n]を確定した読みに完全一致の語がある場合は固定できず、入力の状態を変えない
+    func testPinningTrailingNWithExactWordFailsWithoutSideEffects() throws {
+        func makePinnableState() -> HazkeyServerState {
+            let state = makeState()
+            state.serverConfig.zenzaiAvailable = true
+            state.serverConfig.zenzaiModelPath = nil
+            state.serverConfig.currentProfile.zenzaiEnable = true
+            type("kan", into: state)
+            return state
+        }
+        let state = makePinnableState()
+        let suggested = try XCTUnwrap(requestCandidates(state: state, isSuggest: true))
+        XCTAssertGreaterThanOrEqual(suggested.liveTextIndex, 0)
+        let composing = state.composingText.value
+
+        let response = state.acceptPrediction(candidateIndex: Int(suggested.liveTextIndex))
+        XCTAssertEqual(response.acceptPredictionResult.outcome, .notPinnable)
+        XCTAssertEqual(state.composingText.value, composing)
+        XCTAssertEqual(state.currentCandidateList?.map(\.surfaceText), suggested.candidates.map(\.text))
+
+        let untouched = makePinnableState()
+        for s in [state, untouched] { type("a", into: s) }
+        XCTAssertEqual(
+            requestCandidates(state: state, isSuggest: true),
+            requestCandidates(state: untouched, isSuggest: true))
+    }
+
     /// サジェストでも通常の変換でも、完全一致の語が先頭に1回だけ出てライブ変換の文字列になる
     ///
     /// 同じ表記の語を別の読み ([ばんこく]) の予測候補として持っていても重複せず、サジェストは設定した件数を超えない

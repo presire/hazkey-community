@@ -27,7 +27,7 @@ class KeySequenceUtilTest : public QObject {
  * @brief testQtToFcitxRoundTripのデータプロバイダ
  *
  * 各データ行は、Qt表記 (qtString) と期待されるfcitx5表記 (fcitxString) のペアを保持する
- * [Ctrl]/[Control]、[Meta]/[Super] のマッピング、変更不要なトークン、修飾キーなしの単一キー、空入力を網羅する
+ * [Ctrl]/[Control]、[Meta]/[Super] のマッピング、変更不要なトークン、修飾キーなしの単一キー、[Shift]+機能キー、空入力を網羅する
  */
 void KeySequenceUtilTest::testQtToFcitxRoundTrip_data() {
     QTest::addColumn<QString>("qtString");
@@ -41,6 +41,8 @@ void KeySequenceUtilTest::testQtToFcitxRoundTrip_data() {
                             << QStringLiteral("Super+K");
     QTest::newRow("f5 single key") << QStringLiteral("F5")
                                      << QStringLiteral("F5");
+    QTest::newRow("shift f5") << QStringLiteral("Shift+F5")
+                              << QStringLiteral("Shift+F5");
     QTest::newRow("muhenkan single key") << QStringLiteral("Muhenkan")
                                          << QStringLiteral("Muhenkan");
     QTest::newRow("empty") << QString() << QString();

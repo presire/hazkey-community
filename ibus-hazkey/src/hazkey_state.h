@@ -49,6 +49,7 @@ bool isLoneShiftModifierState(guint state);
  */
 struct HazkeyCandidate {
     std::string text;               ///< 候補の表記
+    std::string displayText;        ///< 候補一覧の行に表示する表記 (固定中は先頭の固定表記を除く)
     std::string subHiragana;        ///< 末尾に残る読み
     bool hasLearningEntry = false;  ///< 学習エントリの有無
     bool isTypoCorrection = false;  ///< 誤字の訂正候補か
@@ -105,6 +106,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         SurroundingGateKind gateKind = SurroundingGateKind::None;  ///< ワーカーが保留した周辺テキスト待ちの用途
         bool undoSucceeded = false;        ///< 確定取消が成立したか (通常のキー処理と区別する)
         bool undoAbortedAfterRpc = false;  ///< 境界変化やRPC後の位置変化で確定取消を中止したか (古いキーを転送しない)
+        bool pinKeyHandled = false;        ///< 候補の固定・解除のキーとして処理したか (解放までリピートを消費する)
         uint64_t undoApplyId = 0;          ///< メインループでの削除・復元適用を照合するID (不成立時は0)
         std::optional<hazkey::frontend::LastCommitWindow> gatedUndoWindow;  ///< UndoCommit待機時の照合対象窓 (確定前通知の再送判定に使う)
     };
@@ -577,7 +579,8 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         bool surroundingGate = false;   ///< 右文脈または確定取消の照合で周辺テキストを待つか
         HotkeySpec liveConvert{};       ///< ライブ変換トグルホットキー
         HotkeySpec zenzaiToggle{};      ///< Zenzaiトグルホットキー
-        HotkeySpec acceptPrediction{};  ///< 予測受入ホットキー
+        HotkeySpec acceptPrediction{};  ///< 候補の固定ホットキー
+        HotkeySpec unpinCandidate{};    ///< 候補の固定の解除ホットキー
         HotkeySpec deleteLearning{};    ///< 学習削除ホットキー
         HotkeySpec kanaCycle{};         ///< カナ種切替ホットキー
         HotkeySpec undoCommit{};        ///< 確定取消ホットキー
@@ -630,7 +633,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     /**
      * @brief 候補フォーカス中のキーイベントを処理する
      *
-     * 学習削除と予測受入と[Alt] + 数字選択と[Alt]と[Shift]の無操作を透過より先に検査する
+     * 学習削除と候補の固定・解除と[Alt] + 数字選択と[Alt]と[Shift]の無操作を透過より先に検査する
      * 印字可能キーは保留表示を解決してから確定と再入力を行う
      *
      * @param keyval IBusキーシンボル
@@ -638,6 +641,21 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @return 消費した場合はTRUE
      */
     gboolean candidateKeyEvent(guint keyval, guint state);
+    /**
+     * @brief 候補を先頭の表記として固定する
+     *
+     * 固定できない場合は、一覧と選択を保って理由を一時的に表示する
+     *
+     * @param candidateIndex 固定する候補の番号 (負の場合は固定できる変換結果が無い)
+     */
+    void handlePinCandidate(int candidateIndex);
+    /**
+     * @brief 最後に固定した1段を解除して入力中の表示へ戻る
+     *
+     * 固定が無い場合は何もせず、候補の選択も保つ
+     * 候補を選択しておらずカーソルが途中にある場合は、一時停止表示を保つ
+     */
+    void handleUnpin();
 
     /**
      * @brief サーバプロファイルを入力コンテキストごとに1回だけ遅延読込する
@@ -1062,9 +1080,11 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @param startChar 下線開始の文字単位位置
      * @param endChar 下線終了の文字単位位置
      * @param cursorChar カーソルの文字単位位置
+     * @param pinnedLen 先頭に固定している表記の文字数 (固定が無い場合は0)
      */
     void setPreeditUnderline(const std::string& text, glong startChar,
-                             glong endChar, guint cursorChar);
+                             glong endChar, guint cursorChar,
+                             glong pinnedLen = 0);
     /**
      * @brief 文字列全体を強調したpreeditを送る
      *
@@ -1146,6 +1166,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     bool pendingRefreshIsSuggest_ = true;                                                                            ///< 保留表示の種別で真は予測表示
     bool executingPendingRefresh_ = false;                                                                           ///< 保留表示の実行中だけ真
     uint64_t lookupGeneration_ = 0;                                                                                  ///< 候補描画世代でクリック照合に使う
+    bool pinned_ = false;  ///< 先頭の表記を固定中か (補助表示の更新時の値)
     std::string transientHintText_;                                                                                  ///< 一時的トグルヒント文言で空は無し
     hazkey::frontend::SerialTaskExecutor::Token hintToken_ = hazkey::frontend::SerialTaskExecutor::kInvalidToken;    ///< ヒント自動消去タスクのトークン
 
@@ -1189,7 +1210,8 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     // --- ホットキー・プロファイル ---
     HotkeySpec liveConvertHotkey_{};            ///< ライブ変換トグルホットキー
     HotkeySpec zenzaiToggleHotkey_{};           ///< Zenzaiトグルホットキー
-    HotkeySpec acceptPredictionHotkey_{};       ///< 予測受入ホットキー
+    HotkeySpec acceptPredictionHotkey_{};       ///< 候補の固定ホットキー
+    HotkeySpec unpinCandidateHotkey_{};         ///< 候補の固定の解除ホットキー (無効時は照合しない)
     HotkeySpec deleteLearningHotkey_{};         ///< 学習削除ホットキー
     HotkeySpec kanaCycleHotkey_{};              ///< カナ種切替ホットキー (無効時は照合しない)
     HotkeySpec undoCommitHotkey_{};             ///< 確定取消ホットキー (無効時は照合しない)

@@ -353,24 +353,30 @@ class HazkeyServerConnector {
         const std::string& expectedCommittedText, bool restoreLiveConversion);
 
     /**
-     * @brief 予測候補を先頭表記として受理し組成を継続する
+     * @brief 候補を先頭の表記として固定し組成を継続する
      *
-     * @param index 受理する候補位置
-     * @return 受理に成功した場合はtrue
-     *         送受信またはサーバ処理に失敗した場合はfalse
+     * @param index 固定する候補位置
+     * @return 固定できた場合はPINNED、ニューラル変換が無効の場合はNEURAL_CONVERSION_DISABLED、
+     *         それ以外の失敗 (送受信の失敗を含む) はNOT_PINNABLE
      * @details completePrefixと異なり組成を開いたままにする
-     *          受理後はpreeditと候補一覧の更新が必要になる
-     *
-     *          予測候補以外を指定するとサーバ処理は失敗して、falseを返す
+     *          固定後はpreeditと候補一覧の更新が必要になる
      *          送信前に読み取りキャッシュを無効化する
      */
-    bool acceptPrediction(int index);
+    hazkey::commands::AcceptPredictionResult::Outcome acceptPrediction(
+        int index);
+
+    /**
+     * @brief 先頭に固定した表記を解除する
+     *
+     * @details 入力中の読みは変わらないが、表記が変わるため表示の更新が必要になる
+     */
+    void unpinCandidate();
 
     /**
      * @brief Zenzai有効状態を切り替えサーバ組成を維持する
      *
      * @return 切替後の永続有効状態で欠落と失敗時はstd::nullopt
-     * @note 読み取りキャッシュを無効化しない
+     * @note 固定中の表記が変わるため、読み取りキャッシュを無効化する
      */
     std::optional<bool> toggleZenzai();
 

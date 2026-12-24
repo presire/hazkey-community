@@ -145,7 +145,8 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
         bool profileLoaded = false;                  ///< サーバプロファイルを読込済みならtrue
         HazkeyState::HotkeySpec liveConvert{};       ///< ライブ変換トグルのホットキー
         HazkeyState::HotkeySpec zenzaiToggle{};      ///< Zenzaiトグルのホットキー
-        HazkeyState::HotkeySpec acceptPrediction{};  ///< 予測受入のホットキー
+        HazkeyState::HotkeySpec acceptPrediction{};  ///< 候補の固定のホットキー
+        HazkeyState::HotkeySpec unpinCandidate{};    ///< 候補の固定の解除のホットキー
         HazkeyState::HotkeySpec deleteLearning{};    ///< 学習削除のホットキー
         HazkeyState::HotkeySpec kanaCycle{};         ///< カナ種切替のホットキー
         HazkeyState::HotkeySpec undoCommit{};        ///< 確定取消のホットキー
@@ -419,7 +420,17 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
      * @param undoCandidateSeq 解除対象の追跡番号
      */
     void clearPendingUndoCandidate(uint64_t undoCandidateSeq);
-    /** @brief 確定取消キーの解放・リピート抑止状態を初期化する */
+    /**
+     * @brief 固定・解除のキーとして処理される押下なら、解放までのリピートを消費する
+     *
+     * 未処理操作が無く、同期判定の状態がワーカーと一致している場合のみ呼ぶ
+     *
+     * @param keyval 押下されたキー値
+     * @param keycode 押下された物理キーコード
+     * @param state 修飾子を含むイベント状態
+     */
+    void consumePinKeyUntilRelease(guint keyval, guint keycode, guint state);
+    /** @brief 確定取消・固定キー・解除キーの解放・リピート抑止状態を初期化する */
     void clearConsumedUndoKey();
     /**
      * @brief 確定取消ガードの境界世代を進めて取消窓を捨てる
@@ -485,7 +496,8 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
     bool profileLoaded_ = false;                  ///< サーバプロファイルの読込済み状態
     HazkeyState::HotkeySpec liveConvert_{};       ///< 取込中のライブ変換ホットキー
     HazkeyState::HotkeySpec zenzaiToggle_{};      ///< 取込中のZenzaiトグルホットキー
-    HazkeyState::HotkeySpec acceptPrediction_{};  ///< 取込中の予測受入ホットキー
+    HazkeyState::HotkeySpec acceptPrediction_{};  ///< 取込中の候補の固定ホットキー
+    HazkeyState::HotkeySpec unpinCandidate_{};    ///< 取込中の候補の固定の解除ホットキー
     HazkeyState::HotkeySpec deleteLearning_{};    ///< 取込中の学習削除ホットキー
     HazkeyState::HotkeySpec kanaCycle_{};         ///< 取込中のカナ種切替ホットキー
     HazkeyState::HotkeySpec undoCommit_{};        ///< 取込中の確定取消ホットキー
@@ -505,15 +517,15 @@ class HazkeyFrontend : public std::enable_shared_from_this<HazkeyFrontend> {
     uint64_t gatedBoundaryEpoch_ = 0;  ///< 保留したキーを受け付けた時点の境界世代
     std::optional<hazkey::frontend::LastCommitWindow> gatedUndoWindow_;  ///< UndoCommit待機中の確定取消窓
 
-    // 消費済み確定取消キーのリピート・解放抑止 (フォーカス移動等の境界または対応解放で解除)
+    // 確定取消と候補の固定・解除に使用したキーのリピート・解放抑止 (フォーカス移動等の境界または対応解放で解除)
     uint64_t nextUndoSeq_ = 0;             ///< 確定取消候補の押下追跡番号の採番カウンタ
     uint64_t pendingUndoSeq_ = 0;          ///< 未解放のまま判定待ちの確定取消候補追跡番号
     bool undoReleasePending_ = false;      ///< 判定待ちの確定取消キーがまだ解放されていないか
     guint undoPendingKeyval_ = 0;          ///< 判定待ちの確定取消キーのキー値
     guint undoPendingKeycode_ = 0;         ///< 判定待ちの確定取消キーの物理キーコード
-    bool undoKeyConsumed_ = false;         ///< 成立した確定取消キーの解放・リピート抑止フラグ
-    guint undoConsumedKeyval_ = 0;         ///< 抑止中の確定取消キーのキー値
-    guint undoConsumedKeycode_ = 0;        ///< 抑止中の確定取消キーの物理キーコード
+    bool keyConsumed_ = false;             ///< 処理済みキーの解放・リピート抑止フラグ
+    guint consumedKeyval_ = 0;             ///< 抑止中のキーのキー値
+    guint consumedKeycode_ = 0;            ///< 抑止中のキーの物理キーコード
 
     // 転送済み押下
     // 押下をアプリケーションへ転送済み (FALSEを返してフレームワークが転送した押下を含む) で、まだ解放を転送していないkeyval
