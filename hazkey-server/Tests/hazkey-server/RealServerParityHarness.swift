@@ -316,7 +316,7 @@ final class RealServerSession {
     ///
     /// - Returns: [server.log]の内容 (読めない場合は空文字列)
     func serverLog() -> String {
-        (try? String(contentsOf: serverLogURL, encoding: .utf8)) ?? ""
+        Self.logText(at: serverLogURL)
     }
 
     /// サーバのログの末尾を返す
@@ -550,6 +550,16 @@ final class RealServerSession {
             socketPath, logTail(at: logURL, lines: 40))
     }
 
+    /// ログファイルの内容を返す
+    ///
+    /// サーバの標準出力はバッファ単位で書かれ、文字の途中で切れることがあるため、不正なUTF-8は置換文字にして読む
+    ///
+    /// - Parameter url: 読むファイル
+    /// - Returns: ファイルの内容 (読めない場合は空文字列)
+    private static func logText(at url: URL) -> String {
+        String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
+    }
+
     /// ファイルの末尾の行を返す
     ///
     /// - Parameters:
@@ -557,8 +567,7 @@ final class RealServerSession {
     ///   - lines: 末尾から残す行数
     /// - Returns: 末尾の行を改行で連結した文字列
     private static func logTail(at url: URL, lines: Int) -> String {
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        return text.split(separator: "\n", omittingEmptySubsequences: false)
+        logText(at: url).split(separator: "\n", omittingEmptySubsequences: false)
             .suffix(lines).joined(separator: "\n")
     }
 }
