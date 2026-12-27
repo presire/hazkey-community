@@ -892,11 +892,13 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      *
      * 末尾では通常の合流ライブ変換表示を予約する
      * 一時停止中は誰も見ない変換を計算せず一時停止表示だけ描き直す
+     * 読みが空の場合は同期で描き直して初期化する
      */
     void refreshAfterComposingEdit();
     /**
-     * @brief 保留中の候補更新を待機せず、入力した文字をプレエディットへ反映する
+     * @brief 保留中の候補更新を待機せず、入力と削除をプレエディットへ反映する
      *
+     * 末尾の削除で表示中の文字列の末尾と対応が取れない場合は、表示を維持する
      * 候補テーブルは変更しない
      *
      * @param parts 最新の読み (カーソルは末尾)
@@ -905,12 +907,12 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         const hazkey::frontend::ComposingTextWithCursor& parts);
 
     /**
-     * @brief 入力可能キー打鍵に続く表示専用リフレッシュの合流入口
+     * @brief 入力と削除に続く表示専用リフレッシュの合流入口
      *
      * fcitx5-hazkey-communityのscheduleCandidateRefreshに対応する
      * バースト先頭要求は即時実行し速い連続要求は、最新優先の30[ms]後縁間引きで1回の遅延実行へ畳む
      * 純粋な方針は、Fcitx 5と共有しタイマ適合層だけが異なる
-     * 各呼び出しに先立つ状態変更inputCharのRPCは同期で順序付きのままであり、遅延するのは候補表示の送出だけである
+     * 各呼び出しに先立つ状態変更 (inputChar・deleteLeft・deleteRight) のRPCは同期で順序付きのままであり、遅延するのは候補表示の送出のみである
      *
      * @param isSuggest 予測表示ならtrue
      */

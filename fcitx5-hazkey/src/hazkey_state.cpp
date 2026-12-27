@@ -475,11 +475,11 @@ void HazkeyState::preeditKeyEvent(
         }
         case FcitxKey_BackSpace:
             engine_->server().deleteLeft();
-            showPreeditCandidateList();
+            refreshAfterComposingEdit();
             break;
         case FcitxKey_Delete:
             engine_->server().deleteRight();
-            showPreeditCandidateList();
+            refreshAfterComposingEdit();
             break;
         case FcitxKey_F6:
         case FcitxKey_F7:
@@ -1170,6 +1170,7 @@ void HazkeyState::showPausedRawPreedit(
     ic_->inputPanel().reset();
     isDirectConversionMode_ = false;
     preedit_.setRawPreeditWithCaret(hazkey::frontend::composingTextOf(parts), static_cast<int>(hazkey::frontend::caretByteOffset(parts)));
+    shownReading_ = hazkey::frontend::composingTextOf(parts);
     // ライブ変換結果を表示していないため、[Return]では見えていない候補ではなく、生かなを確定する
     livePreeditIndex_ = -1;
     // inputPanel().reset()で消えた直接入力表示を復元する
@@ -1216,6 +1217,12 @@ void HazkeyState::refreshAfterComposingEdit() {
         showPausedRawPreedit(parts);
         return;
     }
+    if (hazkey::frontend::composingTextOf(parts).empty()) {
+        // 全て削除した時は、消した文字の表示や保留を残さないよう直ちに同期でリセットする
+        cancelPendingRefresh();
+        showPreeditCandidateList();
+        return;
+    }
     // 表示専用の更新を間引き、連続入力時の候補再描画をまとめる
     scheduleCandidateRefresh(/*isSuggest=*/true);
     if (coalescer_.hasPending()) {
@@ -1223,22 +1230,21 @@ void HazkeyState::refreshAfterComposingEdit() {
     }
 }
 
-/** @brief 保留中の候補更新を待機せず、入力した文字をプレエディットへ反映する */
+/** @brief 保留中の候補更新を待機せず、入力・削除した内容をプレエディットへ反映する */
 void HazkeyState::showProvisionalPreedit(
     const hazkey::frontend::ComposingTextWithCursor& parts) {
     // フォーカス離脱時は、Fcitx本体かクライアントがdeactivate()より前に表示中のプレエディットを確定する
     // 保留中の文字が欠けないよう、プレエディットのみを先に更新する
     const std::string reading = hazkey::frontend::composingTextOf(parts);
-    if (reading.empty()) {
-        // 読みの取得に失敗した場合は、表示中のプレエディットを維持する
-        return;
+    const auto provisional = hazkey::frontend::provisionalPreedit(
+        preedit_.text(), shownReading_, reading);
+    if (provisional.has_value()) {
+        preedit_.setSimplePreedit(*provisional, parts.pinnedText);
+        shownReading_ = reading;
     }
-    preedit_.setSimplePreedit(
-        hazkey::frontend::provisionalPreedit(preedit_.text(), shownReading_,
-                                             reading),
-        parts.pinnedText);
-    shownReading_ = reading;
     livePreeditIndex_ = -1;
+    // 直接変換の表示を終える (終えないと、次の文字入力が表示中の文字列を直接変換の結果として確定する)
+    isDirectConversionMode_ = false;
 }
 
 /** @brief 応答済み候補を入力パネルへ設定する */
@@ -1384,10 +1390,10 @@ void HazkeyState::showPreeditCandidateList() {
 // RPCキャッシュは、組成中の同一読み取りを再利用して、状態変更RPCで無効化される
 // 間引き器は、候補取得を呼び出す頻度を抑え、短時間に発生した表示更新をまとめる
 //
-// 間引きは先行エッジ方式で、入力連続の最初の更新は同期実行する
-// 前回の更新から静穏期間内に続いた入力のみを遅延し、最初の保留から30ms後の1度の更新へまとめる
+// 間引きは先行エッジ方式で、入力や削除が連続する時の最初の更新は同期実行する
+// 前回の更新から静穏期間内に続いた入力や削除の更新を遅延し、最初の保留から30ms後の1度の更新へまとめる
 // 遅延更新も通常と同じ候補取得経路を通るため、RPCキャッシュと併用できる
-// 入力や削除等の状態変更処理は、間引き器を通さず同期実行する
+// 入力や削除等の状態変更RPCは、間引き器を通さず同期実行する
 //
 // キーイベントとタイマコールバックは、Fcitx 5のイベントループ上で実行される
 // そのため、ここで管理する状態にロックは不要
@@ -1731,6 +1737,7 @@ void HazkeyState::resetUiKeepPendingCommit() {
     isClauseBoundaryAdjusting_ = false;
     currentListIsSuggest_ = false;
     pinNotice_.clear();
+    shownReading_.clear();
 
     // reset()はオブジェクト破棄なしに多数のキー処理やactivate()/deactivate()から呼ばれる
     // RAIIだけに頼らず保留中の更新を明示的に取り消す

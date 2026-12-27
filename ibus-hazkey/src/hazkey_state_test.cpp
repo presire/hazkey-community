@@ -3736,6 +3736,83 @@ void testPreeditCursorPositionUiWiring() {
             expectSingleSelection(tabStart, "愛", 1);
         }
 
+        // 7b. 間引き保留中の[BackSpace]は候補を要求せず、仮のプレエディットのみを更新する
+        reloadProfile();
+        {
+            ScopedFixedCoalesceClock fixedClock(1'000'000);
+            pressKey(IBUS_KEY_a, 38);
+            pressKey(IBUS_KEY_i, 31);
+            int suggestBefore = server.suggestCandidateRequests();
+            const size_t deleteStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_BackSpace, 22);
+            assert(server.suggestCandidateRequests() == suggestBefore);
+            const auto deleted = signalsSince(deleteStart);
+            assert(deleted.size() == 1);
+            assert(deleted[0].kind == UiKind::Preedit);
+            assert(deleted[0].preedit.text == "あ");
+            size_t commitsBefore = recorder.commitTexts().size();
+            pressKey(IBUS_KEY_Return, 36);
+            assert(server.suggestCandidateRequests() == suggestBefore + 1);
+            assert(recorder.commitTexts().size() == commitsBefore + 1);
+            assert(recorder.commitTexts().back() == "あ");
+
+            // 保留中に全て削除した場合は、直ちに組成を終える
+            pressKey(IBUS_KEY_a, 38);
+            pressKey(IBUS_KEY_i, 31);
+            suggestBefore = server.suggestCandidateRequests();
+            pressKey(IBUS_KEY_BackSpace, 22);
+            const size_t clearStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_BackSpace, 22);
+            assert(server.suggestCandidateRequests() == suggestBefore);
+            const auto cleared = signalsSince(clearStart);
+            assert(cleared.size() == 2);
+            assert(cleared[0].kind == UiKind::HideLookup);
+            assert(cleared[1].kind == UiKind::HidePreedit);
+            const size_t restartStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_a, 38);
+            expectEndOrder(signalsSince(restartStart), "あ",
+                           /*expectLookupVisible=*/true);
+
+            // [F6]の後の保留になる[BackSpace]は直接変換を終え、次の入力で確定しない
+            pressKey(IBUS_KEY_i, 31);
+            pressKey(IBUS_KEY_F6, 0);
+            suggestBefore = server.suggestCandidateRequests();
+            commitsBefore = recorder.commitTexts().size();
+            pressKey(IBUS_KEY_BackSpace, 22);
+            assert(server.suggestCandidateRequests() == suggestBefore);
+            const size_t typeStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_u, 30);
+            assert(recorder.commitTexts().size() == commitsBefore);
+            const auto continued = signalsSince(typeStart);
+            assert(continued.size() == 1);
+            assert(continued[0].preedit.text == "あう");
+            pressKey(IBUS_KEY_Escape, 9);
+        }
+
+        // 変換済みの末尾を削除した場合は表示を維持し、次の入力では読みの全文を表示する
+        reloadProfile();
+        {
+            ScopedFixedCoalesceClock fixedClock(1'000'000);
+            pressKey(IBUS_KEY_a, 38);
+            // 最小間隔 (30[ms]) を進め、[i]の候補更新を即時に実行する
+            HazkeyState::setFixedCoalesceClockUsecForTest(1'030'000);
+            const size_t shownStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_i, 31);
+            expectEndOrder(signalsSince(shownStart), "愛",
+                           /*expectLookupVisible=*/true);
+            const int suggestBefore = server.suggestCandidateRequests();
+            const size_t deleteStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_BackSpace, 22);
+            assert(server.suggestCandidateRequests() == suggestBefore);
+            assert(signalsSince(deleteStart).empty());
+            const size_t typeStart = recorder.uiSignals().size();
+            pressKey(IBUS_KEY_u, 30);
+            const auto continued = signalsSince(typeStart);
+            assert(continued.size() == 1);
+            assert(continued[0].preedit.text == "あう");
+            pressKey(IBUS_KEY_Escape, 9);
+        }
+
         // 8a. 候補あり・ページサイズ0はPreedit (末尾) からHideLookupの順で送り、livePreeditIndex_も保持する
         server.setCandidates({{"候補A", ""}});
         server.setSelectableCandidates(false);

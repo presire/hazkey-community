@@ -56,9 +56,9 @@ std::size_t caretCharOffset(const ComposingTextWithCursor& parts) {
     return utf8CharCount(parts.before);
 }
 
-std::string provisionalPreedit(const std::string& shownText,
-                               const std::string& shownReading,
-                               const std::string& reading) {
+std::optional<std::string> provisionalPreedit(const std::string& shownText,
+                                              const std::string& shownReading,
+                                              const std::string& reading) {
     if (shownReading.empty()) {
         return reading;
     }
@@ -76,7 +76,13 @@ std::string provisionalPreedit(const std::string& shownText,
     }
     const std::string_view removed =
         std::string_view(shownReading).substr(common);
-    if (!std::string_view(shownText).ends_with(removed)) {
+    // 表示の全てが削除した読みと一致する場合は、残る読みに対応する表示がない
+    if (shownText == removed ||
+        !std::string_view(shownText).ends_with(removed)) {
+        if (common == reading.size()) {
+            // 末尾の削除のみの場合
+            return std::nullopt;
+        }
         return reading;
     }
     return shownText.substr(0, shownText.size() - removed.size()) +

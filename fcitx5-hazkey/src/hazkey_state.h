@@ -246,10 +246,14 @@ class HazkeyState : public InputContextProperty {
      *  @param offset サーバへ渡すカーソル移動量
      */
     void moveComposingCursor(int offset);
-    /** @brief 組成編集後にライブ変換または一時停止表示を更新する */
+    /** @brief 組成編集後にライブ変換または一時停止表示を更新する
+     *  @note 候補更新を間引き、保留中は仮のプレエディットを先に反映する
+     *  @note 読みが空の場合は、間引かずに同期でリセットする
+     */
     void refreshAfterComposingEdit();
-    /** @brief 保留中の候補更新を待機せず、入力した文字をプレエディットへ反映する
+    /** @brief 保留中の候補更新を待機せず、入力・削除した内容をプレエディットへ反映する
      *  @param parts 最新の読み (カーソルは末尾)
+     *  @note 表示中の文字列と対応が取れない末尾の削除では、プレエディットの表示を維持する
      *  @note 候補リストは変更しない
      */
     void showProvisionalPreedit(const hazkey::frontend::ComposingTextWithCursor& parts);

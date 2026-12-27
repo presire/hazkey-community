@@ -979,7 +979,7 @@ gboolean HazkeyState::preeditKeyEvent(guint keyval, guint state) {
             if (discardIfSecureInput()) {
                 return FALSE;
             }
-            showPreeditCandidateList();
+            refreshAfterComposingEdit();
             return TRUE;
         case IBUS_KEY_Delete:
             if (discardIfSecureInput()) {
@@ -989,7 +989,7 @@ gboolean HazkeyState::preeditKeyEvent(guint keyval, guint state) {
             if (discardIfSecureInput()) {
                 return FALSE;
             }
-            showPreeditCandidateList();
+            refreshAfterComposingEdit();
             return TRUE;
         case IBUS_KEY_F6:
         case IBUS_KEY_F7:
@@ -1773,6 +1773,7 @@ void HazkeyState::showPausedRawPreedit(
     validParts.after = makeValidUtf8(validParts.after);
     const std::string text = hazkey::frontend::composingTextOf(validParts);
     preeditText_ = text;
+    shownReading_ = text;
     isDirectConversionMode_ = false;
     // 画面上にlive_textがないため、[Return]は見えない候補ではなく生かなを確定する
     livePreeditIndex_ = -1;
@@ -1850,6 +1851,12 @@ void HazkeyState::refreshAfterComposingEdit() {
     if (discardIfSecureInput()) {
         return;
     }
+    if (hazkey::frontend::composingTextOf(parts).empty()) {
+        // 全て削除した場合は直ちに初期化し、消した文字の表示や保留を残さない
+        cancelPendingRefresh();
+        showPreeditCandidateList();
+        return;
+    }
     if (!hazkey::frontend::cursorAtEnd(parts)) {
         cancelPendingRefresh();
         showPausedRawPreedit(parts);
@@ -1865,14 +1872,16 @@ void HazkeyState::refreshAfterComposingEdit() {
 void HazkeyState::showProvisionalPreedit(
     const hazkey::frontend::ComposingTextWithCursor& parts) {
     const std::string reading = hazkey::frontend::composingTextOf(parts);
-    if (reading.empty()) {
-        // 読みの取得に失敗した場合は、表示中のプレエディットを維持する
+    livePreeditIndex_ = -1;
+    // 直接変換の表示を終えないと、次の入力で表示中の文字列を直接変換の結果として確定してしまう
+    isDirectConversionMode_ = false;
+    const auto provisional = hazkey::frontend::provisionalPreedit(
+        preeditText_, shownReading_, reading);
+    if (!provisional.has_value()) {
         return;
     }
-    preeditText_ = hazkey::frontend::provisionalPreedit(
-        preeditText_, shownReading_, reading);
+    preeditText_ = *provisional;
     shownReading_ = reading;
-    livePreeditIndex_ = -1;
     const glong charLen = g_utf8_strlen(preeditText_.c_str(), -1);
     setPreeditUnderline(preeditText_, 0, charLen, static_cast<guint>(charLen),
                         pinnedCharLength(preeditText_, parts.pinnedText));
@@ -1996,9 +2005,9 @@ void HazkeyState::showPreeditCandidateList(bool focusFirstCandidate) {
 // executorを使うことで間引き状態を全て単一ワーカースレッド上に保つ
 // これにより、スレッドをまたぐタイマ寿命の危険 (生の`this`を捕捉するGLibタイムアウトソース) を除く
 //
-// 間引きはinputCharによる状態変更に続く表示専用リフレッシュだけに適用する
-// 対象は3か所の入力可能キー処理で、Fcitx 5と完全に同じ
-// 候補移動、ページング、文節境界調整、確定、[BackSpace] / [Delete]、リセットは同期のまま
+// 間引きはinputChar・deleteLeft・deleteRightによる状態変更に続く表示専用リフレッシュのみに適用する
+// 対象は入力可能キーと[BackSpace] / [Delete]の処理である
+// 候補移動、ページング、文節境界調整、確定、リセットは同期のまま
 //
 // 以下のメソッドは全て単一ワーカースレッド上で実行するため、ロックは不要
 void HazkeyState::scheduleCandidateRefresh(bool isSuggest) {
@@ -2423,6 +2432,7 @@ void HazkeyState::resetUiKeepPendingCommit() {
     currentListIsSuggest_ = false;
     pinned_ = false;
     preeditText_.clear();
+    shownReading_.clear();
     // 確定直後のアプリの周辺テキストは確定を反映しておらず、Kateでは組成中のpreedit混入済みの値のままのことがある
     // 固定内容 (確定文字を含む) を次の組成へ持ち越し、アプリが周辺テキストを報告し直したらライブ値を使う
     surroundingFreeze_.finish(
@@ -2588,6 +2598,7 @@ void HazkeyState::discardRestoredCompositionWithoutUi() {
     currentListIsSuggest_ = false;
     pinned_ = false;
     preeditText_.clear();
+    shownReading_.clear();
     surroundingFreeze_.release();
     clearLastCommitWindow();
     unconfirmedUndoId_ = 0;

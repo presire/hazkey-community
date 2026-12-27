@@ -96,7 +96,7 @@ void testProvisionalPreedit() {
         const char* shownText;
         const char* shownReading;
         const char* reading;
-        const char* want;
+        std::optional<std::string> want;
     } rows[] = {
         {"append", "愛", "あい", "あいう", "愛う"},
         {"romaji to kana", "今日k", "きょうk", "きょうか", "今日か"},
@@ -105,6 +105,9 @@ void testProvisionalPreedit() {
         {"kana sharing leading bytes", "きょうか", "きょうか", "きょうき", "きょうき"},
         {"converted tail", "強化", "きょうか", "きょうが", "きょうが"},
         {"unknown reading", "愛", "", "あいう", "あいう"},
+        {"delete kana tail", "今日は", "きょうは", "きょう", "今日"},
+        {"delete converted tail", "今日", "きょう", "きょ", std::nullopt},
+        {"delete all of shown text", "う", "きょう", "きょ", std::nullopt},
     };
     for (const auto& row : rows) {
         check(provisionalPreedit(row.shownText, row.shownReading,

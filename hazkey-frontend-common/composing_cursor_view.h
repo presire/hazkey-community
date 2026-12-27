@@ -21,6 +21,7 @@
 #define HAZKEY_COMPOSING_CURSOR_VIEW_H
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include "config.pb.h"
 #include "hazkey_frontend_hooks.h"
@@ -84,14 +85,20 @@ std::size_t caretCharOffset(const ComposingTextWithCursor& parts);
  * 表示中の文字列の末尾のうち、読みが変化した部分のみを最新の読みに置き換える
  * 例: 「今日k」 (読み「きょうk」) は、読み「きょうか」に対して「今日か」となる
  *
+ * 表示中の文字列の末尾と対応が取れない場合は、次のとおりとする
+ * - 末尾を削除した場合は、表示中の文字列を維持する (変換済みの全文が一時的に読みへ戻ることを防ぐ)
+ * - その他の場合は、最新の読みの全文とする (入力した文字の欠落を防ぐ)
+ *
  * @param shownText 表示中の文字列
  * @param shownReading 表示中の文字列に対応する読み
  * @param reading 最新の読みの全文
- * @return 仮のプレエディット (表示中の文字列の末尾と対応が取れない場合は、最新の読みの全文)
+ * @return 仮のプレエディット (表示中の文字列を維持する場合はstd::nullopt)
+ *
+ * @note std::nulloptの場合、呼び出し側は表示中の文字列に対応する読みも更新しないこと
  */
-std::string provisionalPreedit(const std::string& shownText,
-                               const std::string& shownReading,
-                               const std::string& reading);
+std::optional<std::string> provisionalPreedit(const std::string& shownText,
+                                              const std::string& shownReading,
+                                              const std::string& reading);
 
 /**
  * @brief 生かなの補助表示を出すべきか判定する
