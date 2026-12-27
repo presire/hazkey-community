@@ -7,10 +7,17 @@
  */
 
 #include "composing_cursor_view.h"
+#include <algorithm>
+#include <string_view>
 
 namespace hazkey::frontend {
 
 namespace {
+
+/// UTF-8の継続バイトか判定する
+bool isUtf8Continuation(char byte) {
+    return (static_cast<unsigned char>(byte) & 0xC0) == 0x80;
+}
 
 /**
  * @brief UTF-8の継続バイト以外を1文字として数える
@@ -23,8 +30,8 @@ namespace {
  */
 std::size_t utf8CharCount(const std::string& text) {
     std::size_t count = 0;
-    for (unsigned char byte : text) {
-        if ((byte & 0xC0) != 0x80) {
+    for (char byte : text) {
+        if (!isUtf8Continuation(byte)) {
             ++count;
         }
     }
@@ -47,6 +54,33 @@ std::size_t caretByteOffset(const ComposingTextWithCursor& parts) {
 
 std::size_t caretCharOffset(const ComposingTextWithCursor& parts) {
     return utf8CharCount(parts.before);
+}
+
+std::string provisionalPreedit(const std::string& shownText,
+                               const std::string& shownReading,
+                               const std::string& reading) {
+    if (shownReading.empty()) {
+        return reading;
+    }
+    std::size_t common = static_cast<std::size_t>(
+        std::mismatch(shownReading.begin(), shownReading.end(),
+                      reading.begin(), reading.end())
+            .first -
+        shownReading.begin());
+    // 先頭のバイトのみが一致する文字 (「か」と「き」等) を途中で分割しない
+    while (common > 0 &&
+           ((common < shownReading.size() &&
+             isUtf8Continuation(shownReading[common])) ||
+            (common < reading.size() && isUtf8Continuation(reading[common])))) {
+        --common;
+    }
+    const std::string_view removed =
+        std::string_view(shownReading).substr(common);
+    if (!std::string_view(shownText).ends_with(removed)) {
+        return reading;
+    }
+    return shownText.substr(0, shownText.size() - removed.size()) +
+           reading.substr(common);
 }
 
 bool shouldShowAuxText(hazkey::config::Profile_AuxTextMode mode,

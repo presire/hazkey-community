@@ -76,6 +76,24 @@ std::size_t caretByteOffset(const ComposingTextWithCursor& parts);
 std::size_t caretCharOffset(const ComposingTextWithCursor& parts);
 
 /**
+ * @brief 変換結果を待機する間に表示する仮のプレエディットを作成する
+ *
+ * フォーカス離脱時は、アプリケーションやFcitx本体が表示中のプレエディットを確定する
+ * 候補更新の保留中に離脱しても文字が欠けないよう、入力した文字を先に反映する
+ *
+ * 表示中の文字列の末尾のうち、読みが変化した部分のみを最新の読みに置き換える
+ * 例: 「今日k」 (読み「きょうk」) は、読み「きょうか」に対して「今日か」となる
+ *
+ * @param shownText 表示中の文字列
+ * @param shownReading 表示中の文字列に対応する読み
+ * @param reading 最新の読みの全文
+ * @return 仮のプレエディット (表示中の文字列の末尾と対応が取れない場合は、最新の読みの全文)
+ */
+std::string provisionalPreedit(const std::string& shownText,
+                               const std::string& shownReading,
+                               const std::string& reading);
+
+/**
  * @brief 生かなの補助表示を出すべきか判定する
  *
  * 判定をフロントエンド側に置く

@@ -215,8 +215,8 @@ void HazkeyFrontend::retire() {
         return;
     }
     // まず新規受付を止め (全vfuncがretired_を見る)、
-    // 投入済みワーカータスクが終了して投稿済みUI命令 (特にフォーカスアウト時の確定) をエンジンと描画器が有効なうちに実行できるよう、区切られた機会を与える
-    // 排出待ちは投入済みタスクのみを待ち、下の区切られた反復は既に準備済みのソースだけを配送する
+    // エンジンと描画器が有効なうちに、投入済みワーカータスクの完了と投稿済みUI命令の実行を上限付きで待機する
+    // 排出では投入済みタスクのみを待機し、下の反復では準備済みのソースのみを配送する
     retired_ = true;
     {
         std::lock_guard<std::mutex> lock(undoGuard_->mutex);
@@ -251,13 +251,14 @@ void HazkeyFrontend::enqueue(
     auto self = shared_from_this();
     auto state = state_;
     const uint64_t contentEpoch = contentEpoch_.load(std::memory_order_acquire);
+    const uint64_t focusEpoch = state_->focusEpoch();
     ++pendingOps_;
     const hazkey::frontend::SerialTaskExecutor::Token token =
         sharedExecutor().submit([self, state, task = std::move(task),
-                                 contentEpoch]() mutable {
+                                 contentEpoch, focusEpoch]() mutable {
             std::optional<HazkeyState::IngressSnapshot> snapshot;
             bool failed = false;
-            state->setOperationEpoch(contentEpoch);
+            state->setOperationEpoch(contentEpoch, focusEpoch);
             try {
                 task(state);
                 snapshot = state->ingressSnapshot();
@@ -433,6 +434,7 @@ void HazkeyFrontend::enqueueKeyOp(
     const uint64_t contentEpoch = contentEpoch_.load(std::memory_order_acquire);
     const uint64_t boundaryEpoch =
         acceptedBoundaryEpoch.value_or(currentUndoBoundaryEpoch());
+    const uint64_t focusEpoch = state_->focusEpoch();
     if (gateCheck) {
         generation = gate_.beginCheck();
         gatedKind_ = HazkeyState::SurroundingGateKind::None;
@@ -447,12 +449,13 @@ void HazkeyFrontend::enqueueKeyOp(
     const hazkey::frontend::SerialTaskExecutor::Token token =
         sharedExecutor().submit(
             [self, logic, ui, keyval, keycode, state, consume, gateCheck,
-             generation, contentEpoch, boundaryEpoch, undoCandidateSeq] {
+             generation, contentEpoch, boundaryEpoch, focusEpoch,
+             undoCandidateSeq] {
                 HazkeyState::KeyEventOutcome outcome;
                 gboolean handled = FALSE;
                 bool failed = false;
                 std::optional<HazkeyState::IngressSnapshot> snapshot;
-                logic->setOperationEpoch(contentEpoch);
+                logic->setOperationEpoch(contentEpoch, focusEpoch);
                 try {
                     const bool contentIsCurrent =
                         contentEpoch == self->contentEpoch_.load(
@@ -486,8 +489,8 @@ void HazkeyFrontend::enqueueKeyOp(
                 hazkey::frontend::postToMainLoop(
                     [self, logic, ui, snapshot = std::move(snapshot), handled,
                      outcome, consume, keyval, keycode, state, gateCheck,
-                     generation, contentEpoch, boundaryEpoch, undoCandidateSeq,
-                     failed] {
+                     generation, contentEpoch, boundaryEpoch, focusEpoch,
+                     undoCandidateSeq, failed] {
                         const bool contentIsCurrent =
                             contentEpoch == self->contentEpoch_.load(
                                                 std::memory_order_acquire);
@@ -562,6 +565,7 @@ void HazkeyFrontend::enqueueKeyOp(
                             !outcome.undoAbortedAfterRpc &&
                             !staleUndoBoundary && !self->retired_ &&
                             contentIsCurrent &&
+                            focusEpoch == logic->focusEpoch() &&
                             shouldForwardUnhandledKey(
                                 (state & IBUS_RELEASE_MASK) != 0, keyval,
                                 self->forwardedPressKeyvals_)) {
@@ -674,6 +678,7 @@ void HazkeyFrontend::resolveSurroundingGate(bool surroundingArrived) {
     if (kind == HazkeyState::SurroundingGateKind::UndoCommit) {
         // 確定取消の再評価が完了して成否が確定するまで、後続キーと同一物理キーのリピートを保持する
         const uint64_t resolveGen = gate_.beginResolve();
+        const uint64_t focusEpoch = state_->focusEpoch();
         auto self = shared_from_this();
         auto logic = state_;
         auto ui = ui_;
@@ -681,13 +686,14 @@ void HazkeyFrontend::resolveSurroundingGate(bool surroundingArrived) {
         const hazkey::frontend::SerialTaskExecutor::Token token =
             sharedExecutor().submit([self, logic, ui, keyval, keycode, state,
                                      surroundingArrived, contentEpoch,
-                                     boundaryEpoch, undoSeq, resolveGen] {
+                                     boundaryEpoch, focusEpoch, undoSeq,
+                                     resolveGen] {
                 gboolean handled = FALSE;
                 uint64_t undoApplyId = 0;
                 bool undoAbortedAfterRpc = false;
                 bool failed = false;
                 std::optional<HazkeyState::IngressSnapshot> snapshot;
-                logic->setOperationEpoch(contentEpoch);
+                logic->setOperationEpoch(contentEpoch, focusEpoch);
                 try {
                     if (contentEpoch ==
                         self->contentEpoch_.load(std::memory_order_acquire)) {
@@ -1295,6 +1301,7 @@ void HazkeyFrontend::focusIn() {
 
 void HazkeyFrontend::focusOut() {
     if (retired_) return;
+    state_->advanceFocusEpoch();
     advanceUndoGuardBoundary();
     abortSurroundingGate();
     // secureInput_は保持する: ibus-daemonは同じ値のContentTypeを再送しないため、
@@ -1333,6 +1340,7 @@ void HazkeyFrontend::enable() {
 
 void HazkeyFrontend::disable() {
     if (retired_) return;
+    state_->advanceFocusEpoch();
     advanceUndoGuardBoundary();
     abortSurroundingGate();
     specComposing_ = false;

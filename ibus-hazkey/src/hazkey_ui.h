@@ -241,6 +241,13 @@ class HazkeyUi {
     LookupSnapshot lookupSnapshot() const { return snapshot_; }
 
    private:
+    /**
+     * @brief フォーカス離脱時にIBusかクライアントが確定するプレエディットを表示する
+     * @param text 表示するプレエディット (浮動参照は送信時に消費される)
+     * @param cursorChar カーソル位置 (文字数単位)
+     */
+    void showPreedit(IBusText* text, guint cursorChar);
+
     IBusEngine* engine_;                             ///< 描画先のエンジン (所有しない)
 
     // IBus/GObject所有 (retire()で解放)

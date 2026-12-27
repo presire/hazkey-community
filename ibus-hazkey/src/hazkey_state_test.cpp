@@ -2210,7 +2210,7 @@ void testCompleteCandidateDoesNotCompleteAfterSecureRequest() {
         assert(server.prefixCompletions() == 0);
 
         runOnWorker(executor, [&] {
-            state->setOperationEpoch(2);
+            state->setOperationEpoch(2, 0);
             state->setSecureInput(false);
         });
         typeKey(executor, state, IBUS_KEY_a);
@@ -2272,7 +2272,7 @@ void testQueuedKeyAfterSecureRequestIsDiscarded() {
         // 解除後は通常どおり確定できる
         state->requestSecureInput(false, 2);
         runOnWorker(executor, [&] {
-            state->setOperationEpoch(2);
+            state->setOperationEpoch(2, 0);
             state->setSecureInput(false);
             state->focusIn();
         });
@@ -2311,6 +2311,7 @@ class EngineSignalRecorder {
         std::string text;                   ///< 表示するpreedit文字列
         guint cursorPos = 0;                ///< 符号点単位のカーソル位置
         bool visible = false;               ///< preeditを表示するか
+        guint mode = 0;                     ///< フォーカス離脱時の扱い (IBusPreeditFocusMode)
         std::vector<Attribute> attributes;  ///< 文字列へ付与された装飾属性一覧
     };
     /** @brief UpdateLookupTableシグナルの受信内容 */
@@ -2378,6 +2379,7 @@ class EngineSignalRecorder {
             guint mode = 0;
             g_variant_get(g_dbus_message_get_body(message), "(vubu)",
                           &serialized, &signal.cursorPos, &visible, &mode);
+            signal.mode = mode;
             signal.visible = visible != FALSE;
             if (serialized != nullptr) {
                 IBusSerializable* object = ibus_serializable_deserialize(serialized);
@@ -3527,12 +3529,19 @@ void testPreeditCursorPositionUiWiring() {
             pressKey(IBUS_KEY_a, 38);
             const size_t beforeI = recorder.uiSignals().size();
             pressKey(IBUS_KEY_i, 31);
-            // [i]は間引きタイマ経由になり得るため、新たなPreeditとLookup/HideLookupの2件到着を待ってから境界を確定する
+            // [i]は間引きタイマを経由し得るため、候補更新の最後に届くLookup/HideLookupまで待機して境界を確定する
             assert(pumpMainLoopUntil(
-                [&] { return recorder.uiSignals().size() >= beforeI + 2; },
+                [&] {
+                    const auto slice = signalsSince(beforeI);
+                    return !slice.empty() &&
+                           slice.back().kind != UiKind::Preedit;
+                },
                 std::chrono::milliseconds(5000)));
             syncBarrier();
-            return signalsSince(beforeI);
+            // 保留した場合は仮のプレエディットが先に届くため、候補更新の2件のみを返す
+            const auto slice = signalsSince(beforeI);
+            assert(slice.size() == 2 || slice.size() == 3);
+            return std::vector<UiSignal>(slice.end() - 2, slice.end());
         };
         auto hasAttribute = [](const PreeditSignal& preedit, int type,
                                int value, int start, int end) {
@@ -3712,9 +3721,14 @@ void testPreeditCursorPositionUiWiring() {
             const int suggestBeforeTab = server.suggestCandidateRequests();
             const size_t iStart = recorder.uiSignals().size();
             pressKey(IBUS_KEY_i, 31);
-            // 時計を固定しているため[i]のリフレッシュは即時実行もタイマ発火もせず保留のまま残る
+            // 時計を固定しているため[i]のリフレッシュは実行されず、保留のまま残る
             assert(server.suggestCandidateRequests() == suggestBeforeTab);
-            assert(signalsSince(iStart).empty());
+            // 保留中も、入力した文字は仮のプレエディットへ反映する
+            const auto provisional = signalsSince(iStart);
+            assert(provisional.size() == 1);
+            assert(provisional[0].kind == UiKind::Preedit);
+            assert(provisional[0].preedit.text == "あい");
+            assert(provisional[0].preedit.cursorPos == 2);
 
             const size_t tabStart = recorder.uiSignals().size();
             pressKey(IBUS_KEY_Tab, 23);
@@ -4751,6 +4765,62 @@ void testUndoCommitGateAndFocusRaces() {
 
     std::cout << "[PASS] undo commit gate and focus races\n";
 }
+
+/**
+ * @brief フォーカス離脱時と無効化時に、エンジンから切り替え先の入力欄へ文字を送らないことを検証する
+ *
+ * 表示中のプレエディットは、IBusかクライアントが元の入力欄へ確定するよう、離脱時に確定する種別で送る
+ * 離脱より前に受け付けた[Enter]の確定と未処理キーの転送は、離脱後に実行されても送らない
+ */
+void testFocusLossLeavesCommitToClient() {
+    using UiKind = EngineSignalRecorder::UiKind;
+    UndoWiringFixture fx;
+    fx.server->setSelectableCandidates(true);
+    const std::function<void()> leaves[] = {[&] { fx.frontend->focusOut(); },
+                                            [&] { fx.frontend->disable(); }};
+    for (const auto& leave : leaves) {
+        for (const bool queueReturn : {false, true}) {
+            const size_t start = fx.uiCount();
+            fx.pressAndRelease(IBUS_KEY_a, 38);
+            fx.pressAndRelease(IBUS_KEY_i, 31);
+            // フォーカス取得後の最初のキーは周辺テキストの受信まで保留されるため、表示されるまで待機する
+            assert(pumpMainLoopUntil(
+                [&] {
+                    const auto shown = fx.recorder.uiSignals();
+                    return fx.server->romaji() == "ai" &&
+                           std::any_of(shown.begin() +
+                                           static_cast<std::ptrdiff_t>(start),
+                                       shown.end(), [](const auto& signal) {
+                                           return signal.kind == UiKind::Preedit &&
+                                                  signal.preedit.visible;
+                                       });
+                },
+                std::chrono::milliseconds(5000)));
+            fx.sync();
+            for (const auto& signal : fx.recorder.uiSignals()) {
+                assert(signal.kind != UiKind::Preedit ||
+                       signal.preedit.mode == IBUS_ENGINE_PREEDIT_COMMIT);
+            }
+
+            const size_t commitsBefore = fx.commitCount();
+            const size_t forwardsBefore = fx.recorder.events().size();
+            if (queueReturn) {
+                assert(fx.frontend->processKeyEvent(IBUS_KEY_Return, 36, 0) == TRUE);
+                // 前のキーの処理が完了するまでは、修飾キーの押下も消費して後から転送する
+                assert(fx.frontend->processKeyEvent(IBUS_KEY_Alt_L, 56, 0) == TRUE);
+            }
+            leave();
+            fx.sync();
+            assert(fx.commitCount() == commitsBefore);
+            assert(fx.recorder.events().size() == forwardsBefore);
+            assert(fx.server->romaji().empty());
+            fx.frontend->enable();
+            fx.frontend->focusIn();
+            fx.sync();
+        }
+    }
+    std::cout << "[PASS] focus loss leaves commit to client\n";
+}
 }  // namespace
 
 /**
@@ -4796,6 +4866,7 @@ int main() {
     testUndoCommitRestoresAndSuppressesRepeat();
     testUndoCommitFallsBackToSingleCommitOnFailure();
     testUndoCommitGateAndFocusRaces();
+    testFocusLossLeavesCommitToClient();
     std::cout << "\nAll HazkeyState candidate-index tests passed.\n";
     return 0;
 }

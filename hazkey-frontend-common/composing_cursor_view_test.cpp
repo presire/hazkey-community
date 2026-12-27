@@ -2,7 +2,7 @@
  * @file composing_cursor_view_test.cpp
  * @brief 合成カーソル表示規則の単体検証をまとめる
  *
- * 末尾判定とバイト単位・文字単位のcaret位置算出と補助表示開閉条件を検証し、両フロントエンドの共通判定がずれないことを保証する
+ * 末尾判定、caret位置の算出 (バイト単位・文字単位) 、仮のプレエディット、補助表示の開閉条件を検証し、両フロントエンドの共通判定がずれないことを保証する
  * サーバやソケットやtoolkitを使用しない純粋関数の検査である
  */
 
@@ -17,6 +17,7 @@ using hazkey::frontend::caretCharOffset;
 using hazkey::frontend::composingTextOf;
 using hazkey::frontend::ComposingTextWithCursor;
 using hazkey::frontend::cursorAtEnd;
+using hazkey::frontend::provisionalPreedit;
 using hazkey::frontend::shouldShowAuxText;
 
 int failures = 0;
@@ -87,6 +88,32 @@ void testMultibyteCaretUnits() {
 }
 
 /**
+ * @brief 仮のプレエディットで入力した文字が欠けず、変換済みの部分が保たれることを検証する
+ */
+void testProvisionalPreedit() {
+    const struct {
+        const char* label;
+        const char* shownText;
+        const char* shownReading;
+        const char* reading;
+        const char* want;
+    } rows[] = {
+        {"append", "愛", "あい", "あいう", "愛う"},
+        {"romaji to kana", "今日k", "きょうk", "きょうか", "今日か"},
+        {"n to na", "今日n", "きょうn", "きょうな", "今日な"},
+        {"double consonant", "今日k", "きょうk", "きょうっk", "今日っk"},
+        {"kana sharing leading bytes", "きょうか", "きょうか", "きょうき", "きょうき"},
+        {"converted tail", "強化", "きょうか", "きょうが", "きょうが"},
+        {"unknown reading", "愛", "", "あいう", "あいう"},
+    };
+    for (const auto& row : rows) {
+        check(provisionalPreedit(row.shownText, row.shownReading,
+                                 row.reading) == row.want,
+              row.label);
+    }
+}
+
+/**
  * @brief 補助表示の開閉条件が四方式とカーソル位置の組合せで正しいことを確かめる
  */
 void testAuxTextGate() {
@@ -115,6 +142,7 @@ void testAuxTextGate() {
 int main() {
     testCursorPositions();
     testMultibyteCaretUnits();
+    testProvisionalPreedit();
     testAuxTextGate();
     if (failures > 0) {
         std::cerr << "composing_cursor_view_test: " << failures << " failures\n";

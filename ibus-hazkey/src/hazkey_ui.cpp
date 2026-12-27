@@ -149,7 +149,7 @@ void HazkeyUi::updatePreeditSelection(const std::string& text,
                                    IBUS_ATTR_UNDERLINE_SINGLE, 0,
                                    static_cast<guint>(selectionLen));
     }
-    ibus_engine_update_preedit_text(engine_, t, 0, TRUE);
+    showPreedit(t, 0);
 }
 
 void HazkeyUi::updatePreeditRange(const std::string& text, glong startChar,
@@ -173,7 +173,7 @@ void HazkeyUi::updatePreeditRange(const std::string& text, glong startChar,
         ibus_text_append_attribute(t, IBUS_ATTR_TYPE_FOREGROUND, 0x000000, 0,
                                    static_cast<guint>(pinnedLen));
     }
-    ibus_engine_update_preedit_text(engine_, t, cursorChar, TRUE);
+    showPreedit(t, cursorChar);
 }
 
 void HazkeyUi::updatePreeditHighlighted(const std::string& text) {
@@ -193,7 +193,13 @@ void HazkeyUi::updatePreeditHighlighted(const std::string& text) {
                                    IBUS_ATTR_UNDERLINE_SINGLE, 0,
                                    static_cast<guint>(charLen));
     }
-    ibus_engine_update_preedit_text(engine_, t, 0, TRUE);
+    showPreedit(t, 0);
+}
+
+void HazkeyUi::showPreedit(IBusText* text, guint cursorChar) {
+    // 離脱後のCommitTextは元の入力欄へ届かないため、離脱時の確定はIBusとクライアントに任せる
+    ibus_engine_update_preedit_text_with_mode(engine_, text, cursorChar, TRUE,
+                                              IBUS_ENGINE_PREEDIT_COMMIT);
 }
 
 void HazkeyUi::hidePreedit() {

@@ -201,9 +201,9 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     /** @brief 組成を初期化しプロファイルを再読込してプロパティを再登録する */
     void focusIn();
     /**
-     * @brief 保留表示を解決して組成を確定し、周囲テキストを未着に戻して初期化する
+     * @brief 組成を確定せずに破棄する (reset()と同じ)
      *
-     * ibus-daemonは同じ値を再転送しないため、取消照合に使う周囲テキストの写しは残す
+     * 表示中のプレエディットは、IBusかクライアントが元の入力欄へ確定する
      */
     void focusOut();
 
@@ -213,8 +213,26 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     void reset();
     /** @brief 安全入力状態を設定し、有効化時は組成を確定せず破棄する */
     void setSecureInput(bool secure);
-    /** @brief ワーカー操作が開始時に観測した入力コンテキスト世代を記録する */
-    void setOperationEpoch(uint64_t epoch) { operationEpoch_ = epoch; }
+    /**
+     * @brief ワーカー操作を受け付けた時点の世代を記録する
+     * @param contentEpoch 入力コンテキスト世代
+     * @param focusEpoch フォーカス世代
+     */
+    void setOperationEpoch(uint64_t contentEpoch, uint64_t focusEpoch) {
+        operationEpoch_ = contentEpoch;
+        operationFocusEpoch_ = focusEpoch;
+    }
+    /**
+     * @brief フォーカス離脱・無効化を通知し、それより前に受け付けた操作の描画と確定を無効にする
+     * @note 任意のスレッドから呼べる
+     */
+    void advanceFocusEpoch() {
+        focusEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    /** @brief 現在のフォーカス世代を返す (任意のスレッドから呼べる) */
+    uint64_t focusEpoch() const {
+        return focusEpoch_.load(std::memory_order_acquire);
+    }
     /**
      * @brief 安全入力への切替を、投入済みのワーカー処理より先に通知する
      *
@@ -244,9 +262,9 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      */
     void enable();
     /**
-     * @brief 保留表示を解決して組成を確定し、周囲テキストを未着に戻して初期化する
+     * @brief 組成を確定せずに破棄する (reset()と同じ)
      *
-     * ibus-daemonは同じ値を再転送しないため、取消照合に使う周囲テキストの写しは残す
+     * 表示中のプレエディットは、IBusかクライアントが元の入力欄へ確定する
      */
     void disable();
     /**
@@ -876,6 +894,15 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * 一時停止中は誰も見ない変換を計算せず一時停止表示だけ描き直す
      */
     void refreshAfterComposingEdit();
+    /**
+     * @brief 保留中の候補更新を待機せず、入力した文字をプレエディットへ反映する
+     *
+     * 候補テーブルは変更しない
+     *
+     * @param parts 最新の読み (カーソルは末尾)
+     */
+    void showProvisionalPreedit(
+        const hazkey::frontend::ComposingTextWithCursor& parts);
 
     /**
      * @brief 入力可能キー打鍵に続く表示専用リフレッシュの合流入口
@@ -1119,6 +1146,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     /**
      * @brief UI変更をメインループ側レンダラへ送る
      *
+     * 操作の受け付け後にフォーカスが離れた場合は、切り替え先の入力欄へ出力しないよう実行しない
      * クロージャは共有端点を値捕捉しthisを捕捉しないため滞留したクロージャが破棄済み状態に触れることはない
      *
      * @param fn メインループ上で実行するUI操作
@@ -1172,6 +1200,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
 
     // --- 組成 ---
     std::string preeditText_;                   ///< 表示中のpreedit文字列
+    std::string shownReading_;                  ///< 表示中のプレエディットに対応する読み (仮のプレエディットの作成に使用する)
     int livePreeditIndex_ = -1;                 ///< 表示中live_textの候補位置で非表示時は負
     bool isDirectConversionMode_ = false;       ///< 直接文字変換の表示中か
 
@@ -1198,6 +1227,8 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     std::atomic<bool> secureRequested_{false};  ///< メインループが通知した安全入力 (requestSecureInput())
     std::atomic<uint64_t> contentEpoch_{0};     ///< 入力コンテキスト切替世代 (任意スレッドから更新)
     uint64_t operationEpoch_ = 0;               ///< 現在のワーカー操作が開始した入力コンテキスト世代
+    std::atomic<uint64_t> focusEpoch_{0};       ///< フォーカス離脱・無効化ごとに進む世代 (任意スレッドから更新)
+    uint64_t operationFocusEpoch_ = 0;          ///< 現在のワーカー操作を受け付けた時点のフォーカス世代
     hazkey::frontend::CompositionSurroundingFreeze
         surroundingFreeze_;                     ///< 組成開始時に固定した周囲テキスト (preedit混入の防止)
     guint caps_ = 0;                            ///< 通知済みIBusケーパビリティ集合

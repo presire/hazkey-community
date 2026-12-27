@@ -194,7 +194,10 @@ void HazkeyState::commitBeforeKeypadPassthrough(bool completeLivePreedit) {
         engine_->server().completePrefix(livePreeditIndex_);
     }
     reset();
-    // 転送したキーで入力先のカーソルや内容が変わり得るため、確定時から持ち越した周辺テキストを捨てる
+    // このキーは消費しないため、HazkeyEngine::keyEvent()はプレエディットの更新を通知しない
+    // 通知しない場合、確定済みのプレエディットがアプリケーションに残り、フォーカス離脱時に再び確定される
+    ic_->updatePreedit();
+    // 転送したキーで入力先のカーソルや内容が変化し得るため、確定時から持ち越した周辺テキストを捨てる
     surroundingFreeze_.release();
 }
 
@@ -1215,6 +1218,27 @@ void HazkeyState::refreshAfterComposingEdit() {
     }
     // 表示専用の更新を間引き、連続入力時の候補再描画をまとめる
     scheduleCandidateRefresh(/*isSuggest=*/true);
+    if (coalescer_.hasPending()) {
+        showProvisionalPreedit(parts);
+    }
+}
+
+/** @brief 保留中の候補更新を待機せず、入力した文字をプレエディットへ反映する */
+void HazkeyState::showProvisionalPreedit(
+    const hazkey::frontend::ComposingTextWithCursor& parts) {
+    // フォーカス離脱時は、Fcitx本体かクライアントがdeactivate()より前に表示中のプレエディットを確定する
+    // 保留中の文字が欠けないよう、プレエディットのみを先に更新する
+    const std::string reading = hazkey::frontend::composingTextOf(parts);
+    if (reading.empty()) {
+        // 読みの取得に失敗した場合は、表示中のプレエディットを維持する
+        return;
+    }
+    preedit_.setSimplePreedit(
+        hazkey::frontend::provisionalPreedit(preedit_.text(), shownReading_,
+                                             reading),
+        parts.pinnedText);
+    shownReading_ = reading;
+    livePreeditIndex_ = -1;
 }
 
 /** @brief 応答済み候補を入力パネルへ設定する */
@@ -1250,6 +1274,7 @@ bool HazkeyState::showCandidateList(
     // 組成を表示し直すため、直接変換の表示を終える
     // 終えないと、[BackSpace]等の後の入力が、表示中の変換結果を直接変換の結果として確定してしまう
     isDirectConversionMode_ = false;
+    shownReading_ = hazkey::frontend::composingTextOf(parts);
 
     if (cachedAutoConvertMode_ != hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED && !response.live_text().empty()) {
         // ライブ変換が有効で結果がある場合は、変換結果を表示する

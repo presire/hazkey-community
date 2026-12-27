@@ -248,6 +248,11 @@ class HazkeyState : public InputContextProperty {
     void moveComposingCursor(int offset);
     /** @brief 組成編集後にライブ変換または一時停止表示を更新する */
     void refreshAfterComposingEdit();
+    /** @brief 保留中の候補更新を待機せず、入力した文字をプレエディットへ反映する
+     *  @param parts 最新の読み (カーソルは末尾)
+     *  @note 候補リストは変更しない
+     */
+    void showProvisionalPreedit(const hazkey::frontend::ComposingTextWithCursor& parts);
 
     /** @brief 非予測変換候補を取得して表示する
      *  @param preserveTarget 現在のカーソル位置を維持する場合はtrue
@@ -356,6 +361,7 @@ class HazkeyState : public InputContextProperty {
         surroundingFreeze_;                   ///< 組成開始時に固定した周辺テキスト (preedit混入の防止)
     bool shiftPressedAlone_ = false;          ///< [Shift]単独押下を追跡中か
     int livePreeditIndex_ = -1;               ///< 表示中ライブ変換候補の番号
+    std::string shownReading_;                ///< 表示中のプレエディットに対応する読み (仮のプレエディットの作成に使用する)
     bool currentListIsSuggest_ = false;       ///< 表示中リストが予測候補か
     bool secureInputDiscarded_ = false;       ///< 現在の安全入力状態で組成を破棄済みか
 
