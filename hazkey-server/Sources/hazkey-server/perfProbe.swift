@@ -303,6 +303,8 @@ final class PerfProbe: @unchecked Sendable {
             "zenzai_inference_count": counters.inferenceCount,
             "zenzai_fed_tokens": counters.fedTokenCount,
             "zenzai_reused_tokens": counters.reusedTokenCount,
+            "zenzai_reading_state_prepared_count": counters.readingStatePreparedCount,
+            "zenzai_reading_state_hit_count": counters.readingStateHitCount,
             "zenzai_evaluation_count": counters.evaluationCount,
             "zenzai_redraft_count": counters.redraftCount,
             "zenzai_retry_count": counters.retryCount,
@@ -333,6 +335,8 @@ final class PerfProbe: @unchecked Sendable {
             total.inferenceCount += value.inferenceCount
             total.fedTokenCount += value.fedTokenCount
             total.reusedTokenCount += value.reusedTokenCount
+            total.readingStatePreparedCount += value.readingStatePreparedCount
+            total.readingStateHitCount += value.readingStateHitCount
             total.evaluationCount += value.evaluationCount
             total.redraftCount += value.redraftCount
             total.retryCount += value.retryCount

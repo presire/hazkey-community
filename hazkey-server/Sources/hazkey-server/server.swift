@@ -217,14 +217,24 @@ class HazkeyServer: SocketManagerDelegate {
         sessions[clientFd]?.composingText.value.isEmpty ?? true
     }
 
-    /// 訂正履歴の積み直しが残っているかどうか (打鍵を待たせないため、入力が止まっている間のみtrueにする)
+    /// Nagamochiの先読みの予約か、訂正履歴の積み直しが残っているかどうか
     var hasIdleWork: Bool {
+        shared?.converter.hasReadingReservation == true || canRebuildNagamochiHistory
+    }
+
+    /// 訂正履歴の積み直しが残っていて、打鍵を待たせずに進められるかどうか (入力が止まっている間のみtrueにする)
+    private var canRebuildNagamochiHistory: Bool {
         shared?.converter.needsNagamochiHistoryRebuild == true && .now - lastRequestTime >= .milliseconds(500)
     }
 
-    /// 要求が無い間に、訂正履歴を1件のみ積み直す
+    /// 要求が無い間に、次の打鍵に備えた先読みか、訂正履歴の1件の積み直しを実行する
     func socketManagerDidBecomeIdle() {
-        shared?.rebuildNagamochiHistoryStep()
+        guard let shared else { return }
+        if shared.converter.hasReadingReservation {
+            shared.prepareReadingState()
+        } else {
+            shared.rebuildNagamochiHistoryStep()
+        }
     }
 
     /// 切断された接続のセッションを破棄して学習データを保存する

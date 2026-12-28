@@ -1255,6 +1255,22 @@ extension HazkeySharedResources {
         }
     }
 
+    /// 次の打鍵に備えたNagamochiの先読みを実行する (ニューラル変換を使用できない場合は予約のみを捨てる)
+    ///
+    /// 要求の外で実行するため、証跡には単独の行として記録する
+    func prepareReadingState() {
+        let perfProbe = PerfProbe.shared
+        let measurement = perfProbe?.begin(type: "prepareReadingState")
+        defer {
+            if let measurement { perfProbe?.finish(measurement) }
+        }
+        withGPUCrashGuard(deviceName: serverConfig.gpuCrashGuardDeviceName()) {
+            PerfProbe.akkcCall(.aux) {
+                converter.prepareReadingState(allowsInference: serverConfig.isZenzaiUsable)
+            }
+        }
+    }
+
     /// 未保存の訂正履歴を保存する
     func flushNagamochiHistory() {
         do {
@@ -2085,7 +2101,7 @@ class HazkeyServerState {
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
         composingText.value = next
         nagamochiOriginal = nil
-        recordNagamochiCompositionIfEnded()
+        endNagamochiCompositionIfEmpty()
         releaseStalePin(for: next)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -2104,7 +2120,7 @@ class HazkeyServerState {
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
         composingText.value = next
         nagamochiOriginal = nil
-        recordNagamochiCompositionIfEnded()
+        endNagamochiCompositionIfEmpty()
         releaseStalePin(for: next)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -2125,7 +2141,7 @@ class HazkeyServerState {
         case .failed(let errorResponse):
             return errorResponse
         case .applied:
-            recordNagamochiCompositionIfEnded()
+            endNagamochiCompositionIfEmpty()
             return Hazkey_ResponseEnvelope.with {
                 $0.status = .success
             }
@@ -2267,6 +2283,7 @@ class HazkeyServerState {
         }
 
         if isFullCommit {
+            cancelReadingReservation()
             composingText = ComposingTextBox()
             currentCandidateList = nil
             isSubInputMode = false
@@ -2353,7 +2370,7 @@ class HazkeyServerState {
     /// - Note: 保留中の確定が無い場合は、組成が終わって残った列の記録のみを行う (冪等)
     func settlePendingCommit(recordsNagamochi: Bool = true) {
         guard let snap = pendingCommit else {
-            if recordsNagamochi { recordNagamochiCompositionIfEnded() }
+            if recordsNagamochi { endNagamochiCompositionIfEmpty() }
             return
         }
         // 保留中の確定の後処理の区間のみ[commit_settle_ms]へ積む
@@ -2393,7 +2410,7 @@ class HazkeyServerState {
         if let composition = snap.nagamochiComposition {
             nagamochiComposition = composition
         }
-        if recordsNagamochi { recordNagamochiCompositionIfEnded() }
+        if recordsNagamochi { endNagamochiCompositionIfEmpty() }
     }
 
     /// 保留中の全確定を学習せず破棄し、変換セッションだけを終了する
@@ -2521,9 +2538,16 @@ class HazkeyServerState {
         shared.recordNagamochiComposition(composition)
     }
 
-    /// 組成が終わっていた場合は、確定した部分の列を記録する
-    private func recordNagamochiCompositionIfEnded() {
-        if composingText.value.isEmpty { recordNagamochiComposition() }
+    /// 組成が終わっていた場合は、確定した部分の列を記録して、先読みの予約を取り消す
+    private func endNagamochiCompositionIfEmpty() {
+        guard composingText.value.isEmpty else { return }
+        recordNagamochiComposition()
+        cancelReadingReservation()
+    }
+
+    /// 終わった組成のNagamochiの先読みの予約を取り消す (確定取消に備えて変換セッションは残す)
+    private func cancelReadingReservation() {
+        _ = withConversionSession { converter.cancelReadingReservation() }
     }
 
     /// 確定した部分の列と訂正前の候補を、記録せずに捨てる
