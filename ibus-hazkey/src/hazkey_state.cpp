@@ -1298,31 +1298,25 @@ gboolean HazkeyState::candidateKeyEvent(guint keyval, guint state) {
             hazkey::frontend::keypadCharForMode(keyval, keypadInputMode_);
         if (!keypadText.has_value()) {
             // 素通しは、選択中の候補 (と残りの読み) を確定してから、半角の文字を確定する
-            flushPendingRefresh();
-            if (discardIfSecureInput()) {
+            const auto committed = commitPreeditBeforeInput();
+            if (!committed.has_value()) {
                 return FALSE;
             }
-            const std::string committed = preeditText_;
-            commitPreedit();
-            commitKeypadHalfwidthChar(keyval, committed);
+            commitKeypadHalfwidthChar(keyval, *committed);
             return TRUE;
         }
     }
     if (keypadText.has_value() || isInputableKey(keyval)) {
-        // 保留リフレッシュは取り込みと確定の前に解決する
-        // 解決しないと確定テキストと周囲テキストの更新が遅れる
-        flushPendingRefresh();
-        if (discardIfSecureInput()) {
+        const auto committed = commitPreeditBeforeInput();
+        if (!committed.has_value()) {
             return FALSE;
         }
-        const std::string committed = preeditText_;
-        commitPreedit();
         // 確定直後のライブの周囲テキストは更新が遅れ、確定したpreeditを含んだままになる
         // resetState()が解除する前の固定内容を戻し、確定文字を積み重ねる
         const auto carriedFreeze = surroundingFreeze_;
         resetState();
         surroundingFreeze_ = carriedFreeze;
-        updateSurroundingText(committed);
+        updateSurroundingText(*committed);
         if (discardIfSecureInput()) {
             return FALSE;
         }
@@ -1338,6 +1332,34 @@ gboolean HazkeyState::candidateKeyEvent(guint keyval, guint state) {
         return TRUE;
     }
     return FALSE;
+}
+
+std::optional<std::string> HazkeyState::commitPreeditBeforeInput() {
+    // 保留リフレッシュは確定の前に解決する
+    // 解決しないと確定テキストと周囲テキストの更新が遅れる
+    flushPendingRefresh();
+    if (discardIfSecureInput()) {
+        return std::nullopt;
+    }
+    const std::string committed = preeditText_;
+    // 通常変換の候補が表示のとおりに選ばれている時のみ、サーバへ候補の確定を知らせて学習させる
+    // 全確定で保留された学習は、続くnewComposingText()で確定する
+    if (!currentListIsSuggest_ && !isDirectConversionMode_ &&
+        cursorIndex_ >= 0 &&
+        cursorIndex_ < static_cast<int>(candidates_.size())) {
+        const auto& selected = candidates_[cursorIndex_];
+        if (committed ==
+            makeValidUtf8(selected.text + selected.subHiragana)) {
+            // 失敗しても再送せず、表示中の文字列はそのままアプリへ送る
+            server_.commitComposition(hazkey::commands::COMMIT_CANDIDATE,
+                                      cursorIndex_, selected.text);
+            if (discardIfSecureInput()) {
+                return std::nullopt;
+            }
+        }
+    }
+    commitPreedit();
+    return committed;
 }
 
 void HazkeyState::commitKeypadHalfwidthChar(guint keyval,

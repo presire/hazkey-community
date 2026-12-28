@@ -1100,6 +1100,16 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * @param committed 直前に確定した組成の文字列 (無ければ空)
      */
     void commitKeypadHalfwidthChar(guint keyval, const std::string& committed);
+    /**
+     * @brief 候補の選択中に次の入力を受けた時に、表示中の文字列をアプリへ確定する
+     *
+     * 保留リフレッシュを解決してから確定する
+     * 通常変換の候補の表示と一致する時は、先にCOMMIT_CANDIDATEを1回送り、サーバに学習させる
+     * resetState()は呼び出し側が続けて呼ぶ
+     *
+     * @return 確定した表示中の文字列 (秘匿入力欄のため中止した場合はnullopt)
+     */
+    std::optional<std::string> commitPreeditBeforeInput();
     /** @brief preedit非表示をメインループへ送る */
     void hidePreedit();
     /**

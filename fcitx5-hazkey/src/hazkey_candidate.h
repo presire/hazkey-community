@@ -197,6 +197,21 @@ CandidateCommitDispatchResult executeCandidateCommit(
     InputContext* ic, HazkeyServerConnector& server,
     const HazkeyCandidateList& candidateList, const HazkeyPreedit& preedit);
 
+/**
+ * @brief 候補を選んだまま入力を続ける時に、選択中の候補の確定をサーバへ1回通知する
+ * @param server 確定RPCを送るサーバ接続
+ * @param candidateList 表示中の候補一覧 (nullptrも可)
+ * @param shownText アプリケーションへ確定する表示中の文字列
+ * @param isSuggestList candidateListが予測候補の一覧ならtrue
+ * @note アプリケーションへの送出は行わない (呼び出し側が表示中の文字列全体を送出する)
+ *       予測候補の一覧、候補が未選択、表示が「候補の表記 + 残りの読み」と異なる場合は通知しない
+ *       確定RPCが失敗しても再送しない
+ */
+void notifySelectedCandidateCommit(HazkeyServerConnector& server,
+                                   const HazkeyCandidateList* candidateList,
+                                   const std::string& shownText,
+                                   bool isSuggestList);
+
 }  // namespace fcitx
 
 #endif  // FCITX5_HAZKEY_HAZKEY_CANDIDATE_H_

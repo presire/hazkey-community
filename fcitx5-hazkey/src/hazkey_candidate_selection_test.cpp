@@ -1,6 +1,6 @@
 /**
  * @file hazkey_candidate_selection_test.cpp
- * @brief 候補リストのページ写像・数字キー選択・注記・確定失敗時の縮退を検証する
+ * @brief 候補リストのページ写像・数字キー選択・注記・確定失敗時の縮退・継続入力時の確定通知を検証する
  *
  * Fcitx 5 の候補リストがページ内位置と全体位置を正しく対応付けることと
  * 候補確定RPCが失敗しても表示中の候補を失わないことを確認する
@@ -11,14 +11,15 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <fcitx/inputcontextmanager.h>
 #include <iostream>
@@ -370,9 +371,122 @@ class RecordingInputContext final : public fcitx::InputContext {
 
 /// 確定RPCへの応答方法
 enum class CommitResponse {
+    Accept,  ///< 要求の確定文字列を返して全確定を受理する
     Reject,  ///< 失敗応答を返す
     Drop,    ///< 応答を返さず切断する
     Legacy,  ///< 旧レイアウトとして空の確定文字列を返す
+};
+
+/**
+ * @brief 受け取った確定RPCを記録する模擬サーバ
+ *
+ * 一時ディレクトリのソケットで待ち受けて、XDG_RUNTIME_DIRをそのディレクトリへ向ける
+ * 同じ接続で続けて送られた要求も数えるため、接続はクライアントが閉じるまで保つ (Dropを除く)
+ * 利用側の接続 (HazkeyServerConnector) は、このオブジェクトより先に破棄すること
+ */
+class FakeCommitServer {
+   public:
+    explicit FakeCommitServer(CommitResponse response) : response_(response) {
+        char dirTmpl[] = "/tmp/hazkey-fcitx-fallback-test-XXXXXX";
+        char* dir = mkdtemp(dirTmpl);
+        assert(dir != nullptr);
+        root_ = dir;
+        const std::string sockPath =
+            hazkey::frontend::serverSocketPath(root_, getuid());
+        assert(setenv("XDG_RUNTIME_DIR", root_.c_str(), 1) == 0);
+        HazkeyServerConnector::setTestReadTimeoutSeconds(1);
+
+        listenFd_ = socket(AF_UNIX, SOCK_STREAM, 0);
+        assert(listenFd_ >= 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::strncpy(addr.sun_path, sockPath.c_str(),
+                     sizeof(addr.sun_path) - 1);
+        assert(bind(listenFd_, reinterpret_cast<sockaddr*>(&addr),
+                    sizeof(addr)) == 0);
+        assert(listen(listenFd_, 4) == 0);
+        thread_ = std::thread([this] { serve(); });
+    }
+
+    ~FakeCommitServer() {
+        shutdown(listenFd_, SHUT_RDWR);
+        close(listenFd_);
+        thread_.join();
+        HazkeyServerConnector::clearTestHooks();
+        std::filesystem::remove_all(root_);
+    }
+
+    FakeCommitServer(const FakeCommitServer&) = delete;
+    FakeCommitServer& operator=(const FakeCommitServer&) = delete;
+
+    /// 受信した確定RPCを受信順に返す (応答を受け取った後に呼ぶ)
+    std::vector<hazkey::commands::CommitComposition> commits() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return commits_;
+    }
+
+   private:
+    void serve() {
+        while (true) {
+            const int fd = accept(listenFd_, nullptr, nullptr);
+            if (fd < 0) break;
+            while (serveRequest(fd)) {
+            }
+            close(fd);  // Dropは応答を返さず切断して応答喪失を再現する
+        }
+    }
+
+    /// 要求を1件処理して、接続を続ける場合はtrueを返す
+    bool serveRequest(int fd) {
+        uint32_t netLen = 0;
+        if (recv(fd, &netLen, sizeof(netLen), MSG_WAITALL) !=
+            static_cast<ssize_t>(sizeof(netLen))) {
+            return false;
+        }
+        const uint32_t len = ntohl(netLen);
+        std::string wire(len, '\0');
+        if (recv(fd, wire.data(), len, MSG_WAITALL) !=
+            static_cast<ssize_t>(len)) {
+            return false;
+        }
+        hazkey::RequestEnvelope req;
+        if (!req.ParseFromString(wire) ||
+            req.payload_case() != hazkey::RequestEnvelope::kCommitComposition) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            commits_.push_back(req.commit_composition());
+        }
+        if (response_ == CommitResponse::Drop) {
+            return false;
+        }
+        hazkey::ResponseEnvelope resp;
+        if (response_ == CommitResponse::Reject) {
+            resp.set_status(hazkey::FAILED);
+        } else {
+            resp.set_status(hazkey::SUCCESS);
+            auto* result = resp.mutable_commit_composition_result();
+            result->set_is_full_commit(true);
+            result->set_committed_text(
+                response_ == CommitResponse::Legacy
+                    ? ""
+                    : req.commit_composition().committed_text());
+        }
+        std::string out;
+        resp.SerializeToString(&out);
+        const uint32_t outLen = htonl(static_cast<uint32_t>(out.size()));
+        send(fd, &outLen, sizeof(outLen), MSG_NOSIGNAL);
+        send(fd, out.data(), out.size(), MSG_NOSIGNAL);
+        return true;
+    }
+
+    const CommitResponse response_;
+    std::string root_;
+    int listenFd_ = -1;
+    std::thread thread_;
+    mutable std::mutex mutex_;
+    std::vector<hazkey::commands::CommitComposition> commits_;
 };
 
 /**
@@ -383,110 +497,140 @@ enum class CommitResponse {
  * @param response 模擬サーバの応答方法
  */
 void runFallbackCommitCase(CommitResponse response) {
-    char dirTmpl[] = "/tmp/hazkey-fcitx-fallback-test-XXXXXX";
-    char* dir = mkdtemp(dirTmpl);
-    assert(dir != nullptr);
-    const std::string root(dir);
-    const std::string sockPath = hazkey::frontend::serverSocketPath(root, getuid());
-    assert(setenv("XDG_RUNTIME_DIR", root.c_str(), 1) == 0);
-    HazkeyServerConnector::setTestReadTimeoutSeconds(1);
+    FakeCommitServer server(response);
 
-    int listenFd = socket(AF_UNIX, SOCK_STREAM, 0);
-    assert(listenFd >= 0);
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
-    assert(bind(listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-    assert(listen(listenFd, 4) == 0);
+    google::protobuf::RepeatedPtrField<
+        hazkey::commands::CandidatesResult_Candidate>
+        data;
+    auto* candA = data.Add();
+    candA->set_text("候補A");
+    candA->set_sub_hiragana("のこり");
+    auto* candB = data.Add();
+    candB->set_text("候補B");
+    candB->set_sub_hiragana("のこり");
 
-    std::atomic<int> commitRequests{0};
-    std::atomic<bool> stop{false};
-    std::thread serverThread([&] {
-        while (!stop.load()) {
-            int fd = accept(listenFd, nullptr, nullptr);
-            if (fd < 0) break;
-            uint32_t netLen = 0;
-            if (recv(fd, &netLen, sizeof(netLen), MSG_WAITALL) ==
-                static_cast<ssize_t>(sizeof(netLen))) {
-                const uint32_t len = ntohl(netLen);
-                std::string wire(len, '\0');
-                if (recv(fd, wire.data(), len, MSG_WAITALL) ==
-                    static_cast<ssize_t>(len)) {
-                    hazkey::RequestEnvelope req;
-                    if (req.ParseFromString(wire) &&
-                        req.payload_case() ==
-                            hazkey::RequestEnvelope::kCommitComposition) {
-                        ++commitRequests;
-                        if (response != CommitResponse::Drop) {
-                            hazkey::ResponseEnvelope resp;
-                            if (response == CommitResponse::Reject) {
-                                resp.set_status(hazkey::FAILED);
-                            } else {
-                                resp.set_status(hazkey::SUCCESS);
-                                auto* result =
-                                    resp.mutable_commit_composition_result();
-                                result->set_is_full_commit(true);
-                                result->set_committed_text("");
-                            }
-                            std::string out;
-                            resp.SerializeToString(&out);
-                            const uint32_t outLen =
-                                htonl(static_cast<uint32_t>(out.size()));
-                            send(fd, &outLen, sizeof(outLen), MSG_NOSIGNAL);
-                            send(fd, out.data(), out.size(), MSG_NOSIGNAL);
-                        }
-                    }
-                }
-            }
-            close(fd);  // Dropは応答を返さず切断して応答喪失を再現する
-        }
-    });
+    fcitx::InputContextManager manager;
+    RecordingInputContext ic(manager);
+    fcitx::HazkeyPreedit preedit(&ic);
+    fcitx::HazkeyCandidateList list(data);
+    list.setPageSize(5);
+    list.focus();
+    // 画面上は候補A＋残り読みが表示されている
+    preedit.setSimplePreedit(list.getCandidate(0).fallbackCommitText());
+    assert(preedit.commitText() == "候補Aのこり");
 
-    {
-        google::protobuf::RepeatedPtrField<
-            hazkey::commands::CandidatesResult_Candidate>
-            data;
-        auto* candA = data.Add();
-        candA->set_text("候補A");
-        candA->set_sub_hiragana("のこり");
-        auto* candB = data.Add();
-        candB->set_text("候補B");
-        candB->set_sub_hiragana("のこり");
+    // 数字キー[2]でカーソルのみ候補Bへ移す (preedit_は候補Aのまま)
+    const auto localIdx =
+        fcitx::candidateDigitPageLocalIndex(fcitx::Key{FcitxKey_2});
+    assert(localIdx.has_value() && *localIdx == 1);
+    list.setCursorIndex(*localIdx);
+    assert(preedit.commitText() == "候補Aのこり");
 
-        fcitx::InputContextManager manager;
-        RecordingInputContext ic(manager);
-        fcitx::HazkeyPreedit preedit(&ic);
-        fcitx::HazkeyCandidateList list(data);
-        list.setPageSize(5);
-        list.focus();
-        // 画面上は候補A＋残り読みが表示されている
-        preedit.setSimplePreedit(list.getCandidate(0).fallbackCommitText());
-        assert(preedit.commitText() == "候補Aのこり");
+    HazkeyServerConnector connector;
+    const auto dispatch =
+        fcitx::executeCandidateCommit(&ic, connector, list, preedit);
+    assert(dispatch.action == fcitx::CandidateCommitAction::FallbackCommitted);
+    assert(dispatch.committedText == "候補Bのこり");
+    assert(ic.commits().size() == 1);
+    assert(ic.commits()[0] == "候補Bのこり");
+    assert(server.commits().size() == 1);  // 確定RPCを再送しない
+}
 
-        // 数字キー[2]でカーソルだけ候補Bへ移す (preedit_は候補Aのまま)
-        const auto localIdx =
-            fcitx::candidateDigitPageLocalIndex(fcitx::Key{FcitxKey_2});
-        assert(localIdx.has_value() && *localIdx == 1);
-        list.setCursorIndex(*localIdx);
-        assert(preedit.commitText() == "候補Aのこり");
-
-        HazkeyServerConnector connector;
-        const auto dispatch =
-            fcitx::executeCandidateCommit(&ic, connector, list, preedit);
-        assert(dispatch.action ==
-               fcitx::CandidateCommitAction::FallbackCommitted);
-        assert(dispatch.committedText == "候補Bのこり");
-        assert(ic.commits().size() == 1);
-        assert(ic.commits()[0] == "候補Bのこり");
-        assert(commitRequests.load() == 1);  // 確定RPCを再送しない
+/// 候補を選んだまま入力を続ける場面の候補 (残りの読みがある候補を7件)
+google::protobuf::RepeatedPtrField<
+    hazkey::commands::CandidatesResult_Candidate>
+makeCandidatesWithRest() {
+    google::protobuf::RepeatedPtrField<
+        hazkey::commands::CandidatesResult_Candidate>
+        candidates;
+    for (int index = 0; index < 7; ++index) {
+        auto* candidate = candidates.Add();
+        candidate->set_text("候補" + std::to_string(index));
+        candidate->set_sub_hiragana("のこり");
     }
+    return candidates;
+}
 
-    stop.store(true);
-    shutdown(listenFd, SHUT_RDWR);
-    close(listenFd);
-    serverThread.join();
-    HazkeyServerConnector::clearTestHooks();
-    std::filesystem::remove_all(root);
+/**
+ * @brief 表示が選択中の候補のままの場合に、COMMIT_CANDIDATEを全体の位置と表記で1回のみ送る
+ *
+ * 通知はアプリへ文字列を送出せず、失敗しても再送せず、呼び出し側の送出を妨げない
+ * @param response 模擬サーバの応答方法
+ */
+void runSelectedCandidateCommitCase(CommitResponse response) {
+    FakeCommitServer server(response);
+
+    fcitx::InputContextManager manager;
+    RecordingInputContext ic(manager);
+    fcitx::HazkeyPreedit preedit(&ic);
+    fcitx::HazkeyCandidateList list(makeCandidatesWithRest());
+    list.setPageSize(5);
+    // 2ページ目の2件目 (全体の位置は6) を選択して、実際の表示と同じ形でpreeditへ反映する
+    list.setPage(1);
+    list.setCursorIndex(1);
+    preedit.setMultiSegmentPreedit(
+        list.getCandidate(list.cursorIndex()).getPreedit(), 0);
+
+    HazkeyServerConnector connector;
+    fcitx::notifySelectedCandidateCommit(connector, &list, preedit.text(),
+                                         /*isSuggestList=*/false);
+    assert(ic.commits().empty());
+
+    const auto commits = server.commits();
+    assert(commits.size() == 1);
+    assert(commits[0].kind() == hazkey::commands::COMMIT_CANDIDATE);
+    assert(commits[0].candidate_index() == 6);
+    assert(commits[0].committed_text() == "候補6");
+
+    preedit.commitPreedit();
+    assert(ic.commits().size() == 1);
+    assert(ic.commits()[0] == "候補6のこり");
+}
+
+/// 受理・応答喪失・失敗・旧レイアウト応答のいずれでも、通知は1回のみで送出を妨げない
+void testSelectedCandidateCommitIsSentOnce() {
+    runSelectedCandidateCommitCase(CommitResponse::Accept);
+    runSelectedCandidateCommitCase(CommitResponse::Drop);
+    runSelectedCandidateCommitCase(CommitResponse::Reject);
+    runSelectedCandidateCommitCase(CommitResponse::Legacy);
+    std::cout << "[PASS] selected candidate commit is sent once\n";
+}
+
+/// 表示が候補と異なる、候補が未選択、予測候補の一覧、一覧が無い場合は通知しない
+void testSelectedCandidateCommitIsSkipped() {
+    FakeCommitServer server(CommitResponse::Accept);
+
+    fcitx::HazkeyCandidateList list(makeCandidatesWithRest());
+    list.setPageSize(5);
+
+    HazkeyServerConnector connector;
+    const auto notify = [&](const fcitx::HazkeyCandidateList* candidates,
+                            const std::string& shownText, bool isSuggestList) {
+        fcitx::notifySelectedCandidateCommit(connector, candidates, shownText,
+                                             isSuggestList);
+    };
+
+    // 候補が未選択
+    notify(&list, "候補0のこり", false);
+    notify(nullptr, "候補0のこり", false);
+
+    list.focus();
+    // [F7]等で表示を変えた後
+    notify(&list, "コウホゼロノコリ", false);
+    // 残りの読みを含まない表示
+    notify(&list, "候補0", false);
+    // ページ移動でカーソルのみ移り、表示は前の候補のまま
+    list.nextPage();
+    notify(&list, "候補0のこり", false);
+    // 予測候補の一覧
+    notify(&list, "候補5のこり", true);
+    assert(server.commits().empty());
+
+    // 同じ一覧でも条件が揃えば通知する (上の確認が素通りでないことを示す)
+    notify(&list, "候補5のこり", false);
+    assert(server.commits().size() == 1);
+    assert(server.commits()[0].candidate_index() == 5);
+    std::cout << "[PASS] selected candidate commit is skipped\n";
 }
 
 /// 確定RPCの応答喪失・失敗・旧レイアウト応答の3通りで縮退確定が成立することを確認する
@@ -505,6 +649,8 @@ void testFallbackCommitOnTransportFailureOrLegacyResponse() {
  */
 int main() {
     testFallbackCommitOnTransportFailureOrLegacyResponse();
+    testSelectedCandidateCommitIsSentOnce();
+    testSelectedCandidateCommitIsSkipped();
     testPageLocalIndexInRange();
     testCandidateDigitPageLocalIndexMapsMainAndKeypadDigits();
     testUnmodifiedKeypadCharKeyRejectsRealModifiers();

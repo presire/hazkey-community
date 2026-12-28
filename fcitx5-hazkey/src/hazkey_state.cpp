@@ -750,13 +750,28 @@ void HazkeyState::candidateKeyEvent(
             } else if (isPassthroughKeypadCharEvent(event)) {
                 // テンキーの[0]～[9]は上の候補番号の判定で処理済みのため、ここへ来るのは数字以外のテンキーの文字キー
                 // 選択中の候補を確定してから、テンキーの文字をアプリケーションへ渡す
-                // 表示中のpreeditはカーソル位置の候補のため、ライブ変換の候補はサーバへ確定しない
+                // 表示中のpreeditはカーソル位置の候補のため、ライブ変換の候補ではなく選択中の候補をサーバへ通知する
+                // 保留中の更新で一覧が差し替わると引数のcandidateListは古いため、反映後の一覧を使用する
+                flushPendingRefresh();
+                notifySelectedCandidateCommit(
+                    engine_->server(),
+                    std::dynamic_pointer_cast<HazkeyCandidateList>(
+                        ic_->inputPanel().candidateList())
+                        .get(),
+                    preedit_.text(), currentListIsSuggest_);
                 commitBeforeKeypadPassthrough(/*completeLivePreedit=*/false);
                 return event.filter();
             } else if (const auto input = composingInputForEvent(event)) {
                 // 確定文字列と周辺テキストが遅れないよう保留中の更新を反映する
                 flushPendingRefresh();
                 auto committedText = preedit_.text();
+                // 選択中の候補を学習できるようサーバへも確定を通知する (保留した学習はreset()で確定する)
+                notifySelectedCandidateCommit(
+                    engine_->server(),
+                    std::dynamic_pointer_cast<HazkeyCandidateList>(
+                        ic_->inputPanel().candidateList())
+                        .get(),
+                    committedText, currentListIsSuggest_);
                 preedit_.commitPreedit();
                 // 確定直後のライブの周辺テキストは更新が遅れ、確定したpreeditを含んだままになる
                 // reset()が解除する前の固定内容を戻し、確定文字を積み重ねる

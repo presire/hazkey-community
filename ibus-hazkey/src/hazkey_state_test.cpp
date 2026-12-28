@@ -1246,6 +1246,27 @@ class SurroundingFakeServer {
         dropNextCommitResponse_ = drop;
     }
 
+    /** @brief 次の確定要求の応答を、releaseBlockedContext()まで止める */
+    void blockNextCommit() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        blockNextCommit_ = true;
+    }
+
+    /**
+     * @brief 確定・組成開始・文脈・文字入力の要求を到着順に返す
+     *
+     * 応答を落とした確定要求も含む
+     */
+    std::vector<std::string> requestLog() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return requestLog_;
+    }
+
+    void clearRequestLog() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requestLog_.clear();
+    }
+
     void setUndoCommitHotkey(std::optional<std::string> hotkey) {
         std::lock_guard<std::mutex> lock(mutex_);
         undoCommitHotkey_ = std::move(hotkey);
@@ -1336,6 +1357,7 @@ class SurroundingFakeServer {
                 }
                 hazkey::RequestEnvelope request;
                 assert(request.ParseFromString(wire));
+                recordRequest(request);
                 bool dropResponse = false;
                 if (request.payload_case() ==
                     hazkey::RequestEnvelope::kCommitComposition) {
@@ -1358,6 +1380,31 @@ class SurroundingFakeServer {
                 }
             }
             close(clientFd);
+        }
+    }
+
+    void recordRequest(const hazkey::RequestEnvelope& request) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        switch (request.payload_case()) {
+            case hazkey::RequestEnvelope::kCommitComposition: {
+                const auto& commit = request.commit_composition();
+                requestLog_.push_back(
+                    "commit:" + std::to_string(commit.kind()) + ":" +
+                    std::to_string(commit.candidate_index()) + ":" +
+                    commit.committed_text());
+                break;
+            }
+            case hazkey::RequestEnvelope::kNewComposingText:
+                requestLog_.push_back("new");
+                break;
+            case hazkey::RequestEnvelope::kSetContext:
+                requestLog_.push_back("context:" + request.set_context().context());
+                break;
+            case hazkey::RequestEnvelope::kInputChar:
+                requestLog_.push_back("input:" + request.input_char().text());
+                break;
+            default:
+                break;
         }
     }
 
@@ -1431,6 +1478,16 @@ class SurroundingFakeServer {
                 break;
             case hazkey::RequestEnvelope::kCommitComposition: {
                 ++commitCompositionRequests_;
+                if (blockNextCommit_) {
+                    blockNextCommit_ = false;
+                    contextBlocked_ = true;
+                    contextCondition_.notify_all();
+                    contextCondition_.wait(lock, [this] {
+                        return releaseContext_ || stop_.load();
+                    });
+                    contextBlocked_ = false;
+                    releaseContext_ = false;
+                }
                 if (rejectNextCommit_) {
                     rejectNextCommit_ = false;
                     response.set_status(hazkey::FAILED);
@@ -1731,6 +1788,8 @@ class SurroundingFakeServer {
     int suggestCandidateRequests_ = 0;
     bool blockNextConfig_ = false;
     bool blockNextUndo_ = false;
+    bool blockNextCommit_ = false;
+    std::vector<std::string> requestLog_;  ///< 要求の到着順の記録
     bool contextBlocked_ = false;
     bool releaseContext_ = false;
     bool undoBlocked_ = false;
@@ -4907,6 +4966,146 @@ void testFocusLossLeavesCommitToClient() {
  *
  * @return 全テスト通過時は0
  */
+/**
+ * @brief 読み「あい」を入力し、通常変換の2番目の候補 (残りの読み付き) を選択する
+ *
+ * 選択後の表示は「候補Bのこり」になる
+ */
+void selectSecondCandidate(UndoWiringFixture& fx) {
+    fx.server->setCandidates({{"候補A", ""}, {"候補B", "のこり"}});
+    fx.surrounding("", 0, 0);
+    fx.sync();
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_i, 31);
+    fx.pressAndRelease(IBUS_KEY_space, 65);
+    fx.pressAndRelease(IBUS_KEY_Down, 116);
+    assert(fx.server->commitCompositionRequests() == 0);
+    assert(fx.commitCount() == 0);
+    fx.server->clearRequestLog();
+}
+
+/** @brief 候補の確定要求 (位置1の「候補B」) の記録 */
+std::string secondCandidateCommitRecord() {
+    return "commit:" + std::to_string(hazkey::commands::COMMIT_CANDIDATE) +
+           ":1:候補B";
+}
+
+/**
+ * @brief 候補の選択中に文字を打つと、選択中の候補をサーバへ1回確定してから入力することを検証する
+ *
+ * RPCが拒否された場合と応答が失われた場合も、再送せず表示中の文字列を1回のみ確定する
+ */
+void testCandidateContinueTypingCommitsSelectedCandidate() {
+    std::cout << "Running testCandidateContinueTypingCommitsSelectedCandidate..."
+              << std::endl;
+    enum class Failure { None, Rejected, Dropped };
+    for (const Failure failure :
+         {Failure::None, Failure::Rejected, Failure::Dropped}) {
+        UndoWiringFixture fx;
+        selectSecondCandidate(fx);
+        fx.server->setRejectNextCommit(failure == Failure::Rejected);
+        fx.server->setDropNextCommitResponse(failure == Failure::Dropped);
+
+        assert(fx.pressAndRelease(IBUS_KEY_a, 38) == TRUE);
+
+        const std::vector<std::string> expected = {
+            secondCandidateCommitRecord(), "new", "context:候補Bのこり",
+            "input:a"};
+        assert(fx.server->requestLog() == expected);
+        assert(fx.server->commitCompositionRequests() == 1);
+        assert(fx.recorder.commitTexts() ==
+               std::vector<std::string>{"候補Bのこり"});
+    }
+}
+
+/**
+ * @brief 素通しのテンキーの文字でも、候補を1回確定してから、候補と文字の順でアプリへ確定することを検証する
+ */
+void testCandidateKeypadPassthroughCommitsSelectedCandidate() {
+    std::cout
+        << "Running testCandidateKeypadPassthroughCommitsSelectedCandidate..."
+        << std::endl;
+    UndoWiringFixture fx;
+    fx.server->setKeypadInputMode(
+        hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH);
+    selectSecondCandidate(fx);
+
+    assert(fx.pressAndRelease(IBUS_KEY_KP_Decimal, 91) == TRUE);
+
+    const std::vector<std::string> expected = {secondCandidateCommitRecord(),
+                                               "new"};
+    assert(fx.server->requestLog() == expected);
+    assert((fx.recorder.commitTexts() ==
+            std::vector<std::string>{"候補Bのこり", "."}));
+}
+
+/**
+ * @brief [F6]〜[F10]で表示を変えた後と、予測候補の一覧の選択中は、候補の確定を送らないことを検証する
+ */
+void testContinueTypingWithoutMatchingCandidateSkipsCommit() {
+    std::cout << "Running testContinueTypingWithoutMatchingCandidateSkipsCommit..."
+              << std::endl;
+    const std::pair<guint, guint> functionKeys[] = {{IBUS_KEY_F6, 72},
+                                                    {IBUS_KEY_F7, 73},
+                                                    {IBUS_KEY_F8, 74},
+                                                    {IBUS_KEY_F9, 75},
+                                                    {IBUS_KEY_F10, 76}};
+    for (const auto& [keyval, keycode] : functionKeys) {
+        UndoWiringFixture fx;
+        selectSecondCandidate(fx);
+        fx.pressAndRelease(keyval, keycode);
+
+        assert(fx.pressAndRelease(IBUS_KEY_a, 38) == TRUE);
+
+        assert(fx.server->commitCompositionRequests() == 0);
+        assert(fx.commitCount() == 1);
+    }
+
+    UndoWiringFixture fx;
+    fx.server->setCandidates({{"候補A", ""}, {"候補B", "のこり"}});
+    fx.surrounding("", 0, 0);
+    fx.sync();
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_i, 31);
+    fx.pressAndRelease(IBUS_KEY_Tab, 23);
+    assert(fx.commitCount() == 0);
+
+    assert(fx.pressAndRelease(IBUS_KEY_a, 38) == TRUE);
+
+    assert(fx.server->commitCompositionRequests() == 0);
+    assert(fx.recorder.commitTexts() == std::vector<std::string>{"候補A"});
+}
+
+/**
+ * @brief 候補の確定RPCの間に秘匿入力欄になった場合は、以後の送出を行わないことを検証する
+ *
+ * 文字の入力と、素通しのテンキーの文字の両方を確かめる
+ */
+void testSecureInputDuringCandidateCommitStopsDelivery() {
+    std::cout << "Running testSecureInputDuringCandidateCommitStopsDelivery..."
+              << std::endl;
+    const std::pair<guint, guint> keys[] = {{IBUS_KEY_a, 38},
+                                            {IBUS_KEY_KP_Decimal, 91}};
+    for (const auto& [keyval, keycode] : keys) {
+        UndoWiringFixture fx;
+        selectSecondCandidate(fx);
+        fx.server->blockNextCommit();
+
+        fx.frontend->processKeyEvent(keyval, keycode, 0);
+        assert(fx.server->waitForBlockedContext(std::chrono::milliseconds(5000)));
+        fx.frontend->setContentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+        fx.server->releaseBlockedContext();
+        fx.sync();
+
+        assert(fx.commitCount() == 0);
+        // newは、RPC後の秘匿入力の判定と、切替自体の処理による組成の破棄の2回
+        // 確定後の処理 (resetState()・文脈の送信・入力) は行わない
+        const std::vector<std::string> expected = {secondCandidateCommitRecord(),
+                                                   "new", "new"};
+        assert(fx.server->requestLog() == expected);
+    }
+}
+
 int main() {
     testMultiPageResolution();
     testLiveConvertModeTransition();
@@ -4944,6 +5143,10 @@ int main() {
     testUndoCommitFallsBackToSingleCommitOnFailure();
     testUndoCommitGateAndFocusRaces();
     testFocusLossLeavesCommitToClient();
+    testCandidateContinueTypingCommitsSelectedCandidate();
+    testCandidateKeypadPassthroughCommitsSelectedCandidate();
+    testContinueTypingWithoutMatchingCandidateSkipsCommit();
+    testSecureInputDuringCandidateCommitStopsDelivery();
     std::cout << "\nAll HazkeyState candidate-index tests passed.\n";
     return 0;
 }

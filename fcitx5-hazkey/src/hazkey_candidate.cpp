@@ -91,6 +91,26 @@ CandidateCommitDispatchResult executeCandidateCommit(
     return {CandidateCommitAction::FallbackCommitted, fallback};
 }
 
+void notifySelectedCandidateCommit(HazkeyServerConnector& server,
+                                   const HazkeyCandidateList* candidateList,
+                                   const std::string& shownText,
+                                   bool isSuggestList) {
+    if (isSuggestList || candidateList == nullptr ||
+        candidateList->cursorIndex() < 0) {
+        return;
+    }
+    const auto& selected =
+        candidateList->getCandidate(candidateList->cursorIndex());
+    // [F6]～[F10]やページ移動で表示と選択中の候補が異なる場合は、確定する内容と一致しないため通知しない
+    if (shownText != selected.fallbackCommitText()) {
+        return;
+    }
+    // 部分確定で残った読みは、続くnewComposingTextで破棄する (文字列は呼び出し側が全体を送出する)
+    server.commitComposition(hazkey::commands::COMMIT_CANDIDATE,
+                             candidateList->globalCursorIndex(),
+                             selected.getPreedit()[0]);
+}
+
 void HazkeyCandidateWord::select(InputContext* ic) const {
     FCITX_UNUSED(ic);
     selectCandidate_(index_);
