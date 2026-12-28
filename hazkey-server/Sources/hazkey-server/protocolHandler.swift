@@ -94,6 +94,8 @@ class ProtocolHandler {
         case .clearAllHistory_p:
             response = state.clearProfileLearningData()
         case .reloadZenzaiModel:
+            // モデルのファイルを置き換えた後に呼ばれるため、同じパスでも読み直させる
+            state.shared.releaseZenzaiModel()
             response = state.reloadZenzaiModel()
         case .getDefaultProfile:
             response = HazkeyServerConfig.getDefaultProfile()

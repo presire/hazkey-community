@@ -226,75 +226,14 @@ struct LearningSurfaceKey: Hashable {
     }
 }
 
-/// Nagamochiの訂正履歴へ記録するかを判定する照合表
+/// Nagamochiの訂正履歴を消せなかった場合のエラー
 ///
-/// 候補リストを作った時点の変換エンジンの候補 (重複排除や注入の前) から作る
-///
-/// 候補リストの位置は重複排除や注入候補でずれるため、表記と読みの長さで照合する
-struct NagamochiCorrectionLookup {
-    /// 表記と読みの長さの組
-    struct Key: Hashable {
-        /// 候補の表記
-        let surface: String
-        /// 候補が対応する読みの長さ
-        let rubyCount: Int
-    }
+/// 消去が成功するまで、その保存先の訂正履歴は使用されない
+struct NagamochiHistoryEraseError: Error, CustomStringConvertible {
+    let underlying: any Error
 
-    /// 訂正履歴へ記録する内容
-    struct Request {
-        /// 選び直す前の先頭候補
-        let replaced: Candidate
-        /// 候補リストを作ったときのZenzaiの設定 (保存先・モデル・文脈を含む)
-        let zenzaiMode: ConvertRequestOptions.ZenzaiMode
-        /// 候補リストを作ったときのモデルの実体のURL
-        let modelURL: URL
-        /// 候補リストを作ったときの設定リビジョン
-        let configRevision: UInt64
-    }
-
-    /// 読みの長さごとの先頭候補
-    let topByRubyCount: [Int: Candidate]
-    /// 変換エンジンが返した候補の表記と読みの長さ
-    let keys: Set<Key>
-    /// 候補リストを作ったときのZenzaiの設定
-    let zenzaiMode: ConvertRequestOptions.ZenzaiMode
-    /// 候補リストを作ったときのモデルの実体のURL
-    let modelURL: URL
-    /// 候補リストを作ったときの設定リビジョン
-    let configRevision: UInt64
-
-    /// 変換エンジンの候補から照合表を作る
-    ///
-    /// - Parameters:
-    ///   - mainResults: 変換エンジンが返した変換候補 (順位順)
-    ///   - zenzaiMode: 候補を作ったときのZenzaiの設定
-    ///   - modelURL: 候補を作ったときのモデルの実体のURL
-    ///   - configRevision: 候補を作ったときの設定リビジョン
-    init(
-        mainResults: [Candidate], zenzaiMode: ConvertRequestOptions.ZenzaiMode, modelURL: URL,
-        configRevision: UInt64
-    ) {
-        var top: [Int: Candidate] = [:]
-        for candidate in mainResults where top[candidate.rubyCount] == nil {
-            top[candidate.rubyCount] = candidate
-        }
-        self.topByRubyCount = top
-        self.keys = Set(mainResults.map { Key(surface: $0.text, rubyCount: $0.rubyCount) })
-        self.zenzaiMode = zenzaiMode
-        self.modelURL = modelURL
-        self.configRevision = configRevision
-    }
-
-    /// 確定した候補が同じ読みの長さの先頭候補を選び直したものなら、記録する内容を返す
-    ///
-    /// - Parameter candidate: 確定した変換エンジンの候補
-    /// - Returns: 記録する内容 (変換エンジンの候補でないときと、先頭候補と同じ表記のときはnil)
-    func request(for candidate: Candidate) -> Request? {
-        guard keys.contains(Key(surface: candidate.text, rubyCount: candidate.rubyCount)),
-            let top = topByRubyCount[candidate.rubyCount], top.text != candidate.text
-        else { return nil }
-        return Request(
-            replaced: top, zenzaiMode: zenzaiMode, modelURL: modelURL, configRevision: configRevision)
+    var description: String {
+        "Neural correction history could not be erased and is not used until the erase succeeds. Retry the deletion. (\(underlying))"
     }
 }
 
@@ -453,16 +392,14 @@ class HazkeySharedResources {
     private var lastLearningLookupFailureLog: ContinuousClock.Instant?
     /// 学習メモリ照会の失敗ログを出力する最短間隔
     private static let learningLookupFailureLogInterval: Duration = .seconds(60)
-    /// Nagamochiの訂正履歴を保存する、学習ディレクトリ直下のディレクトリ名
-    ///
-    /// 変換エンジンのNagamochiCorrectionHistoryが使う名前と同じにする
-    static let nagamochiCorrectionDirectoryName = "nagamochi-corrections-v1"
     /// 学習データの保存失敗を最後にログへ出力した時刻
     private var lastLearningCommitFailureLog: ContinuousClock.Instant?
     /// 学習データの保存失敗ログを出力する最短間隔
     private static let learningCommitFailureLogInterval: Duration = .seconds(60)
     /// Nagamochiの訂正履歴の失敗を最後にログへ出力した時刻
-    private var lastNagamochiCorrectionFailureLog: ContinuousClock.Instant?
+    private var lastNagamochiHistoryFailureLog: ContinuousClock.Instant?
+    /// 訂正履歴への記録の差し替え口 (テスト専用、nilはconverterへ直接委譲)
+    var nagamochiHistoryRecorder: ((NagamochiComposition.Batch, ConvertRequestOptions) throws -> Bool)?
 
     /// 変換エンジンに登録する補助辞書ソースの一覧を返す
     ///
@@ -575,8 +512,9 @@ class HazkeySharedResources {
             ),
             options: learningInitializationOptions
         )
-        self.serverConfig.onBeforeSaveConfig = { [weak self] in
-            self?.settleAllPendingCommits()
+        cleanUpNagamochiLeftovers()
+        self.serverConfig.onBeforeSaveConfig = { [weak self] profile in
+            self?.prepareNagamochiHistoryForConfigChange(to: profile)
         }
     }
 
@@ -615,11 +553,12 @@ class HazkeySharedResources {
     ///
     /// 設定の保存・学習履歴の削除・明示的な学習データの保存の前に呼び、確定待ちの学習を取りこぼさない
     ///
+    /// - Parameter recordsNagamochi: falseの場合は、訂正履歴への記録を省く (直後に訂正履歴を消す場合)
     /// - Note: 解決済みの接続と切断済みの接続では何もしない
-    func settleAllPendingCommits() {
+    func settleAllPendingCommits(recordsNagamochi: Bool = true) {
         activeStates.removeAll { $0.value == nil }
         for ref in activeStates {
-            ref.value?.settlePendingCommit()
+            ref.value?.settlePendingCommit(recordsNagamochi: recordsNagamochi)
         }
     }
 
@@ -678,6 +617,7 @@ extension HazkeySharedResources {
             hazkeyLog("Failed to create user memory directory: \(error.localizedDescription)")
         }
         syncConverterLearningConfig()
+        cleanUpNagamochiLeftovers()
         syncConverterAddressDictionary()
         loadPostalCodeProviderIfNeeded()
         loadSymbolDictionaryIfNeeded()
@@ -890,6 +830,9 @@ extension HazkeySharedResources {
     func clearProfileLearningData() -> Hazkey_ResponseEnvelope {
         // 確定待ちの学習を残すと、消去した学習が確定時に書き戻される
         discardAllPendingCommits()
+        for ref in activeStates {
+            ref.value?.discardNagamochiComposition()
+        }
         // ディレクトリだけを削除しても変換エンジンの未コミット一時メモリ、キャッシュ済みmemory LOUDS、dirtyフラグは残る
         // そのため次のコミットで保留エントリが、消去したばかりのディレクトリへ書き戻される
         // どちらの分岐でも変換エンジンの状態とフラグをリセットする
@@ -897,26 +840,14 @@ extension HazkeySharedResources {
         learningDataNeedsCommit = false
         protectedLearnedWords.removeAll()
         // 学習メモリを消去しても、各セッションのラティス (およびZenzaiのdraft/メモ化制約) は消去前の学習エントリを含んだまま再利用される
-        // 個別の削除 (forgetLearningEntries(_:forgetsCorrections:)) と同じく、全接続中セッションの変換キャッシュを破棄する
+        // 個別の削除 (forgetLearningEntries(_:)) と同じく、全接続中セッションの変換キャッシュを破棄する
         for id in liveConversionSessionIDs {
             do { try converter.withSession(id) { converter.stopComposition() } }
             catch { hazkeyLog("[hazkey] Failed to reset conversion session \(id): \(error)") }
         }
         converter.purgeZenzaiMemoizationCache()
         // 学習メモリのリセットは学習ディレクトリ配下のサブディレクトリを消さないため、Nagamochiの訂正履歴は明示的に削除する
-        let correctionDirectory = serverConfig.memoryDirectory()
-            .appendingPathComponent(Self.nagamochiCorrectionDirectoryName, isDirectory: true)
-        do {
-            if FileManager.default.fileExists(atPath: correctionDirectory.path) {
-                try FileManager.default.removeItem(at: correctionDirectory)
-            }
-        } catch {
-            reportNagamochiCorrectionFailure(error)
-        }
-        // 訂正履歴のキャッシュ破棄をaux_の枠へ積む
-        PerfProbe.akkcCall(.aux) {
-            converter.discardNagamochiCorrectionHistoryCache()
-        }
+        let historyError = eraseNagamochiHistory()
         if serverConfig.currentProfile.useProfileIndependentHistoryEffective {
             let memoryDirectory = serverConfig.memoryDirectory()
             do {
@@ -930,6 +861,12 @@ extension HazkeySharedResources {
                     $0.status = .failed
                     $0.errorMessage = "Failed to clear profile history."
                 }
+            }
+        }
+        if let historyError {
+            return Hazkey_ResponseEnvelope.with {
+                $0.status = .failed
+                $0.errorMessage = "Failed to clear history: \(historyError)"
             }
         }
         return Hazkey_ResponseEnvelope.with {
@@ -995,73 +932,66 @@ extension HazkeySharedResources {
     ///
     /// - Parameters:
     ///   - keys: 削除するエントリの読み・表記・左右の品詞ID (重複は1件にまとめる)
-    ///   - forgetsCorrections: 同じ語を含むNagamochiの訂正履歴も削除するかどうか (呼び出し元で削除済みならfalse)
     /// - Returns: 削除したエントリ数
     /// - Throws: 存在しないキーが含まれる場合はLearningHistoryError.unknownEntry、
     ///   CIDがIntで表せない場合はLearningHistoryError.unsupportedCID、照会・削除に失敗した場合は変換エンジンのエラー
     /// - Note: 変換エンジンの削除は直ちにディスクへ反映され、各接続の組成テキストは変更しない
     ///   削除の前に全接続の保留中確定を解決し、確定待ちの学習を削除の対象に含める
     func forgetLearningEntries(
-        _ keys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)],
-        forgetsCorrections: Bool = true
+        _ keys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)]
     ) throws -> UInt32 {
-        settleAllPendingCommits()
         guard keys.count <= Self.learningDeletionLimit else { throw LearningHistoryError.tooManyDeletionEntries }
-        return try forgetResolvedLearningEntries(keys, forgetsCorrections: forgetsCorrections)
-    }
+        guard !keys.isEmpty else { return 0 }
+        // エントリは自身のreadingにのみ保存されるため、要求されたreadingのみをポイント照会すれば全件走査と同等
+        let readings = Array(Set(keys.map(\.reading)))
+        // 照会できない要求で確定取消の機会を失わせないため、照会できることを先に確かめる
+        _ = try learningMemoryKeys(exactReadings: readings)
+        settleAllPendingCommits(recordsNagamochi: false)
 
-    /// 存在を確認した上で学習エントリを削除する
-    ///
-    /// - Parameters:
-    ///   - keys: 削除するエントリの読み・表記・左右の品詞ID
-    ///   - forgetsCorrections: 同じ語のNagamochiの訂正履歴も削除するかどうか (呼び出し元で削除済みならfalse)
-    /// - Returns: 削除したエントリ数
-    /// - Throws: forgetLearningEntries(_:forgetsCorrections:) と同じエラー
-    private func forgetResolvedLearningEntries(
-        _ keys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)],
-        forgetsCorrections: Bool
-    ) throws -> UInt32 {
-        guard keys.count <= Self.resolvedLearningDeletionLimit else { throw LearningHistoryError.tooManyDeletionEntries }
-        protectedLearnedWords.remove(keys.map { (reading: $0.reading, word: $0.word) })
-        var uniqueKeys: [LearningHistoryKey] = []
-        var seenKeys: Set<LearningHistoryKey> = []
-        for key in keys {
-            let historyKey = LearningHistoryKey(
-                reading: key.reading, word: key.word, lcid: key.lcid, rcid: key.rcid)
-            if seenKeys.insert(historyKey).inserted {
-                uniqueKeys.append(historyKey)
-            }
-        }
-
-        // エントリは自身のreadingにのみ保存されるため、要求されたreadingだけをポイント照会すれば全件走査と同等
         // 保存前の学習も照会に含めるため、確定した直後の語も削除できる
         let existingKeys = Set(
-            try learningMemoryKeys(
-                exactReadings: Array(Set(uniqueKeys.map(\.reading)))
-            ).map {
+            try learningMemoryKeys(exactReadings: readings).map {
                 LearningHistoryKey(
                     reading: $0.reading,
                     word: $0.word,
                     lcid: UInt32(clamping: $0.lcid),
                     rcid: UInt32(clamping: $0.rcid))
             })
-        guard uniqueKeys.allSatisfy(existingKeys.contains) else {
-            throw LearningHistoryError.unknownEntry
+        var uniqueKeys: [LearningHistoryKey] = []
+        var seenKeys: Set<LearningHistoryKey> = []
+        for key in keys {
+            let historyKey = LearningHistoryKey(
+                reading: key.reading, word: key.word, lcid: key.lcid, rcid: key.rcid)
+            guard existingKeys.contains(historyKey) else { throw LearningHistoryError.unknownEntry }
+            if seenKeys.insert(historyKey).inserted {
+                uniqueKeys.append(historyKey)
+            }
         }
-        if forgetsCorrections {
-            forgetNagamochiCorrections(uniqueKeys.map { (reading: $0.reading, surface: $0.word) })
-        }
+        return try deleteVerifiedLearning(uniqueKeys, unprotecting: keys.map { (reading: $0.reading, word: $0.word) })
+    }
 
-        var deletionAttempted = false
-        defer {
-            // 削除APIが書込み後にthrowする場合も、変更済みの学習を古いラティスから復活させない
-            if deletionAttempted { invalidateLearningCaches() }
-        }
-        for key in uniqueKeys {
+    /// 呼び出し元で件数と存在を検証した学習エントリと、同じ語を含むNagamochiの訂正履歴を削除する
+    ///
+    /// - Parameters:
+    ///   - keys: 削除するエントリ (重複なし。学習データが無い語では空)
+    ///   - surfaces: 保護を外し、訂正履歴から消す読みと表記の組
+    /// - Returns: 削除したエントリ数
+    /// - Throws: 品詞IDがIntで表せない場合はLearningHistoryError.unsupportedCID、削除に失敗した場合はそのエラー
+    private func deleteVerifiedLearning(
+        _ keys: [LearningHistoryKey], unprotecting surfaces: [(reading: String, word: String)]
+    ) throws -> UInt32 {
+        let entries = try keys.map { key in
             guard let lcid = Int(exactly: key.lcid), let rcid = Int(exactly: key.rcid) else {
                 throw LearningHistoryError.unsupportedCID
             }
-            deletionAttempted = true
+            return (key: key, lcid: lcid, rcid: rcid)
+        }
+        protectedLearnedWords.remove(surfaces)
+        // 削除APIが書込み後にthrowする場合も、変更済みの学習を古いラティスから復活させない
+        defer {
+            if !entries.isEmpty { invalidateLearningCaches() }
+        }
+        for (key, lcid, rcid) in entries {
             if let learningEntryDeleter {
                 try learningEntryDeleter(key.reading, key.word, lcid, rcid)
             } else {
@@ -1069,7 +999,9 @@ extension HazkeySharedResources {
                     reading: key.reading, word: key.word, lcid: lcid, rcid: rcid)
             }
         }
-        return UInt32(uniqueKeys.count)
+        // 学習の削除に失敗した場合に訂正履歴のみを失わないよう、最後に消す
+        if let historyError = forgetNagamochiCorrections(surfaces) { throw historyError }
+        return UInt32(entries.count)
     }
 
     private func invalidateLearningCaches() {
@@ -1097,23 +1029,41 @@ extension HazkeySharedResources {
     /// - Throws: 学習メモリの照会・削除に失敗した場合はそのエラー
     /// - Note: 削除の前に全接続の保留中確定を解決し、確定待ちの学習を削除の対象に含める
     func forgetLearningSurfaces(_ surfaces: [(reading: String, word: String)]) throws -> UInt32 {
-        settleAllPendingCommits()
         guard surfaces.count <= Self.learningDeletionLimit else { throw LearningHistoryError.tooManyDeletionEntries }
-        protectedLearnedWords.remove(surfaces)
-        // 学習データが無い語でも、訂正履歴は残さない
-        forgetNagamochiCorrections(surfaces.map { (reading: $0.reading, surface: $0.word) })
         var requestedSurfaces: Set<LearningSurfaceKey> = []
-        var resolvedKeys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)] = []
-        for surface in surfaces {
-            let key = LearningSurfaceKey(reading: surface.reading, word: surface.word)
-            guard requestedSurfaces.insert(key).inserted else { continue }
-            resolvedKeys.append(contentsOf: try matchingLearningEntryKeys(reading: surface.reading, word: surface.word))
-            guard resolvedKeys.count <= Self.resolvedLearningDeletionLimit else {
-                throw LearningHistoryError.tooManyDeletionEntries
-            }
+        let targets = surfaces.filter {
+            requestedSurfaces.insert(LearningSurfaceKey(reading: $0.reading, word: $0.word)).inserted
         }
-        guard !resolvedKeys.isEmpty else { return 0 }
-        return try forgetResolvedLearningEntries(resolvedKeys, forgetsCorrections: false)
+        return try forgetLearning(of: targets.map { (readings: [$0.reading], word: $0.word) }, unprotecting: surfaces)
+    }
+
+    /// 表記と読みの候補に一致する学習エントリを、品詞ID (CID) にかかわらず全て削除する
+    ///
+    /// 学習データが無い語でも、Nagamochiの訂正履歴は残さない
+    ///
+    /// - Parameters:
+    ///   - targets: 削除する表記と、その読みの候補 (同じ読みと表記の組を重複させない)
+    ///   - surfaces: 保護を外し、訂正履歴から消す読みと表記の組
+    /// - Returns: 実際に削除したエントリ数 (CID違いを個別に数える)
+    /// - Throws: 件数が上限を超える場合はLearningHistoryError.tooManyDeletionEntries、照会・削除に失敗した場合はそのエラー
+    func forgetLearning(
+        of targets: [(readings: [String], word: String)], unprotecting surfaces: [(reading: String, word: String)]
+    ) throws -> UInt32 {
+        guard !targets.isEmpty else { return 0 }
+        func resolve() throws -> [LearningHistoryKey] {
+            var keys: [LearningHistoryKey] = []
+            for target in targets {
+                keys += try matchingLearningEntryKeys(readings: target.readings, word: target.word)
+                guard keys.count <= Self.resolvedLearningDeletionLimit else {
+                    throw LearningHistoryError.tooManyDeletionEntries
+                }
+            }
+            return keys
+        }
+        // 失敗する要求で確定取消の機会を失わせないため、保留中の確定を解決する前にも照会する
+        _ = try resolve()
+        settleAllPendingCommits(recordsNagamochi: false)
+        return try deleteVerifiedLearning(try resolve(), unprotecting: surfaces)
     }
 
     /// 学習メモリに保存されたエントリを列挙する
@@ -1168,22 +1118,6 @@ extension HazkeySharedResources {
             })
     }
 
-    /// 読みと表記が一致する学習エントリ (保存前の学習を含む) を、品詞ID (CID) にかかわらず全て返す
-    ///
-    /// 注釈と同じポイント照会から導くため、削除可能と表示された候補は必ず削除できる
-    ///
-    /// - Parameters:
-    ///   - reading: 候補の読み
-    ///   - word: 候補の表記
-    /// - Returns: forgetLearningEntries(_:forgetsCorrections:)に渡す削除対象のキー
-    /// - Throws: 学習メモリの照会に失敗した場合は変換エンジンのエラー
-    func matchingLearningEntryKeys(
-        reading: String,
-        word: String
-    ) throws -> [(reading: String, word: String, lcid: UInt32, rcid: UInt32)] {
-        try matchingLearningEntryKeys(readings: [reading], word: word)
-    }
-
     /// 複数の読みのいずれかと表記が一致する学習エントリ (保存前の学習を含む) を、品詞ID (CID) にかかわらず全て返す
     ///
     /// 通常変換の候補は切り詰めた入力読み、予測候補は候補全体の読みで保存されるため、両方の読みで照合する
@@ -1193,13 +1127,10 @@ extension HazkeySharedResources {
     /// - Parameters:
     ///   - readings: 候補の読み (空文字列は無視する)
     ///   - word: 候補の表記
-    /// - Returns: forgetLearningEntries(_:forgetsCorrections:)に渡す削除対象のキー
+    /// - Returns: 削除対象のキー
     /// - Throws: 学習メモリの照会に失敗した場合は変換エンジンのエラー
     /// - Important: 全ての読みを1回の照会にまとめること (読みごとに照会してはならない)
-    func matchingLearningEntryKeys(
-        readings: [String],
-        word: String
-    ) throws -> [(reading: String, word: String, lcid: UInt32, rcid: UInt32)] {
+    private func matchingLearningEntryKeys(readings: [String], word: String) throws -> [LearningHistoryKey] {
         var targets: Set<LearningSurfaceKey> = []
         for reading in readings where !reading.isEmpty {
             targets.insert(LearningSurfaceKey(reading: reading, word: word))
@@ -1207,18 +1138,14 @@ extension HazkeySharedResources {
         guard !targets.isEmpty else { return [] }
 
         var seenKeys: Set<LearningHistoryKey> = []
-        var matches: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)] = []
+        var matches: [LearningHistoryKey] = []
         for key in try learningMemoryKeys(exactReadings: targets.map(\.reading))
         where targets.contains(LearningSurfaceKey(reading: key.reading, word: key.word)) {
             let historyKey = LearningHistoryKey(
                 reading: key.reading, word: key.word,
                 lcid: UInt32(clamping: key.lcid), rcid: UInt32(clamping: key.rcid))
             guard seenKeys.insert(historyKey).inserted else { continue }
-            matches.append(
-                (
-                    reading: historyKey.reading, word: historyKey.word,
-                    lcid: historyKey.lcid, rcid: historyKey.rcid
-                ))
+            matches.append(historyKey)
         }
         return matches
     }
@@ -1255,36 +1182,191 @@ extension HazkeySharedResources {
         hazkeyLog("Failed to persist learning memory: \(error)")
     }
 
-    /// Nagamochiの訂正履歴の記録・削除の失敗をログへ出力する
+    // MARK: Nagamochiの訂正履歴
+
+    /// Nagamochiの訂正履歴の失敗をログへ出力する
     ///
     /// 失敗しても入力は止めず、ディスク障害が続いてもログが増え続けないよう、60秒に1回までに間引く
     ///
     /// - Parameter error: 発生したエラー
-    func reportNagamochiCorrectionFailure(_ error: any Error) {
+    func reportNagamochiHistoryFailure(_ error: any Error) {
         let now = ContinuousClock.now
-        if let lastNagamochiCorrectionFailureLog,
-            now - lastNagamochiCorrectionFailureLog < Self.learningCommitFailureLogInterval
+        if let lastNagamochiHistoryFailureLog,
+            now - lastNagamochiHistoryFailureLog < Self.learningCommitFailureLogInterval
         {
             return
         }
-        lastNagamochiCorrectionFailureLog = now
+        lastNagamochiHistoryFailureLog = now
         hazkeyLog("Failed to update Nagamochi correction history: \(error)")
     }
 
-    /// 指定した語を含むNagamochiの訂正履歴を、現在のプロファイルの学習ディレクトリから削除する
+    /// 現在の設定で訂正履歴を記録する場合の、記録先とZenzaiの設定
     ///
-    /// 学習データの削除と同じ語を対象にし、学習データが無い語でも訂正履歴は削除する
+    /// - Returns: 学習か訂正履歴を記録しない設定か、ニューラル変換が無効な場合はnil
+    func nagamochiDestination() -> (NagamochiComposition.Destination, HazkeyServerConfig.ZenzaiRequestSnapshot)? {
+        guard baseConvertRequestOptions.learningType == .inputAndOutput,
+            serverConfig.currentProfile.nagamochiCorrectionHistoryEffective
+        else { return nil }
+        let snapshot = serverConfig.makeZenzaiRequestSnapshot()
+        guard case .on(let modelURL, _) = snapshot else { return nil }
+        return (
+            .init(
+                memoryDirectory: serverConfig.memoryDirectory(), modelURL: modelURL,
+                historyGeneration: converter.zenzaiCorrectionHistoryGeneration),
+            snapshot)
+    }
+
+    /// 確定した部分の列を訂正履歴へ記録する
     ///
-    /// - Parameter terms: 削除する語の読みと表記
-    /// - Note: 失敗はログだけに残し、学習データの削除は続ける
-    func forgetNagamochiCorrections(_ terms: [(reading: String, surface: String)]) {
+    /// 列を作った後に保存先・モデル・学習の設定・履歴の世代が変わった場合は記録しない
+    ///
+    /// - Parameter composition: 組成で確定した部分の列
+    /// - Note: 再帰型でないモデルでは変換エンジンが何もしない
+    ///   失敗は入力を止めず、ログのみに残す
+    func recordNagamochiComposition(_ composition: NagamochiComposition) {
+        guard composition.destination == nagamochiDestination()?.0 else { return }
+        let perfProbe = PerfProbe.shared
+        let excludedCount = composition.parts.lazy.filter { $0 == nil }.count
+        perfProbe?.addCount("nagamochi_record_excluded", excludedCount)
+        let batch = composition.batch()
+        guard !batch.records.isEmpty else { return }
+        perfProbe?.addCount("nagamochi_record_attempts")
+        perfProbe?.addCount(
+            "nagamochi_record_corrections",
+            batch.records.filter { if case .correction = $0 { true } else { false } }.count)
+        let options = composition.options
         do {
-            // 訂正履歴の削除をaux_の枠へ積む
-            _ = try PerfProbe.akkcCall(.aux) {
-                try converter.forgetNagamochiCorrections(terms, directory: serverConfig.memoryDirectory())
+            let recorded = try withGPUCrashGuard(
+                deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
+            ) {
+                // 訂正履歴の記録をaux_の枠へ積む
+                try PerfProbe.akkcCall(.aux) {
+                    if let nagamochiHistoryRecorder {
+                        return try nagamochiHistoryRecorder(batch, options)
+                    }
+                    return try converter.recordNagamochiHistory(
+                        batch.records, options: options, correctionTerms: batch.correctionTerms)
+                }
+            }
+            perfProbe?.addCount(recorded ? "nagamochi_record_ok" : "nagamochi_record_failed")
+        } catch {
+            perfProbe?.addCount("nagamochi_record_failed")
+            reportNagamochiHistoryFailure(error)
+        }
+    }
+
+    /// 未保存の訂正履歴を保存する
+    func flushNagamochiHistory() {
+        do {
+            try PerfProbe.akkcCall(.aux) {
+                try converter.flushNagamochiHistory()
             }
         } catch {
-            reportNagamochiCorrectionFailure(error)
+            reportNagamochiHistoryFailure(error)
+        }
+    }
+
+    /// 全接続の確定待ちと部分確定の列を記録して、訂正履歴を保存する
+    ///
+    /// サーバの終了と、訂正履歴の保存先やモデルを切り替える前に呼ぶ
+    func recordAllNagamochiCompositions() {
+        settleAllPendingCommits()
+        for ref in activeStates {
+            ref.value?.recordNagamochiComposition()
+        }
+        flushNagamochiHistory()
+    }
+
+    /// 全接続の列を記録して保存し、メモリ上の訂正履歴を捨てる
+    func releaseNagamochiHistory() {
+        recordAllNagamochiCompositions()
+        PerfProbe.akkcCall(.aux) {
+            converter.discardNagamochiHistory()
+        }
+    }
+
+    /// 全接続の列を記録して保存し、読み込んだモデルを手放す
+    ///
+    /// 同じパスのファイルを置き換えた場合も、次の変換で新しいファイルを読み込む
+    func releaseZenzaiModel() {
+        recordAllNagamochiCompositions()
+        PerfProbe.akkcCall(.aux) {
+            converter.releaseZenzaiResources()
+        }
+    }
+
+    /// 設定を保存する前に、旧い設定が有効な間に訂正履歴へ記録して保存する
+    ///
+    /// 訂正履歴の記録先が変わる場合は、部分確定の列も記録して、旧い履歴を持ち越さない
+    ///
+    /// - Parameter profile: 保存後の現在のプロファイル
+    private func prepareNagamochiHistoryForConfigChange(to profile: Hazkey_Config_Profile?) {
+        func destinationSettings(_ profile: Hazkey_Config_Profile) -> [String] {
+            [
+                HazkeyServerConfig.memoryDirectory(for: profile).path, String(profile.zenzaiEnable),
+                profile.zenzaiBackendDeviceName,
+                String(profile.useZenzaiCustomWeight), profile.zenzaiWeightPath,
+                String(profile.useInputHistory), String(profile.stopStoreNewHistory),
+                String(profile.nagamochiCorrectionHistoryEffective),
+            ]
+        }
+        if let profile, destinationSettings(profile) != destinationSettings(serverConfig.currentProfile) {
+            releaseNagamochiHistory()
+        } else {
+            settleAllPendingCommits()
+            flushNagamochiHistory()
+        }
+    }
+
+    /// 語の削除で残した訂正を1件のみ積み直す (ニューラル変換を使用できない場合は中断する)
+    ///
+    /// 要求の外で実行するため、証跡には単独の行として記録する
+    func rebuildNagamochiHistoryStep() {
+        let perfProbe = PerfProbe.shared
+        let measurement = perfProbe?.begin(type: "rebuildNagamochiHistory")
+        defer {
+            if let measurement { perfProbe?.finish(measurement) }
+        }
+        withGPUCrashGuard(deviceName: serverConfig.gpuCrashGuardDeviceName()) {
+            PerfProbe.akkcCall(.aux) {
+                converter.rebuildNagamochiHistoryStep(allowsInference: serverConfig.isZenzaiUsable)
+            }
+        }
+    }
+
+    /// 現在の学習の保存先にある全モデルの訂正履歴を消す
+    ///
+    /// - Returns: 消せなかった場合のエラー (学習データの削除は呼び出し元で続ける)
+    func eraseNagamochiHistory() -> NagamochiHistoryEraseError? {
+        removeNagamochiHistory { try converter.forgetNagamochiHistory(directory: $0) }
+    }
+
+    /// 現在の学習の保存先にある全モデルの訂正履歴から、指定した語を含む訂正のみを消す
+    ///
+    /// - Parameter surfaces: 消す語の読みと表記
+    /// - Returns: 消せなかった場合のエラー
+    private func forgetNagamochiCorrections(_ surfaces: [(reading: String, word: String)]) -> NagamochiHistoryEraseError? {
+        let terms = surfaces.map { ZenzaiCheckpointTerm(reading: $0.reading, surface: $0.word) }
+        return removeNagamochiHistory { try converter.forgetNagamochiCorrections(terms, directory: $0) }
+    }
+
+    private func removeNagamochiHistory(_ body: (URL) throws -> Void) -> NagamochiHistoryEraseError? {
+        do {
+            // 訂正履歴の削除をaux_の枠へ積む
+            try PerfProbe.akkcCall(.aux) { try body(serverConfig.memoryDirectory()) }
+            return nil
+        } catch {
+            reportNagamochiHistoryFailure(error)
+            return NagamochiHistoryEraseError(underlying: error)
+        }
+    }
+
+    /// 旧形式の訂正履歴と、中断した消去の残りを消す
+    func cleanUpNagamochiLeftovers() {
+        do {
+            try KanaKanjiConverter.cleanUpNagamochiLeftovers(directory: serverConfig.memoryDirectory())
+        } catch {
+            reportNagamochiHistoryFailure(error)
         }
     }
 }
@@ -1357,8 +1439,6 @@ class HazkeyServerState {
         let leftContextForProtectedWord: String
         /// 誤字訂正による候補かどうか
         let isTypoCorrection: Bool
-        /// Nagamochiの訂正履歴へ記録する内容 (先頭候補を選び直した確定でなければnil)
-        let correction: NagamochiCorrectionLookup.Request?
     }
 
     /// 接続ごとに1件だけ保持する、直前の全確定スナップショット
@@ -1379,6 +1459,8 @@ class HazkeyServerState {
         let zenzaiRightContext: String
         /// 確定取消が行われるまで保留する学習アクション
         let learningAction: PendingLearningAction?
+        /// 最後の確定を加えた、訂正履歴へ記録する列 (記録しない設定の場合はnil)
+        let nagamochiComposition: NagamochiComposition?
     }
 
     /// 確定取消待ちの直前全確定スナップショット
@@ -1395,7 +1477,8 @@ class HazkeyServerState {
             candidateLeftContextSnapshot = currentCandidateList == nil ? nil : zenzaiLeftContextForModel
             currentLiveCandidateIndex = nil
             if currentCandidateList == nil {
-                nagamochiCorrectionLookup = nil
+                nagamochiTopCandidates = [:]
+                nagamochiCandidateRequest = nil
             }
         }
     }
@@ -1405,12 +1488,18 @@ class HazkeyServerState {
     ///
     /// currentCandidateListを書き換えると消えるため、候補リストを格納した後に設定する
     private var currentLiveCandidateIndex: Int?
-    /// 最後に作った候補リストに対応する、Nagamochiの訂正の照合表
+    /// 最後に作った候補リストの、読みごとの変換エンジンの先頭候補 (Zenzaiが無効な変換では空)
     ///
-    /// Zenzaiが無効な変換では作らない
+    /// - Note: 実モデル無しで訂正の判定を試験するため、テストから設定できるようにしている
+    var nagamochiTopCandidates: [String: Candidate] = [:]
+    /// 最後に作った候補リストの入力と変換の設定 (確定時に、特殊変換が作った表記を調べる)
     ///
-    /// - Note: 実モデル無しで確定の流れを試験するため、テストから設定できるようにしている
-    var nagamochiCorrectionLookup: NagamochiCorrectionLookup?
+    /// - Note: 実モデル無しで除外を試験するため、テストから設定できるようにしている
+    var nagamochiCandidateRequest: (input: ComposingText, options: ConvertRequestOptions)?
+    /// 変換を始めた時点で組成全体を占めていた候補
+    private var nagamochiOriginal: NagamochiComposition.Original?
+    /// 組成で確定した部分の列 (組成の終了でまとめて記録する)
+    private(set) var nagamochiComposition: NagamochiComposition?
     private var candidateCompositionSnapshot: ComposingText?
     /// 候補リストを作った時点のZenzaiの左文脈
     ///
@@ -1646,6 +1735,8 @@ class HazkeyServerState {
     func close() {
         guard !isClosed else { return }
         settlePendingCommit()
+        recordNagamochiComposition()
+        shared.flushNagamochiHistory()
         isClosed = true
         shared.unregisterServerState(self)
         shared.unregisterConversionSession(conversionSessionID)
@@ -1687,6 +1778,10 @@ class HazkeyServerState {
     func reinitializeConfiguration(preservingComposition: Bool = false) {
         NSLog("Reinitializing state configuration...")
         settlePendingCommit()
+        if !preservingComposition {
+            recordNagamochiComposition()
+            nagamochiOriginal = nil
+        }
         shared.reinitializeConfiguration(reloadInputMapping: !preservingComposition)
 
         if preservingComposition {
@@ -1751,8 +1846,8 @@ class HazkeyServerState {
     ///
     /// - Parameter keys: 削除するエントリの読み・表記・左右の品詞ID
     /// - Returns: 削除したエントリ数
-    /// - Throws: HazkeySharedResources.forgetLearningEntries(_:forgetsCorrections:) が投げるエラー
-    /// - Note: HazkeySharedResources.forgetLearningEntries(_:forgetsCorrections:) へ転送する
+    /// - Throws: HazkeySharedResources.forgetLearningEntries(_:) が投げるエラー
+    /// - Note: HazkeySharedResources.forgetLearningEntries(_:) へ転送する
     func forgetLearningEntries(
         _ keys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)]
     ) throws -> UInt32 {
@@ -1796,6 +1891,8 @@ class HazkeyServerState {
     /// - Returns: 常に.successを含むレスポンス
     func createComposingTextInstanse() -> Hazkey_ResponseEnvelope {
         settlePendingCommit()
+        recordNagamochiComposition()
+        nagamochiOriginal = nil
         composingText = ComposingTextBox()
         currentCandidateList = nil
         zenzaiLeftContext = ""
@@ -1841,6 +1938,7 @@ class HazkeyServerState {
     ///   [.direct]で挿入すると、誤字訂正と記号変換が組成全体で無効になり、入力テーブルの規則も適用されないため使用しない
     func inputChar(inputString: String, bypassKeymap: Bool = false) -> Hazkey_ResponseEnvelope {
         settlePendingCommit()
+        nagamochiOriginal = nil
         restoreLiveConversionComposition = nil
         guard composingText.value.convertTarget.count < Self.maxComposingCharacters else {
             return Self.composingLimitFailure()
@@ -1986,6 +2084,8 @@ class HazkeyServerState {
         next.deleteBackwardFromCursorPosition(count: 1)
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
         composingText.value = next
+        nagamochiOriginal = nil
+        recordNagamochiCompositionIfEnded()
         releaseStalePin(for: next)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -2003,6 +2103,8 @@ class HazkeyServerState {
         next.deleteForwardFromCursorPosition(count: 1)
         if let failure = Self.composingEditLimitFailure(from: composingText.value, to: next) { return failure }
         composingText.value = next
+        nagamochiOriginal = nil
+        recordNagamochiCompositionIfEnded()
         releaseStalePin(for: next)
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -2023,6 +2125,7 @@ class HazkeyServerState {
         case .failed(let errorResponse):
             return errorResponse
         case .applied:
+            recordNagamochiCompositionIfEnded()
             return Hazkey_ResponseEnvelope.with {
                 $0.status = .success
             }
@@ -2123,27 +2226,34 @@ class HazkeyServerState {
 
         let isFullCommit: Bool
         let learningAction: PendingLearningAction?
+        var pendingNagamochi: NagamochiComposition?
 
         switch kind {
         case .commitCandidate:
             switch applyCandidatePrefix(
-                candidateIndex: candidateIndex, deferFullCommitLearning: true, recordsCorrection: true)
+                candidateIndex: candidateIndex, deferFullCommitLearning: true, isExplicitSelection: true)
             {
             case .failed(let errorResponse):
                 return errorResponse
-            case .applied(let full, let action):
+            case .applied(let full, let action, let composition):
                 isFullCommit = full
                 learningAction = action
+                pendingNagamochi = composition
             }
         case .commitLive where candidateIndex >= 0:
             switch applyCandidatePrefix(candidateIndex: candidateIndex, deferFullCommitLearning: true) {
             case .failed(let errorResponse):
                 return errorResponse
-            case .applied(let full, let action):
+            case .applied(let full, let action, let composition):
                 isFullCommit = full
                 learningAction = action
+                pendingNagamochi = composition
             }
         case .commitRaw, .commitLive:
+            pendingNagamochi = nagamochiCompositionAppending(
+                .init(reading: preCommitComposing.convertTarget, surface: committedText),
+                explicitSelection: false,
+                leftContext: candidateLeftContextSnapshot ?? zenzaiLeftContextForModel)
             composingText = ComposingTextBox()
             resetTypoCorrectionSessions()
             currentCandidateList = nil
@@ -2174,7 +2284,8 @@ class HazkeyServerState {
                 isSubInputMode: preCommitSubMode,
                 zenzaiLeftContext: preCommitLeftContext,
                 zenzaiRightContext: preCommitRightContext,
-                learningAction: learningAction)
+                learningAction: learningAction,
+                nagamochiComposition: pendingNagamochi)
         }
 
         return Hazkey_ResponseEnvelope.with {
@@ -2238,9 +2349,13 @@ class HazkeyServerState {
     ///
     /// 次の入力や確定の前に呼び、確定取消できない状態にしてから処理を進める
     ///
-    /// - Note: 保留中の確定が無い場合は何もしない (冪等)
-    func settlePendingCommit() {
-        guard let snap = pendingCommit else { return }
+    /// - Parameter recordsNagamochi: falseの場合は、訂正履歴への記録を省いて列への追加のみを行う
+    /// - Note: 保留中の確定が無い場合は、組成が終わって残った列の記録のみを行う (冪等)
+    func settlePendingCommit(recordsNagamochi: Bool = true) {
+        guard let snap = pendingCommit else {
+            if recordsNagamochi { recordNagamochiCompositionIfEnded() }
+            return
+        }
         // 保留中の確定の後処理の区間のみ[commit_settle_ms]へ積む
         let perfProbe = PerfProbe.shared
         let settleStartedAt = perfProbe?.now()
@@ -2271,13 +2386,14 @@ class HazkeyServerState {
                 learningDataNeedsCommit = true
                 recordProtectedLearnedWord(
                     action.candidate, leftContext: action.leftContextForProtectedWord)
-                if let correction = action.correction {
-                    recordNagamochiCorrection(action.candidate, request: correction)
-                }
             }
         } else {
             _ = withConversionSession { converter.stopComposition() }
         }
+        if let composition = snap.nagamochiComposition {
+            nagamochiComposition = composition
+        }
+        if recordsNagamochi { recordNagamochiCompositionIfEnded() }
     }
 
     /// 保留中の全確定を学習せず破棄し、変換セッションだけを終了する
@@ -2291,45 +2407,139 @@ class HazkeyServerState {
         _ = withConversionSession { converter.stopComposition() }
     }
 
-    /// 先頭候補を選び直して確定した候補を、Nagamochiの訂正履歴へ記録する
+    // MARK: - Nagamochiの訂正履歴
+
+    /// 組成全体を占める表示中の候補を、訂正前の候補として覚える
     ///
-    /// 候補リストを作った後に設定やモデルが変わった場合は記録しない
+    /// ライブ変換の候補があれば優先する
+    private func rememberNagamochiOriginal() {
+        guard nagamochiOriginal == nil, nagamochiComposition == nil, let list = currentCandidateList,
+            staleCandidateFailure() == nil
+        else { return }
+        let live = currentLiveCandidateIndex.flatMap { list.indices.contains($0) ? list[$0] : nil }
+        for entry in (live.map { [$0] } ?? []) + list {
+            guard case .fromConverter(let candidate) = entry else { continue }
+            var remaining = composingText.value
+            remaining.prefixComplete(composingCount: candidate.composingCount)
+            guard remaining.isEmpty else { continue }
+            nagamochiOriginal = .init(
+                reading: composingText.value.convertTarget, surface: candidate.text,
+                terms: Set(ZenzaiCheckpointTerm.fromConfirmedCandidate(candidate, includeWords: true)))
+            return
+        }
+    }
+
+    /// 日付や暦等の特殊変換が作る表記かどうか
     ///
-    /// 学習するかどうかは記録時点のプロファイルの設定に従う
+    /// 変換エンジンの候補は作った元を持たないため、候補を作った時と同じ入力で特殊変換を呼んで照合する
+    private func isSpecialConversionSurface(_ surface: String) -> Bool {
+        guard let (input, options) = nagamochiCandidateRequest else { return false }
+        return options.specialCandidateProviders.contains {
+            $0.provideCandidates(converter: converter, inputData: input, options: options)
+                .contains { $0.text == surface }
+        }
+    }
+
+    /// 確定した候補から訂正履歴へ記録する部分を作る (組成から候補の読みを取り除いた後に呼ぶ)
     ///
     /// - Parameters:
-    ///   - candidate: 確定した候補
-    ///   - request: 照合表が返した記録内容
-    /// - Note: 再帰型でないモデルでは変換エンジンが何もしない
-    ///   失敗は入力を止めず、ログだけに残す
-    private func recordNagamochiCorrection(
-        _ candidate: Candidate, request: NagamochiCorrectionLookup.Request
-    ) {
-        guard request.configRevision == serverConfig.configRevision,
-            serverConfig.currentProfile.zenzaiEnable,
-            serverConfig.zenzaiModelPath?.resolvingSymlinksInPath() == request.modelURL
-        else { return }
-        var options = baseConvertRequestOptions
-        options.zenzaiMode = request.zenzaiMode
-        do {
-            _ = try withGPUCrashGuard(
-                deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
-            ) {
-                // 訂正履歴の記録をaux_の枠へ積む
-                try PerfProbe.akkcCall(.aux) {
-                    try converter.recordNagamochiCorrection(
-                        candidate, replacing: request.replaced, options: options)
-                }
-            }
-        } catch {
-            shared.reportNagamochiCorrectionFailure(error)
+    ///   - entry: 確定した候補
+    ///   - input: 確定前の組成の読み
+    ///   - isExplicitSelection: 利用者が候補を選んだ確定かどうか
+    ///   - isPinned: 候補を固定した状態の確定かどうか (固定した表記が先頭になるため、訂正にしない)
+    /// - Returns: 学習データを持たない候補や、ユーザ辞書・特殊変換の候補はnil
+    private func nagamochiPart(
+        for entry: DisplayedCandidate, input: String, isExplicitSelection: Bool, isPinned: Bool
+    ) -> NagamochiComposition.Part? {
+        let remaining = composingText.value.convertTarget
+        let reading = input.hasSuffix(remaining) ? String(input.dropLast(remaining.count)) : nil
+        func usesUserDictionary(_ candidate: Candidate) -> Bool {
+            candidate.data.contains { $0.metadata.contains(.isFromUserDictionary) }
         }
+        switch entry {
+        case .fromTypoCorrection(let candidate, _, _):
+            // 訂正前の読みは検索に使用しないため、前後の部分と連結しない
+            return usesUserDictionary(candidate) ? nil : .init(reading: nil, surface: candidate.text)
+        case .fromConverter(let candidate):
+            guard candidate.isLearningTarget, !usesUserDictionary(candidate),
+                !isSpecialConversionSurface(candidate.text)
+            else { return nil }
+            var part = NagamochiComposition.Part(
+                reading: reading, surface: candidate.text,
+                terms: ZenzaiCheckpointTerm.fromConfirmedCandidate(candidate, includeWords: true))
+            let candidateReading = candidate.data.map(\.ruby).joined()
+            guard isExplicitSelection, !isPinned, NagamochiComposition.canRecord(candidateReading) else {
+                return part
+            }
+            let top = nagamochiTopCandidates[candidateReading]
+            // 部分確定をせずに全体を確定した場合は、変換を始めた時点の候補と比較する
+            let changesWhole =
+                remaining.isEmpty && nagamochiComposition == nil
+                && nagamochiOriginal.map { $0.reading == input && $0.surface != candidate.text } == true
+            guard changesWhole || top.map({ $0.text != candidate.text }) == true else { return part }
+            part.correctionReading = candidateReading
+            let unchanged =
+                changesWhole
+                ? nagamochiOriginal?.terms ?? []
+                : Set(top.map { ZenzaiCheckpointTerm.fromConfirmedCandidate($0, includeWords: true) } ?? [])
+            part.terms.removeAll(where: unchanged.contains)
+            return part
+        case .fromUserDict, .fromDateProvider, .fromKanaNumberProvider, .fromEmoji, .fromPostalCode, .fromSymbol:
+            return nil
+        }
+    }
+
+    /// 確定した部分を加えた列を返す
+    ///
+    /// - Parameters:
+    ///   - part: 確定した部分 (記録しない確定はnil)
+    ///   - explicitSelection: 利用者が候補を選んだ確定かどうか
+    ///   - leftContext: 列を新しく作る場合の左文脈
+    /// - Returns: 訂正履歴を記録しない設定の場合はnil
+    /// - Note: 直接入力モードの確定は記録しない
+    private func nagamochiCompositionAppending(
+        _ part: NagamochiComposition.Part?, explicitSelection: Bool, leftContext: String
+    ) -> NagamochiComposition? {
+        guard let (destination, snapshot) = shared.nagamochiDestination() else { return nil }
+        var composition: NagamochiComposition
+        if let current = nagamochiComposition, current.destination == destination {
+            composition = current
+        } else {
+            var options = baseConvertRequestOptions
+            options.zenzaiMode = serverConfig.genZenzaiMode(
+                snapshot: snapshot, leftContext: leftContext, rightContext: zenzaiRightContext)
+            composition = .init(destination: destination, options: options, original: nagamochiOriginal)
+        }
+        composition.append(isSubInputMode ? nil : part, explicitSelection: explicitSelection)
+        return composition
+    }
+
+    /// 確定した部分の列をまとめて記録して、列を空にする
+    func recordNagamochiComposition() {
+        guard let composition = nagamochiComposition else { return }
+        nagamochiComposition = nil
+        shared.recordNagamochiComposition(composition)
+    }
+
+    /// 組成が終わっていた場合は、確定した部分の列を記録する
+    private func recordNagamochiCompositionIfEnded() {
+        if composingText.value.isEmpty { recordNagamochiComposition() }
+    }
+
+    /// 確定した部分の列と訂正前の候補を、記録せずに捨てる
+    func discardNagamochiComposition() {
+        nagamochiComposition = nil
+        nagamochiOriginal = nil
     }
 
     /// 候補を組成へ適用した結果
     private enum ApplyCandidateOutcome {
         /// 候補を適用した (全確定による確定取消の待機状態を含む)
-        case applied(isFullCommit: Bool, learningAction: PendingLearningAction?)
+        ///
+        /// 訂正履歴の列は、全確定の学習を遅延する場合のみ返す (それ以外は接続の列へ加え済み)
+        case applied(
+            isFullCommit: Bool, learningAction: PendingLearningAction?,
+            nagamochiComposition: NagamochiComposition?)
         /// 候補を適用できなかった (失敗レスポンスを返す)
         case failed(Hazkey_ResponseEnvelope)
     }
@@ -2341,16 +2551,17 @@ class HazkeyServerState {
     /// - Parameters:
     ///   - candidateIndex: 候補リスト内の適用する候補の位置
     ///   - deferFullCommitLearning: 全確定の学習を確定取消の期限まで遅延するかどうか
-    ///   - recordsCorrection: 先頭候補を選び直した確定をNagamochiの訂正履歴へ記録するかどうか
+    ///   - isExplicitSelection: 利用者が候補を選んだ確定かどうか (Nagamochiの訂正の判定に使用する)
     /// - Returns: 適用結果 (成功時は全確定かどうかと、遅延する学習アクション)
     private func applyCandidatePrefix(
         candidateIndex: Int,
         deferFullCommitLearning: Bool,
-        recordsCorrection: Bool = false
+        isExplicitSelection: Bool = false
     ) -> ApplyCandidateOutcome {
         if let failure = staleCandidateFailure() { return .failed(failure) }
-        // 組成を変えると候補リストと照合表が消えるため、先に取っておく
-        let correctionLookup = recordsCorrection ? nagamochiCorrectionLookup : nil
+        // 部分確定では固定が解除されるため、先に取っておく
+        let isPinned = !pinnedText.isEmpty
+        let input = composingText.value.convertTarget
         // 範囲を先に確認する
         // Swiftの配列添字は範囲外でトラップするため、不正なクライアント添字でサーバをクラッシュさせない
         guard let list = currentCandidateList, list.indices.contains(candidateIndex) else {
@@ -2372,15 +2583,12 @@ class HazkeyServerState {
                 $0.metadata.contains(.isFromUserDictionary)
             }
             let leftContext = candidateLeftContextSnapshot ?? zenzaiLeftContextForModel
-            // ユーザ辞書由来の候補は学習しないため、訂正履歴にも記録しない
-            let correction = learnsFromCandidate ? correctionLookup?.request(for: completedCandidate) : nil
             if deferFullCommitLearning && composingText.value.isEmpty {
                 learningAction = PendingLearningAction(
                     candidate: completedCandidate,
                     learns: learnsFromCandidate,
                     leftContextForProtectedWord: leftContext,
-                    isTypoCorrection: false,
-                    correction: correction)
+                    isTypoCorrection: false)
             } else {
                 _ = withConversionSession {
                     // 確定データの適用と学習の更新をaux_の枠へ積む
@@ -2398,9 +2606,6 @@ class HazkeyServerState {
                 if learnsFromCandidate {
                     learningDataNeedsCommit = true
                     recordProtectedLearnedWord(completedCandidate, leftContext: leftContext)
-                }
-                if let correction {
-                    recordNagamochiCorrection(completedCandidate, request: correction)
                 }
             }
         case .fromTypoCorrection(let correctedCandidate, _, let originalPrefixCount):
@@ -2421,8 +2626,7 @@ class HazkeyServerState {
                     candidate: correctedCandidate,
                     learns: learnsFromCandidate,
                     leftContextForProtectedWord: leftContext,
-                    isTypoCorrection: true,
-                    correction: nil)
+                    isTypoCorrection: true)
             } else {
                 // 訂正候補は主変換の組成と対応しないため、setCompletedDataは呼ばず学習だけを更新する
                 // 主変換の未確定のラティスは使わないため、組成を停止して次回の再変換に備える
@@ -2466,9 +2670,18 @@ class HazkeyServerState {
             if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
         }
         let isFullCommit = composingText.value.isEmpty
+        var composition = nagamochiCompositionAppending(
+            nagamochiPart(for: entry, input: input, isExplicitSelection: isExplicitSelection, isPinned: isPinned),
+            explicitSelection: isExplicitSelection,
+            leftContext: candidateLeftContextSnapshot ?? zenzaiLeftContextForModel)
+        if !(deferFullCommitLearning && isFullCommit), let added = composition {
+            nagamochiComposition = added
+            composition = nil
+        }
         resetTypoCorrectionSessions()
         currentCandidateList = nil
-        return .applied(isFullCommit: isFullCommit, learningAction: learningAction)
+        return .applied(
+            isFullCommit: isFullCommit, learningAction: learningAction, nagamochiComposition: composition)
     }
 
     /// 読みやカーソルや入力列が変わった候補を確定・受入・学習削除に使わない
@@ -2550,13 +2763,11 @@ class HazkeyServerState {
         let list = currentCandidateList
         let liveIndex = currentLiveCandidateIndex
         let leftContext = candidateLeftContextSnapshot
-        let correctionLookup = nagamochiCorrectionLookup
         func restore() {
             composingText.value = composing
             currentCandidateList = list
             currentLiveCandidateIndex = liveIndex
             candidateLeftContextSnapshot = leftContext
-            nagamochiCorrectionLookup = correctionLookup
         }
 
         // サジェストは読み全体を変換しているため、カーソルを末尾へ移してから区切りを挿入する
@@ -2696,6 +2907,7 @@ class HazkeyServerState {
                 $0.clauseBoundaryResult = Hazkey_Commands_ClauseBoundaryResult()
             }
         }
+        rememberNagamochiOriginal()
         if let failure = ensureCompositionSeparatorForConversion() { return failure }
 
         let minCursorPosition = 1
@@ -2997,7 +3209,6 @@ class HazkeyServerState {
         appliesTypoTimeBudget: Bool = true
     ) -> (Hazkey_Commands_CandidatesResult, [DisplayedCandidate]) {
         self.currentCandidateListIsSuggest = is_suggest
-        nagamochiCorrectionLookup = nil
         let perfProbe = PerfProbe.shared
         let candidateStartedAt = perfProbe?.now()
         var userDictionaryStartedAt = candidateStartedAt
@@ -3185,11 +3396,18 @@ class HazkeyServerState {
                     "[hazkey] dropped \(droppedCount) alignment candidates exceeding the cursor reading")
             }
         }
-        // 重複排除と注入の前の変換候補で、訂正の照合表を作る
-        if case .on(let resolvedModelURL, _) = zenzaiSnapshot {
-            nagamochiCorrectionLookup = NagamochiCorrectionLookup(
-                mainResults: converted.mainResults, zenzaiMode: options.zenzaiMode,
-                modelURL: resolvedModelURL, configRevision: serverConfig.configRevision)
+        // 重複排除と注入の前の変換候補から、読みごとの先頭候補を覚える
+        nagamochiTopCandidates = [:]
+        nagamochiCandidateRequest = nil
+        if zenzai == "on" {
+            nagamochiCandidateRequest = (sendFullReading ? composingText.value : copiedComposingText, options)
+            nagamochiTopCandidates = Dictionary(
+                converted.mainResults.map { ($0.data.map(\.ruby).joined(), $0) },
+                uniquingKeysWith: { first, _ in first })
+            if let perfProbe, let lookup = converter.lastZenzaiCheckpointLookup {
+                perfProbe.recordCount("nagamochi_lookup_matched", lookup.matched ? 1 : 0)
+                perfProbe.recordCount("nagamochi_lookup_restored", lookup.restored ? 1 : 0)
+            }
         }
         var serverCandidates: [DisplayedCandidate] = []
         var clientCandidates: [Hazkey_Commands_CandidatesResult.Candidate] = []
@@ -3854,11 +4072,16 @@ class HazkeyServerState {
     func getCandidates(is_suggest: Bool) -> Hazkey_ResponseEnvelope {
         settlePendingCommit()
         if !is_suggest {
+            // 表示中のライブ変換の候補を訂正前の候補にする (末尾の[n]を補う場合は読みが変わるため、変換後に覚える)
+            if currentLiveCandidateIndex != nil, trailingNResolvedReading(of: composingText.value) == nil {
+                rememberNagamochiOriginal()
+            }
             if let failure = ensureCompositionSeparatorForConversion() { return failure }
         }
         let (candidatesResult, serverCandidates) = makeCandidatesResult(
             is_suggest: is_suggest, appliesTypoTimeBudget: is_suggest)
         storeCandidates(serverCandidates, from: candidatesResult)
+        if !is_suggest { rememberNagamochiOriginal() }
 
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -3881,7 +4104,6 @@ class HazkeyServerState {
     /// - Note: 絵文字等の注入候補や未学習の候補は学習データを持たないため、削除件数は0になる (候補リストは作り直さない)
     /// - Important: 変換エンジンの学習削除は直ちにディスクへ反映され、作り直した候補リストにも削除が反映される
     func deleteCandidateLearningData(candidateIndex: Int) -> Hazkey_ResponseEnvelope {
-        settlePendingCommit()
         if let failure = staleCandidateFailure() { return failure }
         // 範囲を先に確認する
         // Swiftの配列添字は範囲外でトラップするため、不正なクライアント添字でサーバをクラッシュさせない
@@ -3914,44 +4136,17 @@ class HazkeyServerState {
             }
         }
 
-        // appendCandidateと同じ式で候補の読みを算出する
-        let readings = candidateReadings
-        // 利用者が削除を求めた語は、学習の有無にかかわらず、同じ文脈でも保護しない
-        shared.protectedLearnedWords.remove(
-            [readings.prefixReading, readings.fullRuby].map { (reading: $0, word: candidate.text) }
-                + candidate.data.map { (reading: $0.ruby, word: $0.word) })
-        // Nagamochiの訂正履歴は、候補全体と各単語のどれかを含む記録を、学習データの有無にかかわらず削除する
-        shared.forgetNagamochiCorrections(
-            [readings.prefixReading, readings.fullRuby, candidate.data.map(\.ruby).joined()].map {
-                (reading: $0, surface: candidate.text)
-            } + candidate.data.map { (reading: $0.ruby, surface: $0.word) })
-
-        // CID違いをまたいで (reading, word) に一致するものを全て集める
+        // CID違いをまたいで一致するものを全て削除する
         // 一致なし (未学習) は、正常な「削除なし」の結果であり、エラーではない
-        let matchingKeys: [(reading: String, word: String, lcid: UInt32, rcid: UInt32)]
-        do {
-            matchingKeys = try shared.matchingLearningEntryKeys(
-                readings: [readings.prefixReading, readings.fullRuby], word: candidate.text)
-        } catch {
-            hazkeyLog("Failed to enumerate learning memory for deletion: \(error)")
-            return Hazkey_ResponseEnvelope.with {
-                $0.status = .failed
-                $0.errorMessage = "Failed to enumerate learning memory: \(error)"
-            }
-        }
-        guard !matchingKeys.isEmpty else {
-            return Hazkey_ResponseEnvelope.with {
-                $0.status = .success
-                $0.deleteCandidateLearningDataResult = Hazkey_Commands_DeleteCandidateLearningDataResult.with {
-                    $0.deletedCount = 0
-                }
-            }
-        }
-
+        // 利用者が削除を求めた語は、学習の有無にかかわらず、同じ文脈でも保護しない
+        let readings = [candidateReadings.prefixReading, candidateReadings.fullRuby]
+        // 訂正履歴は、候補の全体と候補の各単語のどれかを含む訂正を消す
+        let surfaces = (readings + [candidate.data.map(\.ruby).joined()]).map { (reading: $0, word: candidate.text) }
+            + candidate.data.map { (reading: $0.ruby, word: $0.word) }
         let deletedCount: UInt32
         do {
-            // 訂正履歴は上で候補全体と各単語について削除済み
-            deletedCount = try shared.forgetLearningEntries(matchingKeys, forgetsCorrections: false)
+            deletedCount = try shared.forgetLearning(
+                of: [(readings: readings, word: candidate.text)], unprotecting: surfaces)
         } catch {
             hazkeyLog("Failed to forget learning entries: \(error)")
             return Hazkey_ResponseEnvelope.with {
@@ -3960,6 +4155,7 @@ class HazkeyServerState {
             }
         }
 
+        // 訂正履歴は学習データが無くても消すため、件数が0でも候補リストを作り直す
         // 削除前と同じモードで候補リストを再構築する
         let (candidatesResult, serverCandidates) = makeCandidatesResult(
             is_suggest: currentCandidateListIsSuggest,

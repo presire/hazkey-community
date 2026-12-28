@@ -17,6 +17,13 @@ final class SocketManagerSafetyTests: XCTestCase {
         func socketManager(_ manager: SocketManager, clientDidConnect clientFd: Int32) { connected.append(clientFd) }
         func socketManager(_ manager: SocketManager, clientDidDisconnect clientFd: Int32) { disconnected.append(clientFd) }
         func socketManager(_ manager: SocketManager, canReclaimIdleClient clientFd: Int32) -> Bool { true }
+        var hasIdleWork = false
+        /// 要求の合間の処理を実行した時点の、処理済みの要求の数
+        var idleRuns: [Int] = []
+        func socketManagerDidBecomeIdle() {
+            hasIdleWork = false
+            idleRuns.append(received.count)
+        }
     }
 
     private func connectClient(_ path: String) throws -> Int32 {
@@ -215,6 +222,37 @@ final class SocketManagerSafetyTests: XCTestCase {
         XCTAssertEqual(try readData(from: pipeline, count: count * 6, deadline: .now.advanced(by: .seconds(1))).count,
                        count * 6)
         XCTAssertTrue(delegate.disconnected.isEmpty)
+    }
+
+    /// 完成した要求が残る間は要求の合間の処理を実行せず、無くなった後に1回のみ実行する
+    func testIdleWorkRunsOnlyAfterEveryBufferedRequest() throws {
+        let root = try TestTempRoot.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("test.sock").path
+        let manager = SocketManager(socketPath: path)
+        try manager.setupSocket()
+        defer { manager.closeSocket() }
+        let delegate = Delegate()
+        delegate.response = Data()
+        manager.delegate = delegate
+        let client = try connectClient(path)
+        defer { close(client) }
+        manager.handleNewConnection()
+        let server = try XCTUnwrap(delegate.connected.last)
+        XCTAssertEqual(manager.pollTimeoutMs, 1000)
+        let count = SocketManager.maxFramesPerTurn + 1
+        try writeData(to: client, data: Data(repeating: 0, count: count * 4), deadline: .now.advanced(by: .seconds(1)))
+        delegate.hasIdleWork = true
+        manager.handleClientData(server)
+        XCTAssertEqual(delegate.received.count, count - 1)
+        manager.runIdleWorkIfNoRequestIsPending()
+        XCTAssertEqual(delegate.idleRuns, [])
+        manager.drainBufferedClientData()
+        XCTAssertEqual(manager.pollTimeoutMs, 0)
+        manager.runIdleWorkIfNoRequestIsPending()
+        manager.runIdleWorkIfNoRequestIsPending()
+        XCTAssertEqual(delegate.idleRuns, [count])
+        XCTAssertEqual(manager.pollTimeoutMs, 1000)
     }
 
     func testPartialTailDeadlineStartsBeforeDispatchAndSurvivesBufferConsumption() throws {

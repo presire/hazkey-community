@@ -401,6 +401,10 @@ struct CheckboxDefaults {
     static constexpr bool ZENZAI_CPU_TILED_MATMUL = false;
     /** @brief ZenzaiのGPUスリープ防止を使用しない既定値 */
     static constexpr bool ZENZAI_GPU_KEEPALIVE = false;
+    /** @brief Nagamochiの訂正履歴を使用する既定値 */
+    static constexpr bool NAGAMOCHI_CORRECTION_HISTORY = true;
+    /** @brief Nagamochiでユーザ辞書の語を履歴に加える既定値 */
+    static constexpr bool NAGAMOCHI_USER_DICTIONARY_HISTORY = true;
     /** @brief Zenzaiのカスタム重みを使用しない既定値 */
     static constexpr bool USE_ZENZAI_CUSTOM_WEIGHT = false;
     /** @brief 半角カタカナ変換を使用しない既定値 */

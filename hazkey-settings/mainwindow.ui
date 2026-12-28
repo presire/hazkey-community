@@ -2448,7 +2448,47 @@ Always enabled when the GGML_VK_KEEPALIVE environment variable is set to a posit
                 <item row="15" column="1">
                  <widget class="QKeySequenceEdit" name="zenzaiToggleHotkey"/>
                </item>
-                <item row="16" column="0" colspan="2">
+                <item row="16" column="0">
+                 <widget class="QLabel" name="nagamochiCorrectionHistoryLabel">
+                  <property name="text">
+                   <string>Use Nagamochi correction history</string>
+                  </property>
+                  <property name="toolTip">
+                   <string>Records conversions committed after choosing another candidate, and uses them when the same reading is converted again.
+Works only with Nagamochi models, and follows the input history settings.
+Turning it off keeps the saved history.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="16" column="1">
+                 <widget class="QCheckBox" name="nagamochiCorrectionHistory">
+                  <property name="toolTip">
+                   <string>Records conversions committed after choosing another candidate, and uses them when the same reading is converted again.
+Works only with Nagamochi models, and follows the input history settings.
+Turning it off keeps the saved history.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="17" column="0">
+                 <widget class="QLabel" name="nagamochiUserDictionaryHistoryLabel">
+                  <property name="text">
+                   <string>Add user dictionary words to the history with Nagamochi</string>
+                  </property>
+                  <property name="toolTip">
+                   <string>Passes user dictionary words contained in the input to the model as history when converting.
+Works only with Nagamochi models, and only while input history is used.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="17" column="1">
+                 <widget class="QCheckBox" name="nagamochiUserDictionaryHistory">
+                  <property name="toolTip">
+                   <string>Passes user dictionary words contained in the input to the model as history when converting.
+Works only with Nagamochi models, and only while input history is used.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="18" column="0" colspan="2">
                 <widget class="QPushButton" name="manageZenzaiModels">
                 <property name="text">
                  <string>Manage neural conversion models</string>

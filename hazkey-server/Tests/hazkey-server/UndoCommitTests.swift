@@ -142,111 +142,130 @@ final class UndoCommitTests: XCTestCase {
         XCTAssertEqual(state.undoLastCommit(expectedCommittedText: word, restoreLiveConversion: false).status, .failed)
     }
 
-    /// 照合表は、同じ読みの長さの先頭候補と表記が違う変換エンジンの候補だけを記録対象にする
-    func testNagamochiCorrectionLookupMatchesTopOfSameReadingLength() throws {
-        func candidate(_ text: String, _ ruby: String) -> Candidate {
-            Candidate(
-                text: text, value: 0, composingCount: .surfaceCount(ruby.count), lastMid: MIDData.一般.mid,
-                data: [.init(word: text, ruby: ruby, cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: 0)])
-        }
-        let lookup = NagamochiCorrectionLookup(
-            mainResults: [candidate("漢字", "カンジ"), candidate("感じ", "カンジ"), candidate("缶", "カン")],
-            zenzaiMode: .off, modelURL: URL(fileURLWithPath: "/model.gguf"), configRevision: 0)
-
-        XCTAssertEqual(lookup.request(for: candidate("感じ", "カンジ"))?.replaced.text, "漢字")
-        // 先頭候補そのもの、読みの長さごとの先頭、変換エンジンが返していない候補は記録しない
-        XCTAssertNil(lookup.request(for: candidate("漢字", "カンジ")))
-        XCTAssertNil(lookup.request(for: candidate("缶", "カン")))
-        XCTAssertNil(lookup.request(for: candidate("幹事", "カンジ")))
+    private func makeRecordingState() throws -> (HazkeySharedResources, HazkeyServerState, NagamochiRecorderStub) {
+        let shared = makeShared()
+        let stub = try NagamochiRecorderStub(shared, directory: XCTUnwrap(tempRoot))
+        return (shared, HazkeyServerState(shared: shared), stub)
     }
 
-    /// ユーザ辞書由来の候補と誤字訂正の候補は、照合表にあっても訂正として記録しない
-    ///
-    /// 置き換え前は変換エンジンの結果から取るため、表示から間引かれた先頭候補でも使える
+    /// 「かんじ」を変換して、指定した候補を先頭候補「漢字」のある状態で確定する
+    private func commitKanji(
+        _ entry: DisplayedCandidate, kind: Hazkey_Commands_CommitKind, word: String,
+        in state: HazkeyServerState, stub: NagamochiRecorderStub,
+        request: (input: ComposingText, options: ConvertRequestOptions)? = nil
+    ) throws {
+        // 実辞書の順位に左右されないよう、変換せずに入力して候補を差し替える
+        stub.setZenzaiEnabled(true)
+        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+        for character in "かんじ" { XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success) }
+        state.currentCandidateList = [entry]
+        state.nagamochiTopCandidates = ["カンジ": syntheticCandidate("漢字", "カンジ", count: 3)]
+        state.nagamochiCandidateRequest = request
+        XCTAssertEqual(state.commitComposition(kind: kind, candidateIndex: 0, committedText: word).status, .success)
+    }
+
+    /// 先頭以外を選んだ確定のみを訂正として記録し、先頭候補の選択とライブ変換表示の確定は記録しない
+    func testOnlyExplicitSelectionOfNonTopCandidateIsRecorded() throws {
+        let (_, state, stub) = try makeRecordingState()
+        defer { state.close() }
+        let other = syntheticCandidate("感じ", "カンジ", count: 3)
+
+        try commitKanji(.fromConverter(other), kind: .commitCandidate, word: "感じ", in: state, stub: stub)
+        try commitKanji(
+            .fromConverter(syntheticCandidate("漢字", "カンジ", count: 3)), kind: .commitCandidate, word: "漢字",
+            in: state, stub: stub)
+        try commitKanji(.fromConverter(other), kind: .commitLive, word: "感じ", in: state, stub: stub)
+        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+
+        XCTAssertEqual(stub.records, [["訂正:カンジ>感じ"]])
+    }
+
+    /// ユーザ辞書と誤字訂正の候補は訂正として記録しない
     func testUserDictionaryAndTypoCandidatesAreNotRecordedAsCorrections() throws {
-        let shared = makeShared()
-        let state = HazkeyServerState(shared: shared)
+        let (_, state, stub) = try makeRecordingState()
         defer { state.close() }
 
-        func candidate(_ text: String, metadata: DicdataElementMetadata = .empty) -> Candidate {
-            Candidate(
-                text: text, value: 0, composingCount: .surfaceCount(3), lastMid: MIDData.一般.mid,
-                data: [.init(word: text, ruby: "カンジ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: 0,
-                             metadata: metadata)])
+        try commitKanji(
+            .fromConverter(syntheticCandidate("患児", "カンジ", count: 3, metadata: .isFromUserDictionary)),
+            kind: .commitCandidate, word: "患児", in: state, stub: stub)
+        try commitKanji(
+            .fromTypoCorrection(
+                candidate: syntheticCandidate("感じ", "カンジ", count: 3), correctedReading: "かんじ",
+                originalPrefixCount: 3),
+            kind: .commitCandidate, word: "感じ", in: state, stub: stub)
+        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+
+        XCTAssertTrue(stub.batches.isEmpty)
+    }
+
+    /// 日付等の特殊変換が作った表記は、変換エンジンの候補でも記録しない
+    func testSpecialConversionSurfaceIsNotRecorded() throws {
+        struct FixedProvider: SpecialCandidateProvider {
+            func provideCandidates(
+                converter: KanaKanjiConverter, inputData: ComposingText, options: ConvertRequestOptions
+            ) -> [Candidate] {
+                [syntheticCandidate("感じ", "カンジ", count: 3)]
+            }
         }
-        let top = candidate("漢字")
-        let userDictionary = candidate("患児", metadata: .isFromUserDictionary)
-        let typo = candidate("感じ")
-        let other = candidate("幹事")
-        // 予測候補との重複で先頭候補 (漢字) が表示から間引かれた状態
-        let cases: [(index: Int, word: String, replaced: String?)] = [(0, "患児", nil), (1, "感じ", nil), (2, "幹事", "漢字")]
-        for (index, word, replaced) in cases {
-            _ = try typeAndConvert("かんじ", in: state)
-            state.currentCandidateList = [
-                .fromConverter(userDictionary),
-                .fromTypoCorrection(candidate: typo, correctedReading: "かんじ", originalPrefixCount: 3),
-                .fromConverter(other),
-            ]
-            state.nagamochiCorrectionLookup = NagamochiCorrectionLookup(
-                mainResults: [top, userDictionary, typo, other], zenzaiMode: .off,
-                modelURL: URL(fileURLWithPath: "/model.gguf"), configRevision: shared.serverConfig.configRevision)
-            XCTAssertEqual(
-                state.commitComposition(kind: .commitCandidate, candidateIndex: index, committedText: word).status,
-                .success)
-            XCTAssertNotNil(state.pendingCommit?.learningAction)
-            XCTAssertEqual(state.pendingCommit?.learningAction?.correction?.replaced.text, replaced)
-            state.discardPendingCommit()
+        let (shared, state, stub) = try makeRecordingState()
+        defer { state.close() }
+        var options = shared.serverConfig.genBaseConvertRequestOptions()
+        options.specialCandidateProviders = [FixedProvider()]
+
+        for (surface, expected) in [("感じ", 0), ("幹事", 1)] {
+            try commitKanji(
+                .fromConverter(syntheticCandidate(surface, "カンジ", count: 3)), kind: .commitCandidate, word: surface,
+                in: state, stub: stub, request: (ComposingText(), options))
+            XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+            XCTAssertEqual(stub.batches.count, expected, surface)
         }
     }
 
-    /// 選び直した全確定の訂正は保留中の学習と一緒に持ち、確定取消と破棄では記録せずに消える
-    ///
-    /// ライブ変換表示の確定は訂正として扱わない
-    func testUndoAndDiscardDropPendingNagamochiCorrection() throws {
-        let shared = makeShared()
-        let state = HazkeyServerState(shared: shared)
+    /// 確定取消と破棄は、保留中の全確定の部分のみを捨てる
+    func testUndoAndDiscardDropPendingNagamochiPart() throws {
+        let (_, state, stub) = try makeRecordingState()
+        defer { state.close() }
+        let other = syntheticCandidate("感じ", "カンジ", count: 3)
+
+        try commitKanji(.fromConverter(other), kind: .commitCandidate, word: "感じ", in: state, stub: stub)
+        XCTAssertEqual(state.undoLastCommit(expectedCommittedText: "感じ", restoreLiveConversion: false).status, .success)
+        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+        try commitKanji(.fromConverter(other), kind: .commitCandidate, word: "感じ", in: state, stub: stub)
+        state.discardPendingCommit()
+        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+
+        XCTAssertTrue(stub.batches.isEmpty)
+    }
+
+    /// 部分確定の後の全確定を取り消しても、部分確定の内容は残り、再確定と合わせて一度のみ記録する
+    func testPartialCommitAndRecommitAfterUndoAreRecordedOnce() throws {
+        let (_, state, stub) = try makeRecordingState()
         defer { state.close() }
 
-        for finish in ["undo", "discard", "live"] {
-            let cands = try typeAndConvert("かんじ", in: state)
-            let converterCandidates = (state.currentCandidateList ?? []).compactMap { displayed -> Candidate? in
-                if case .fromConverter(let candidate) = displayed { return candidate }
-                return nil
-            }
-            let top = try XCTUnwrap(converterCandidates.first)
-            // 実モデル無しでは照合表が作られないため、変換エンジンの候補から作って設定する
-            state.nagamochiCorrectionLookup = NagamochiCorrectionLookup(
-                mainResults: converterCandidates, zenzaiMode: .off, modelURL: URL(fileURLWithPath: "/model.gguf"),
-                configRevision: shared.serverConfig.configRevision)
-            let index = try XCTUnwrap(cands.candidates.indices.first { i in
-                cands.candidates[i].subHiragana.isEmpty && cands.candidates[i].text != top.text
-                    && converterCandidates.contains { $0.text == cands.candidates[i].text }
-            })
-            let word = cands.candidates[index].text
-            if finish == "live" {
-                // ライブ変換表示の確定は選び直しではないため記録しない
-                XCTAssertEqual(
-                    state.commitComposition(kind: .commitLive, candidateIndex: index, committedText: word).status,
-                    .success)
-                XCTAssertNotNil(state.pendingCommit?.learningAction)
-                XCTAssertNil(state.pendingCommit?.learningAction?.correction)
-                state.discardPendingCommit()
-                continue
-            }
+        func commitRemaining(_ surface: String) {
+            stub.setZenzaiEnabled(false)
+            XCTAssertEqual(state.getCandidates(is_suggest: false).status, .success)
+            state.currentCandidateList = [.fromConverter(syntheticCandidate(surface, "イイテンキ", count: 5))]
+            stub.setZenzaiEnabled(true)
             XCTAssertEqual(
-                state.commitComposition(kind: .commitCandidate, candidateIndex: index, committedText: word).status,
+                state.commitComposition(kind: .commitCandidate, candidateIndex: 0, committedText: surface).status,
                 .success)
-            XCTAssertEqual(state.pendingCommit?.learningAction?.correction?.replaced.text, top.text)
-
-            if finish == "undo" {
-                XCTAssertEqual(
-                    state.undoLastCommit(expectedCommittedText: word, restoreLiveConversion: false).status, .success)
-            } else {
-                state.discardPendingCommit()
-            }
-            XCTAssertNil(state.pendingCommit)
-            XCTAssertNil(state.nagamochiCorrectionLookup)
         }
+
+        _ = try typeAndConvert("きょうはいいてんき", in: state)
+        state.currentCandidateList = [.fromConverter(syntheticCandidate("京は", "キョウハ", count: 4))]
+        state.nagamochiTopCandidates = ["キョウハ": syntheticCandidate("今日は", "キョウハ", count: 4)]
+        stub.setZenzaiEnabled(true)
+        XCTAssertEqual(
+            state.commitComposition(kind: .commitCandidate, candidateIndex: 0, committedText: "京は").status, .success)
+        commitRemaining("いい転機")
+        XCTAssertEqual(
+            state.undoLastCommit(expectedCommittedText: "いい転機", restoreLiveConversion: false).status, .success)
+        commitRemaining("いい天気")
+        XCTAssertTrue(stub.batches.isEmpty)
+        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+
+        XCTAssertEqual(stub.records, [["訂正:きょうはいいてんき>京はいい天気"]])
     }
 
     func testPartialCommitThenFullCommitUndoRestoresOnlyRemainingReading() throws {
@@ -392,6 +411,8 @@ final class UndoCommitTests: XCTestCase {
         func socketManager(_ manager: SocketManager, canReclaimIdleClient clientFd: Int32) -> Bool {
             server.socketManager(manager, canReclaimIdleClient: clientFd)
         }
+        var hasIdleWork: Bool { server.hasIdleWork }
+        func socketManagerDidBecomeIdle() { server.socketManagerDidBecomeIdle() }
     }
 
     func testOtherClientDisconnectOnRealSocketsPreservesPendingCommitUndo() throws {
@@ -474,6 +495,14 @@ final class UndoCommitTests: XCTestCase {
         XCTAssertEqual(state.commitComposition(kind: .unspecified, candidateIndex: -1, committedText: "x").status, .failed)
         XCTAssertEqual(state.commitComposition(kind: .commitRaw, candidateIndex: -1, committedText: "").status, .failed)
         XCTAssertEqual(state.commitComposition(kind: .commitCandidate, candidateIndex: 99, committedText: word).status, .failed)
+        XCTAssertEqual(state.deleteCandidateLearningData(candidateIndex: 99).status, .failed)
+        // 空の一括削除と、学習メモリを照会できない一括削除も旧保留を解決しない
+        XCTAssertEqual(try shared.forgetLearningSurfaces([]), 0)
+        XCTAssertEqual(try shared.forgetLearningEntries([]), 0)
+        shared.learningSurfaceKeyLookup = { _ in throw CocoaError(.fileReadUnknown) }
+        XCTAssertThrowsError(try shared.forgetLearningSurfaces([(reading: "テンキ", word: word)]))
+        XCTAssertThrowsError(try shared.forgetLearningEntries([(reading: "テンキ", word: word, lcid: 0, rcid: 0)]))
+        shared.learningSurfaceKeyLookup = nil
         // 元の保留はそのまま確定取消できる
         XCTAssertEqual(state.undoLastCommit(expectedCommittedText: word, restoreLiveConversion: false).status, .success)
     }

@@ -956,6 +956,36 @@ GPUを起こし続けるため、待機時の消費電力が増えます。
     </message>
     <message>
         <location filename="mainwindow.ui" line="2454"/>
+        <source>Use Nagamochi correction history</source>
+        <translation>Nagamochiの訂正履歴を使用</translation>
+    </message>
+    <message>
+        <location filename="mainwindow.ui" line="2457"/>
+        <location filename="mainwindow.ui" line="2466"/>
+        <location filename="mainwindow.cpp" line="914"/>
+        <source>Records conversions committed after choosing another candidate, and uses them when the same reading is converted again.
+Works only with Nagamochi models, and follows the input history settings.
+Turning it off keeps the saved history.</source>
+        <translation>候補を選び直して確定した変換を記録し、同じ読みを次に変換する時に使用します
+Nagamochiのモデルのみで働き、入力履歴の設定にも従います
+無効にしても保存済みの履歴は消しません</translation>
+    </message>
+    <message>
+        <location filename="mainwindow.ui" line="2475"/>
+        <source>Add user dictionary words to the history with Nagamochi</source>
+        <translation>Nagamochiでユーザ辞書の語を履歴に加える</translation>
+    </message>
+    <message>
+        <location filename="mainwindow.ui" line="2478"/>
+        <location filename="mainwindow.ui" line="2486"/>
+        <location filename="mainwindow.cpp" line="923"/>
+        <source>Passes user dictionary words contained in the input to the model as history when converting.
+Works only with Nagamochi models, and only while input history is used.</source>
+        <translation>入力に含まれるユーザ辞書の語を、モデルへ履歴として渡して評価します
+Nagamochiのモデルのみで働き、入力履歴を使用する時のみ働きます</translation>
+    </message>
+    <message>
+        <location filename="mainwindow.ui" line="2454"/>
         <location filename="mainwindow.cpp" line="2451"/>
         <source>Manage neural conversion models</source>
         <translation>ニューラル変換モデルの管理</translation>
@@ -1207,24 +1237,12 @@ zenz-v3.2-smallより軽く、精度は低めです</translation>
     <message>
         <location filename="zenzai_models.cpp" line="645"/>
         <location filename="zenzai_models.cpp" line="654"/>
-        <source>Nagamochi v1 (RWKV-7) Stage 1.
-Recommended among the Nagamochi models.
-Trained on the same data as zenz.</source>
-        <translation>Nagamochi v1 (RWKV-7) Stage 1
-Nagamochiの中での推奨モデルです
-zenzと同じデータで学習したモデルです</translation>
-    </message>
-    <message>
-        <location filename="zenzai_models.cpp" line="683"/>
-        <location filename="zenzai_models.cpp" line="693"/>
         <source>Nagamochi v1 (RWKV-7) Stage 2.
 Extra training with input history and corrections.
-Less accurate than Stage 1 without context.
-Records and uses correction history while input history is enabled.</source>
+Records corrected conversions and uses them for similar input while input history is enabled.</source>
         <translation>Nagamochi v1 (RWKV-7) Stage 2
-入力履歴と訂正を使った追加学習モデルです
-文脈がない変換ではStage 1より精度が下がります
-入力履歴の学習が有効なときは、訂正履歴を記録して使います</translation>
+入力履歴と訂正を使用した追加学習モデルです
+入力履歴が有効な時は、訂正した変換を記録して似た入力に使用します</translation>
     </message>
     <message>
         <location filename="mainwindow.cpp" line="1465"/>

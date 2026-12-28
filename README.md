@@ -141,8 +141,8 @@ Hazkey Communityで追加された独自の機能・改善の概要です。
 
 | 機能 | 概要 |
 |:---|:---|
-| **ニューラル変換設定の拡充** | プロファイル指定、カスタムGGUFモデル、モデル管理GUI、右文脈、アラインメント区切り等 |
-| **複数モデルに対応 (zenz / Nagamochi / jinen-v2)** | 標準のzenz系列に加え、Qwen3ベースのjinen-v2 (small / xsmall) とRWKV-7ベースのNagamochi (Stage1 / Stage2) に対応 |
+| **ニューラル変換設定の拡充** | プロファイル指定、カスタムGGUFモデル、モデル管理GUI、右文脈、アラインメント区切り、Nagamochiの訂正履歴等 |
+| **複数モデルに対応 (zenz / Nagamochi / jinen-v2)** | 標準のzenz系列に加え、Qwen3ベースのjinen-v2 (small / xsmall) とRWKV-7ベースのNagamochi (Stage2) に対応 |
 | **事前ウォームアップ** | サーバ起動時・設定適用後にモデルを事前ロードし、初回入力の待ち時間を解消 |
 | **GPUのスリープ防止** | スリープするGPUを一定間隔で起こし、打鍵し始めの最初の変換のカクつきを防ぐ<br>(デフォルトはOFF) |
 
@@ -443,15 +443,16 @@ Zenzai / jinen-v2 / Nagamochiのモデル選択・有効化手順・Vulkanドラ
 ### Nagamochiモデル
 
 Nagamochiは、[Miwa-Keita](https://huggingface.co/Miwa-Keita)氏が公開する**RWKV-7**ベースの日本語変換モデルです。  
-設定画面の[AI]タブにある[ニューラル変換モデルの管理]から、Stage1とStage2 (約79[MB]) をダウンロードして使用できます。  
+設定画面の[AI]タブにある[ニューラル変換モデルの管理]から、Stage2 (約79[MB]) をダウンロードして使用できます。  
 
 - **使い方はzenzと同じ**  
   入力形式はzenz-v3と同様に、話題・文体・好みの条件付け、右文脈、アラインメント区切りに対応します。  
-- **訂正履歴を記録して使用する**  
-  入力履歴の学習が有効な時は、変換候補を選び直して確定した記録をモデルの内部状態として保存し、次に同じ読みを変換する時に使用します。  
-  保存量はモデルごとに最大256件 (1件あたり約2.4[MB]) で、[すべての入力履歴を削除]で消去できます。  
+- **訂正履歴を使用する**  
+  学習が有効な時は、変換候補を選び直して確定した内容を記録し、同じ読みの語を含む変換の時に使用します。  
+  [AI]タブの[Nagamochiの訂正履歴を使用]と[Nagamochiでユーザ辞書の語を履歴に加える]で切り替えられます。どちらもデフォルトはONです。  
+  保存量はモデルごとに最大256件 (1件あたり約0.34[MB]) で、[すべての入力履歴を削除]で消去できます。  
 - **選び方**  
-  現在、Nagamochiを使用する場合は、文脈なしの変換で精度が高い**nagamochi-v1-stage1**を推奨します。  
+  モデルの一覧から選べるNagamochiは、**nagamochi-v1-stage2**のみです。  
   全体の推奨は、精度と速度の両面から**zenz-v3.2-small**のままです。  
   (Nagamochiはライブ変換での1文字ごとの変換に約2倍の時間が掛かります)  
 
@@ -579,7 +580,7 @@ python3 hazkey-server/benchmark/neural_benchmark.py cpu-decode --bench build/bin
 | [ensan-hcl/azooKey](https://github.com/ensan-hcl/azooKey) | 動詞活用エンジンの移植元 |
 | [Miwa-Keita/zenz-v3.2-small-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf) / [zenz-v3.2-xsmall-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.2-xsmall-gguf) / [zenz-v3.1-small-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf) / [zenz-v3.5-xsmall-gguf](https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf) | ニューラル変換モデル (GGUF、zenz系) |
 | [togatogah/jinen-v2-small.gguf](https://huggingface.co/togatogah/jinen-v2-small.gguf) / [jinen-v2-xsmall.gguf](https://huggingface.co/togatogah/jinen-v2-xsmall.gguf) | ニューラル変換モデル (GGUF、Qwen3ベース、CC-BY-SA-4.0) |
-| [Miwa-Keita/nagamochi-v1-stage1-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage1-gguf) / [nagamochi-v1-stage2-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf) | ニューラル変換モデル (GGUF、RWKV-7ベース、Apache-2.0。トークナイザはCC-BY-SA-4.0) |
+| [Miwa-Keita/nagamochi-v1-stage2-gguf](https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf) | ニューラル変換モデル (GGUF、RWKV-7ベース、Apache-2.0。トークナイザはCC-BY-SA-4.0) |
 | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | Zenzaiの推論バックエンド |
 | [fcitx/fcitx5](https://github.com/fcitx/fcitx5) | インプットメソッドフレームワーク (Fcitx 5フロントエンド) |
 | [ibus/ibus](https://github.com/ibus/ibus) | インプットメソッドフレームワーク (IBusフロントエンド) |

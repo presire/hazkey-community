@@ -104,7 +104,7 @@ struct ZenzaiModelFamily {
  * @brief アプリケーションが提供する固定Zenzaiモデル系列カタログを返す
  *
  * @details 先頭4件は単一バリアントのzenz系列 (2件目がzenz-v3.5-xsmall)、
- *          続く2件はjinen-v2 small/xsmall系列、末尾2件はNagamochi v1 Stage 1/2系列である
+ *          続く2件はjinen-v2 small/xsmall系列、末尾1件はNagamochi v1 Stage 2系列である
  *          返される参照はプロセス内で保持される固定値で、モデルのダウンロード状態を反映して変更されない
  *
  * @return 固定系列カタログへの読み取り専用参照
@@ -134,6 +134,19 @@ const ZenzaiModelOption* findZenzaiModelByKey(const QString& key);
  * @return 一致した系列へのポインタ、またはnullptr
  */
 const ZenzaiModelFamily* findZenzaiFamilyByKey(const QString& key);
+
+/**
+ * @brief 指定モデルがNagamochi (RWKV-7) かどうかを返す
+ *
+ * @details カタログに登録された系列は系列キーで判定する
+ *          それ以外はGGUFの[general.architecture]が"rwkv7"かで判定する
+ *          パスとして読めない値は管理ディレクトリのモデルキーとして扱うため、カタログから外したモデルが有効な場合も判定できる
+ *          空文字列 (有効なモデルが未確定) はfalseを返す
+ *
+ * @param modelKeyOrPath モデルキー、または、モデルファイルのパス
+ * @return Nagamochiの場合はtrue
+ */
+bool zenzaiModelIsNagamochi(const QString& modelKeyOrPath);
 
 /**
  * @brief 指定モデルの話題/文体/好みの条件付け対応可否を返す

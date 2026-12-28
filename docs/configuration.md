@@ -15,6 +15,7 @@ Hazkey Communityが使用するファイルの場所と、サーバ起動時に�
 | **ユーザ辞書** | `$XDG_CONFIG_HOME/hazkey-community/user_dictionary.tsv` |
 | **ニューラル変換モデル** | `$XDG_DATA_HOME/hazkey-community/zenzai/`<br>(デフォルト：`~/.local/share/hazkey-community/zenzai/`) |
 | **学習データ (入力履歴)** | `$XDG_STATE_HOME/hazkey-community/`配下<br>(デフォルト：`~/.local/state/hazkey-community/`) |
+| **Nagamochiの訂正履歴** | 学習データ (入力履歴) と同じディレクトリの`nagamochi-history-v2/`<br>(通常は、`~/.local/state/hazkey-community/memory/nagamochi-history-v2/`) |
 | **サーバソケット** | `$XDG_RUNTIME_DIR/hazkey-community-server.<uid>.sock` |
 
 <br>

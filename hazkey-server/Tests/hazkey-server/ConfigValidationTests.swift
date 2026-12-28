@@ -40,6 +40,8 @@ final class ConfigValidationTests: XCTestCase {
         XCTAssertFalse(normalized.zenzaiGpuKeepalive)
         XCTAssertTrue(normalized.hasZenzaiGpuKeepaliveSeconds)
         XCTAssertEqual(normalized.zenzaiGpuKeepaliveSeconds, 3)
+        XCTAssertTrue(normalized.nagamochiCorrectionHistory)
+        XCTAssertTrue(normalized.nagamochiUserDictionaryHistory)
     }
 
     /// 半角かな候補のconverterオプションは明示的なプロファイル設定を保持する

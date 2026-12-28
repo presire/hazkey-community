@@ -27,6 +27,8 @@ final class SocketManagerClientLimitTests: HazkeyTestCase {
         func socketManager(_ manager: SocketManager, canReclaimIdleClient clientFd: Int32) -> Bool {
             !composing.contains(clientFd)
         }
+        var hasIdleWork: Bool { false }
+        func socketManagerDidBecomeIdle() {}
     }
 
     private var manager: SocketManager?

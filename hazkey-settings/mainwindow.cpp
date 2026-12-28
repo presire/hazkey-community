@@ -307,6 +307,9 @@ QString MainWindow::uiStateKey() const {
     state.insert("zenzaiAlignmentSeparator", ui_->zenzaiAlignmentSeparator->isChecked());
     state.insert("zenzaiCpuTiledMatmul", ui_->zenzaiCpuTiledMatmul->isChecked());
     state.insert("zenzaiGpuKeepalive", ui_->zenzaiGpuKeepalive->isChecked());
+    state.insert("nagamochiCorrectionHistory", ui_->nagamochiCorrectionHistory->isChecked());
+    state.insert("nagamochiUserDictionaryHistory",
+                 ui_->nagamochiUserDictionaryHistory->isChecked());
     state.insert("useZenzaiCustomWeight", ui_->useZenzaiCustomWeight->isChecked());
     state.insert("useUserDict", ui_->useUserDict->isChecked());
     state.insert("halfwidthKatakanaConversion", ui_->halfwidthKatakanaConversion->isChecked());
@@ -516,6 +519,10 @@ void MainWindow::connectSignals() {
                 updateGpuKeepaliveUi();
                 recomputeDirtyState();
             });
+    connect(ui_->nagamochiCorrectionHistory, &QCheckBox::toggled, this,
+            [this](bool) { recomputeDirtyState(); });
+    connect(ui_->nagamochiUserDictionaryHistory, &QCheckBox::toggled, this,
+            [this](bool) { recomputeDirtyState(); });
     connect(ui_->halfwidthKatakanaConversion, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->extendedEmojiConversion, &QCheckBox::toggled, this,
@@ -677,6 +684,10 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->browseZenzaiWeightPath->setEnabled(false);
         ui_->zenzaiBackendDevice->setEnabled(false);
         ui_->zenzaiToggleHotkey->setEnabled(false);
+        ui_->nagamochiCorrectionHistory->setVisible(false);
+        ui_->nagamochiCorrectionHistoryLabel->setVisible(false);
+        ui_->nagamochiUserDictionaryHistory->setVisible(false);
+        ui_->nagamochiUserDictionaryHistoryLabel->setVisible(false);
         ui_->manageZenzaiModels->setEnabled(false);
         ui_->manageZenzaiModels->setVisible(false);
 
@@ -707,6 +718,10 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->browseZenzaiWeightPath->setEnabled(false);
         ui_->zenzaiBackendDevice->setEnabled(false);
         ui_->zenzaiToggleHotkey->setEnabled(false);
+        ui_->nagamochiCorrectionHistory->setVisible(false);
+        ui_->nagamochiCorrectionHistoryLabel->setVisible(false);
+        ui_->nagamochiUserDictionaryHistory->setVisible(false);
+        ui_->nagamochiUserDictionaryHistoryLabel->setVisible(false);
         ui_->manageZenzaiModels->setEnabled(true);
         ui_->manageZenzaiModels->setVisible(false);
 
@@ -886,6 +901,15 @@ void MainWindow::updateRightContextUi() {
     ui_->zenzaiAlignmentSeparatorLabel->setEnabled(separatorSupported);
     ui_->zenzaiAlignmentSeparator->setToolTip(separatorTip);
     ui_->zenzaiAlignmentSeparatorLabel->setToolTip(separatorTip);
+
+    // 訂正履歴とユーザ辞書の語の履歴はNagamochiのみで働くため、他のモデルでは表示しない
+    // チェック状態は変更しない
+    const bool nagamochi = zenzaiModelIsNagamochi(
+        useCustomWeight ? customPath : ZenzaiModelManager::getActiveModelKey());
+    ui_->nagamochiCorrectionHistory->setVisible(nagamochi);
+    ui_->nagamochiCorrectionHistoryLabel->setVisible(nagamochi);
+    ui_->nagamochiUserDictionaryHistory->setVisible(nagamochi);
+    ui_->nagamochiUserDictionaryHistoryLabel->setVisible(nagamochi);
 }
 
 void MainWindow::updateGpuKeepaliveUi() {
@@ -1053,6 +1077,17 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     SET_CHECKBOX(ui_->zenzaiGpuKeepalive,
                  currentProfile_->zenzai_gpu_keepalive(),
                  ConfigDefs::CheckboxDefaults::ZENZAI_GPU_KEEPALIVE);
+    // Nagamochiの2項目は、フィールドが無い場合は既定のONとする
+    SET_CHECKBOX(ui_->nagamochiCorrectionHistory,
+                 currentProfile_->has_nagamochi_correction_history()
+                     ? currentProfile_->nagamochi_correction_history()
+                     : ConfigDefs::CheckboxDefaults::NAGAMOCHI_CORRECTION_HISTORY,
+                 ConfigDefs::CheckboxDefaults::NAGAMOCHI_CORRECTION_HISTORY);
+    SET_CHECKBOX(ui_->nagamochiUserDictionaryHistory,
+                 currentProfile_->has_nagamochi_user_dictionary_history()
+                     ? currentProfile_->nagamochi_user_dictionary_history()
+                     : ConfigDefs::CheckboxDefaults::NAGAMOCHI_USER_DICTIONARY_HISTORY,
+                 ConfigDefs::CheckboxDefaults::NAGAMOCHI_USER_DICTIONARY_HISTORY);
     SET_CHECKBOX(ui_->useZenzaiCustomWeight,
                  currentProfile_->use_zenzai_custom_weight(),
                  ConfigDefs::CheckboxDefaults::USE_ZENZAI_CUSTOM_WEIGHT);
@@ -1297,6 +1332,10 @@ bool MainWindow::saveCurrentConfig() {
         GET_CHECKBOX_BOOL(ui_->zenzaiCpuTiledMatmul));
     currentProfile_->set_zenzai_gpu_keepalive(
         GET_CHECKBOX_BOOL(ui_->zenzaiGpuKeepalive));
+    currentProfile_->set_nagamochi_correction_history(
+        GET_CHECKBOX_BOOL(ui_->nagamochiCorrectionHistory));
+    currentProfile_->set_nagamochi_user_dictionary_history(
+        GET_CHECKBOX_BOOL(ui_->nagamochiUserDictionaryHistory));
     currentProfile_->set_use_zenzai_custom_weight(
         GET_CHECKBOX_BOOL(ui_->useZenzaiCustomWeight));
     currentProfile_->set_use_user_dictionary(GET_CHECKBOX_BOOL(ui_->useUserDict));

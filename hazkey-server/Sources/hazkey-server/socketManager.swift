@@ -36,6 +36,12 @@ protocol SocketManagerDelegate: AnyObject {
     ///   - clientFd: 回収候補のクライアントfd
     /// - Returns: 閉じてよい場合はtrue
     func socketManager(_ manager: SocketManager, canReclaimIdleClient clientFd: Int32) -> Bool
+    /// 要求が無い間に実行する処理が残っているかどうか
+    var hasIdleWork: Bool { get }
+    /// 処理待ちの要求が無いことを通知する
+    ///
+    /// [hasIdleWork]がtrueの間は[poll]が待機しないため、呼び出しごとに残っている処理を進めるか破棄する
+    func socketManagerDidBecomeIdle()
 }
 
 /// 同時接続クライアントの受入ポリシー
@@ -241,9 +247,11 @@ class SocketManager {
 
     /// 全fdをpollする単一スレッドの主ループを実行する
     ///
-    /// [poll]集合はサーバソケットとパイプ読取端と全クライアントfdであり、完成済みの残件があれば待機0、なければ1000[ms]である
+    /// [poll]集合はサーバソケットとパイプ読取端と全クライアントfdであり、完成済みの残件か要求の合間の処理があれば待機0、なければ1000[ms]である
     ///
     /// [EINTR]とタイムアウトはループを継続する
+    ///
+    /// 届いた要求も完成済みの残件も無い時のみ、要求の合間の処理を実行する
     ///
     /// [POLLIN]または[POLLHUP]のあるパイプはループを抜ける
     ///
@@ -280,7 +288,7 @@ class SocketManager {
             }
 
             if pollRes == 0 {
-                // タイムアウト
+                runIdleWorkIfNoRequestIsPending()
                 continue
             }
 
@@ -474,20 +482,33 @@ class SocketManager {
         }
     }
 
-    /// 受信バッファの状態に応じた[poll]の待機時間
+    /// 受信バッファと要求の合間の処理の状態に応じた[poll]の待機時間
     ///
-    /// 完成済みの残件があれば待機を省略し、部分フレームだけの場合は追加受信を待ってビジーループを避ける
+    /// 完成済みの残件か要求の合間の処理があれば待機を省略し、部分フレームのみの場合は追加受信を待機してビジーループを避ける
     ///
-    /// - Returns: 完成済みの残件がある場合は0、それ以外は1000[ms]
+    /// - Returns: 完成済みの残件か要求の合間の処理がある場合は0、それ以外は1000[ms]
     var pollTimeoutMs: Int32 {
+        hasBufferedRequest || delegate?.hasIdleWork == true ? 0 : 1000
+    }
+
+    /// 完成済みの要求が受信バッファに残っているかどうか
+    private var hasBufferedRequest: Bool {
         for clientFd in clientFds {
             guard let buffer = receiveBuffers[clientFd], buffer.count >= 4 else { continue }
             let length = buffer.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
             if length <= UInt32(Self.maxMessageSize), buffer.count >= 4 + Int(length) {
-                return 0
+                return true
             }
         }
-        return 1000
+        return false
+    }
+
+    /// 完成済みの要求が残っていない場合のみ、要求の合間の処理を委譲先に実行させる
+    ///
+    /// - Note: pollループを介さずテストが判定を確かめられるよう、internalにしている
+    func runIdleWorkIfNoRequestIsPending() {
+        guard !hasBufferedRequest, let delegate, delegate.hasIdleWork else { return }
+        delegate.socketManagerDidBecomeIdle()
     }
 
     /// 受信バッファ内の部分フレームを特定し、絶対期限を更新する

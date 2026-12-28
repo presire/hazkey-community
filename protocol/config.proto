@@ -282,6 +282,17 @@ message Profile {
     // - Note: フィールドが無い場合は[Shift] + [F5]キー (Shift+F5)、空文字列の場合は無効
     // - Note: 番号140は別の機能で使用する予定のため、使用しない
     optional string unpin_candidate_hotkey = 141;
+
+    // Nagamochiの訂正履歴 (変換候補を選び直した確定の記録) を使用する
+    //
+    // - Note: デフォルトはON。OFFの場合は、記録も使用もしない (保存済みの訂正履歴は消さない)
+    // - Note: Nagamochi (RWKV-7) 以外のモデルでは効果が無い。入力履歴の設定 (use_input_history・stop_store_new_history) にも従う
+    optional bool nagamochi_correction_history = 142;
+
+    // Nagamochiで変換する時に、入力に含まれるユーザ辞書の語を履歴に加えて評価する
+    //
+    // - Note: デフォルトはON。Nagamochi (RWKV-7) 以外のモデルと、入力履歴を使用しない場合は効果が無い
+    optional bool nagamochi_user_dictionary_history = 143;
 }
 
 // リクエスト用メッセージ

@@ -63,6 +63,12 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertEqual(profile.zenzaiGpuKeepaliveSeconds, 3)
         XCTAssertEqual(profile.zenzaiGpuKeepaliveSecondsEffective, 3)
 
+        // 期待: Nagamochiの訂正履歴とユーザ辞書の語の使用は既定で有効になる
+        XCTAssertTrue(profile.hasNagamochiCorrectionHistory)
+        XCTAssertTrue(profile.nagamochiCorrectionHistory)
+        XCTAssertTrue(profile.hasNagamochiUserDictionaryHistory)
+        XCTAssertTrue(profile.nagamochiUserDictionaryHistory)
+
         // 期待: 候補選択の数字キーは選択して確定する
         XCTAssertTrue(profile.hasCandidateDigitKeyAction)
         XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)

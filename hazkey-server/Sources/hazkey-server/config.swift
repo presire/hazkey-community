@@ -212,7 +212,7 @@ class HazkeyServerConfig {
     /// サーバが設定の保存に先立って登録する
     ///
     /// - Note: テストでは任意の処理に差し替えられる
-    var onBeforeSaveConfig: (() -> Void)?
+    var onBeforeSaveConfig: ((Hazkey_Config_Profile?) -> Void)?
 
     /// サーバ設定を初期化する
     ///
@@ -562,6 +562,8 @@ class HazkeyServerConfig {
         newConf.zenzaiCpuTiledMatmul = false
         newConf.zenzaiGpuKeepalive = false
         newConf.zenzaiGpuKeepaliveSeconds = 3
+        newConf.nagamochiCorrectionHistory = true
+        newConf.nagamochiUserDictionaryHistory = true
         newConf.specialConversionMode = Hazkey_Config_Profile.SpecialConversionMode.with {
             $0.commaSeparatedNumber = true
             $0.mailDomain = true
@@ -673,7 +675,7 @@ class HazkeyServerConfig {
         // 未保存の学習データは旧プロファイルに属したまま残す (ディスクとメモリの状態が食い違わない)
         // 再度設定を適用すると、保存が再試行される
         // 確定待ちの学習も保存の対象に含めるため、保存の前に保留中確定を解決する
-        onBeforeSaveConfig?()
+        onBeforeSaveConfig?(normalizedProfiles.first)
         if let state {
             let commitResult = state.saveLearningData()
             guard commitResult.status == .success else {
@@ -1138,6 +1140,12 @@ class HazkeyServerConfig {
         if !normalized.hasZenzaiGpuKeepaliveSeconds {
             normalized.zenzaiGpuKeepaliveSeconds = defaults.zenzaiGpuKeepaliveSeconds
         }
+        if !normalized.hasNagamochiCorrectionHistory {
+            normalized.nagamochiCorrectionHistory = defaults.nagamochiCorrectionHistory
+        }
+        if !normalized.hasNagamochiUserDictionaryHistory {
+            normalized.nagamochiUserDictionaryHistory = defaults.nagamochiUserDictionaryHistory
+        }
 
         try validateEnums(normalized)
         try validateRange(normalized.numSuggestions, field: "numSuggestions", range: 1...10)
@@ -1512,7 +1520,9 @@ class HazkeyServerConfig {
                     )),
                 deviceConfig: deviceConfig,
                 // 再帰型モデル (Nagamochi) の訂正履歴は学習データと同じ場所に置く (再帰型でないモデルでは変換エンジンが使わない)
-                correctionHistoryDirectory: memoryDirectory()
+                correctionHistoryDirectory: memoryDirectory(),
+                searchCorrectionCheckpoints: currentProfile.nagamochiCorrectionHistoryEffective,
+                useUserDictionaryHistory: currentProfile.nagamochiUserDictionaryHistoryEffective
             )
         }
     }
@@ -1922,6 +1932,20 @@ extension Hazkey_Config_Profile {
     /// 旧設定または項目欠落時は既定の無効として扱う
     var zenzaiGpuKeepaliveEffective: Bool {
         hasZenzaiGpuKeepalive ? zenzaiGpuKeepalive : false
+    }
+
+    /// Nagamochiの訂正履歴の設定[nagamochi_correction_history]の実効値である
+    ///
+    /// 旧設定または項目欠落時は既定の有効として扱う
+    var nagamochiCorrectionHistoryEffective: Bool {
+        hasNagamochiCorrectionHistory ? nagamochiCorrectionHistory : true
+    }
+
+    /// Nagamochiでユーザ辞書の語を履歴に加える設定[nagamochi_user_dictionary_history]の実効値である
+    ///
+    /// 旧設定または項目欠落時は既定の有効として扱う
+    var nagamochiUserDictionaryHistoryEffective: Bool {
+        hasNagamochiUserDictionaryHistory ? nagamochiUserDictionaryHistory : true
     }
 
     /// GPUのスリープ防止の間隔[zenzai_gpu_keepalive_seconds]の実効値である

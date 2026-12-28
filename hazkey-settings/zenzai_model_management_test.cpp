@@ -126,8 +126,10 @@ class ZenzaiModelManagementTest : public QObject {
     void testModelCapabilitySupport_data();
     /** @brief 条件付け・右文脈・アラインメント区切りの判定表と系列フラグを検証する */
     void testModelCapabilitySupport();
-    /** @brief Nagamochi 2系列のフラグ・URL・SHA256・サイズを固定値で検証する */
+    /** @brief Nagamochi系列のフラグ・URL・SHA256・サイズとカタログの件数を固定値で検証する */
     void testNagamochiCatalog();
+    /** @brief Nagamochiの判定を、カタログ・カスタム重み・カタログから外したモデルで検証する */
+    void testNagamochiDetection();
     /** @brief zenz-v3.5-xsmallの並び順・URL・SHA256・サイズ・帰属を固定値で検証する */
     void testZenzV35Catalog();
     /** @brief GGUFヘッダのgeneral.architectureを合成ファイルで検証する */
@@ -526,7 +528,6 @@ void ZenzaiModelManagementTest::testModelCapabilitySupport() {
         {"zenz-v3.5-xsmall", true, true, true},
         {"jinen-v2-small", false, false, false},
         {"jinen-v2-xsmall", false, false, false},
-        {"nagamochi-v1-stage1", true, true, true},
         {"nagamochi-v1-stage2", true, true, true},
     };
     for (const FamilyFlags& expected : expectedFamilies) {
@@ -551,8 +552,6 @@ void ZenzaiModelManagementTest::testModelCapabilitySupport() {
 
 void ZenzaiModelManagementTest::testNagamochiCatalog() {
     const QVector<std::pair<QString, QString>> expected = {
-        {QStringLiteral("nagamochi-v1-stage1"),
-         QStringLiteral("e0fe34a7d8d3c3411d81834436d26745b4c61cbafab541bda9a8cc5728f0f952")},
         {QStringLiteral("nagamochi-v1-stage2"),
          QStringLiteral("bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c")},
     };
@@ -581,10 +580,48 @@ void ZenzaiModelManagementTest::testNagamochiCatalog() {
         QCOMPARE(byVariant->familyKey, familyKey);
     }
 
+    // Stage 1は一覧に出さない
+    QCOMPARE(findZenzaiFamilyByKey(QStringLiteral("nagamochi-v1-stage1")), nullptr);
+    QCOMPARE(findZenzaiModelByKey(QStringLiteral("nagamochi-v1-stage1-Q5_K_M")), nullptr);
+    QCOMPARE(availableZenzaiModelFamilies().size(), 7);
+    QCOMPARE(availableZenzaiModels().size(), 13);
+
     // 推奨は既存の zenz-v3.2-small のまま
     const ZenzaiModelOption* recommended = findZenzaiModelByKey(QStringLiteral("zenz-v3.2-small"));
     QVERIFY(recommended != nullptr);
     QVERIFY(recommended->recommended);
+}
+
+void ZenzaiModelManagementTest::testNagamochiDetection() {
+    QVERIFY(zenzaiModelIsNagamochi(QStringLiteral("nagamochi-v1-stage2-Q5_K_M")));
+    QVERIFY(!zenzaiModelIsNagamochi(QStringLiteral("zenz-v3.2-small")));
+    QVERIFY(!zenzaiModelIsNagamochi(QString()));
+
+    const auto writeGguf = [](const QString& path, const QByteArray& architecture) {
+        QFile file(path);
+        const QByteArray bytes = makeGgufHeader(architecture);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+
+    // カスタム重みはファイル名ではなくGGUFのアーキテクチャで判定する
+    const QString custom = tempDir.path() + QStringLiteral("/my-weight.gguf");
+    QVERIFY(writeGguf(custom, "rwkv7"));
+    QVERIFY(zenzaiModelIsNagamochi(custom));
+    const QString other = tempDir.path() + QStringLiteral("/nagamochi-lookalike.gguf");
+    QVERIFY(writeGguf(other, "llama"));
+    QVERIFY(!zenzaiModelIsNagamochi(other));
+
+    // カタログから外したStage 1が有効な場合は、管理ディレクトリのファイルから判定する
+    const QString stage1 = QStringLiteral("nagamochi-v1-stage1-Q5_K_M");
+    QVERIFY(QDir().mkpath(ZenzaiModelManager::getModelsDir()));
+    QVERIFY(writeGguf(ZenzaiModelManager::getModelPath(stage1), "rwkv7"));
+    QVERIFY(ZenzaiModelManager::activateModel(stage1));
+    const QString activeKey = ZenzaiModelManager::getActiveModelKey();
+    QCOMPARE(activeKey, stage1);
+    QVERIFY(zenzaiModelIsNagamochi(activeKey));
+    QVERIFY(zenzaiModelSupportsConditioning(activeKey));
+    QVERIFY(zenzaiModelSupportsRightContext(activeKey));
+    QVERIFY(zenzaiModelSupportsAlignmentSeparator(activeKey));
 }
 
 void ZenzaiModelManagementTest::testZenzV35Catalog() {
