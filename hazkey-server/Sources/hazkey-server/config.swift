@@ -526,9 +526,9 @@ class HazkeyServerConfig {
 
     /// 既定のプロファイルを生成する
     ///
-    /// 名称はDefaultであり、複数文字の自動変換と最小2文字と予測表示と提案3件と1頁9件と入力履歴を含む
+    /// 名称はDefaultであり、複数文字の自動変換と最小3文字と予測表示と提案10件と1頁10件と入力履歴を含む
     ///
-    /// ホットキー・カーソル非末尾時の補助表示・特殊変換・内蔵キーマップ・ローマ字表・推論上限10の文脈付きCPUニューラル変換を持つ
+    /// ホットキー・常時の補助表示・候補選択のみの数字キー・半角のテンキー入力・特殊変換・内蔵キーマップ・ローマ字表・推論上限8の文脈付きCPUニューラル変換を持つ
     ///
     /// 住所辞書と工学辞書は既定で無効である
     ///
@@ -538,7 +538,7 @@ class HazkeyServerConfig {
         newConf.profileName = "Default"
         newConf.autoConvertMode =
             Hazkey_Config_Profile.AutoConvertMode.autoConvertForMultipleChars
-        newConf.autoConvertMinChars = 2
+        newConf.autoConvertMinChars = 3
         newConf.autoConvertHotkey = "Control+Shift+L"
         newConf.acceptPredictionHotkey = "F5"
         newConf.unpinCandidateHotkey = "Shift+F5"
@@ -546,14 +546,14 @@ class HazkeyServerConfig {
         newConf.kanaCycleHotkey = "Muhenkan"
         newConf.undoCommitHotkey = "Control+Alt+U"
         newConf.fullwidthDirectHotkey = "Shift+Muhenkan"
-        newConf.auxTextMode = Hazkey_Config_Profile.AuxTextMode.auxTextShowWhenCursorNotAtEnd
+        newConf.auxTextMode = Hazkey_Config_Profile.AuxTextMode.auxTextShowAlways
         newConf.suggestionListMode =
             Hazkey_Config_Profile.SuggestionListMode.suggestionListShowPredictiveResults
-        newConf.numSuggestions = 3
+        newConf.numSuggestions = 10
         newConf.useRichSuggestion = false
-        newConf.numCandidatesPerPage = 9
-        newConf.candidateDigitKeyAction = .candidateDigitSelectAndCommit
-        newConf.keypadInputMode = .keypadInputPassthrough
+        newConf.numCandidatesPerPage = 10
+        newConf.candidateDigitKeyAction = .candidateDigitMoveCursor
+        newConf.keypadInputMode = .keypadInputHalfwidth
         newConf.kanaDigitRowInput = true
         newConf.useRichCandidates = false
         newConf.useInputHistory = true
@@ -629,7 +629,7 @@ class HazkeyServerConfig {
         newConf.submodeEntryPointChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         newConf.zenzaiBackendDeviceName = "CPU"
         newConf.zenzaiEnable = true
-        newConf.zenzaiInferLimit = 10
+        newConf.zenzaiInferLimit = 8
         newConf.zenzaiContextualMode = true
         newConf.zenzaiProfile = ""
         return newConf
@@ -1031,6 +1031,8 @@ class HazkeyServerConfig {
     ///
     /// 欠落した任意項目を既定値で補い、enumと数値範囲を検証する
     ///
+    /// 候補選択中の数字キーとテンキーは、旧設定の動作を変えないため、既定値ではなく従来の動作で補う
+    ///
     /// 補完対象を以下に示す
     /// - 変換方式
     /// - 補助表示
@@ -1080,13 +1082,13 @@ class HazkeyServerConfig {
         if !normalized.hasNumCandidatesPerPage {
             normalized.numCandidatesPerPage = defaults.numCandidatesPerPage
         }
-        // 未設定[UNSPECIFIED]は従来どおり選択して確定する扱いのため、欠落と同じく既定値で補う
+        // 項目が無い旧設定の動作を変えないため、欠落と未設定[UNSPECIFIED]は既定値ではなく、従来の「選択して確定」で補う
         if !normalized.hasCandidateDigitKeyAction || normalized.candidateDigitKeyAction == .unspecified {
-            normalized.candidateDigitKeyAction = defaults.candidateDigitKeyAction
+            normalized.candidateDigitKeyAction = .candidateDigitSelectAndCommit
         }
-        // 未設定[UNSPECIFIED]は従来どおりテンキーもキーマップに従う扱いのため、欠落と同じく既定値で補う
+        // 数字キーと同じ理由で、従来の「素通り」で補う
         if !normalized.hasKeypadInputMode || normalized.keypadInputMode == .unspecified {
-            normalized.keypadInputMode = defaults.keypadInputMode
+            normalized.keypadInputMode = normalized.keypadInputModeEffective
         }
         if !normalized.hasKanaDigitRowInput {
             normalized.kanaDigitRowInput = defaults.kanaDigitRowInput

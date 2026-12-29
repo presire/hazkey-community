@@ -224,7 +224,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useRichSuggestion`. Subsequent reads from it will return its default value.
   mutating func clearUseRichSuggestion() {_uniqueStorage()._useRichSuggestion = nil}
 
-  /// 入力中の候補リストの表示数 (1〜10、デフォルトは3)
+  /// 入力中の候補リストの表示数 (1〜10、デフォルトは10)
   var numSuggestions: Int32 {
     get {_storage._numSuggestions ?? 0}
     set {_uniqueStorage()._numSuggestions = newValue}
@@ -234,7 +234,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `numSuggestions`. Subsequent reads from it will return its default value.
   mutating func clearNumSuggestions() {_uniqueStorage()._numSuggestions = nil}
 
-  /// ライブ変換を始める最小の文字数 (1〜10、デフォルトは2)
+  /// ライブ変換を始める最小の文字数 (1〜10、デフォルトは3)
   var autoConvertMinChars: Int32 {
     get {_storage._autoConvertMinChars ?? 0}
     set {_uniqueStorage()._autoConvertMinChars = newValue}
@@ -254,7 +254,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `useDefaultConversionUiSettings`. Subsequent reads from it will return its default value.
   mutating func clearUseDefaultConversionUiSettings() {_uniqueStorage()._useDefaultConversionUiSettings = nil}
 
-  /// 変換候補の1ページあたりの表示数 (1〜10、デフォルトは9)
+  /// 変換候補の1ページあたりの表示数 (1〜10、デフォルトは10)
   var numCandidatesPerPage: Int32 {
     get {_storage._numCandidatesPerPage ?? 0}
     set {_uniqueStorage()._numCandidatesPerPage = newValue}
@@ -416,7 +416,7 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `zenzaiEnable`. Subsequent reads from it will return its default value.
   mutating func clearZenzaiEnable() {_uniqueStorage()._zenzaiEnable = nil}
 
-  /// 1回の変換での推論回数の上限 (1〜100、デフォルトは10)
+  /// 1回の変換での推論回数の上限 (1〜100、デフォルトは8)
   var zenzaiInferLimit: Int32 {
     get {_storage._zenzaiInferLimit ?? 0}
     set {_uniqueStorage()._zenzaiInferLimit = newValue}
@@ -823,10 +823,10 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 表示しない
     case auxTextDisabled // = 1
 
-    /// 常に表示する
+    /// 常に表示する (デフォルト)
     case auxTextShowAlways // = 2
 
-    /// カーソルが末尾にない場合だけ表示する (デフォルト)
+    /// カーソルが末尾にない場合だけ表示する
     case auxTextShowWhenCursorNotAtEnd // = 3
     case UNRECOGNIZED(Int)
 
@@ -924,10 +924,10 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 未設定 (選択して確定する扱い)
     case unspecified // = 0
 
-    /// 選択して確定する (デフォルト)
+    /// 選択して確定する
     case candidateDigitSelectAndCommit // = 1
 
-    /// カーソルを移すだけ。確定は[Enter]キー
+    /// カーソルを移すだけ (デフォルト)。確定は[Enter]キー
     case candidateDigitMoveCursor // = 2
     case UNRECOGNIZED(Int)
 
@@ -972,10 +972,10 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
     /// 未設定 (IMEを素通りする扱い)
     case unspecified // = 0
 
-    /// IMEを素通りする (デフォルト)。組成中・候補選択中は確定してから半角文字を入力する
+    /// IMEを素通りする。組成中・候補選択中は確定してから半角文字を入力する
     case keypadInputPassthrough // = 1
 
-    /// IMEで捕捉し、半角文字を組成へ入力する
+    /// IMEで捕捉し、半角文字を組成へ入力する (デフォルト)
     case keypadInputHalfwidth // = 2
 
     /// IMEで捕捉し、全角文字を組成へ入力する

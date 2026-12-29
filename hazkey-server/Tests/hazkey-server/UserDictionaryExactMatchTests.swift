@@ -43,6 +43,8 @@ final class UserDictionaryExactMatchTests: HazkeyTestCase {
         state.serverConfig.currentProfile.zenzaiEnable = false
         state.serverConfig.currentProfile.numSuggestions = numSuggestions
         state.serverConfig.currentProfile.numCandidatesPerPage = 10
+        // 2文字の読みでもlive textを返す設定にする
+        state.serverConfig.currentProfile.autoConvertMinChars = 2
         state.serverConfig.currentProfile.suggestionListMode =
             .suggestionListShowPredictiveResults
         XCTAssertEqual(state.createComposingTextInstanse().status, .success)

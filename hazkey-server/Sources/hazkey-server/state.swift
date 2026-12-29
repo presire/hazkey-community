@@ -4075,7 +4075,7 @@ class HazkeyServerState {
             == Hazkey_Config_Profile.AutoConvertMode.autoConvertForMultipleChars
         {
             let minChars = serverConfig.currentProfile.autoConvertMinChars > 0
-                ? Int(serverConfig.currentProfile.autoConvertMinChars) : 2
+                ? Int(serverConfig.currentProfile.autoConvertMinChars) : 3
             if !bypassAutoConvertMinChars && !isPinned && hiraganaPreedit.count < minChars {
                 candidatesResult.liveText = ""
                 candidatesResult.liveTextIndex = -1

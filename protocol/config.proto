@@ -61,8 +61,8 @@ message Profile {
     enum AuxTextMode {
         AUX_TEXT_MODE_UNSPECIFIED = 0;              // 未設定 (カーソルが末尾にない場合だけ表示する扱い)
         AUX_TEXT_DISABLED = 1;                      // 表示しない
-        AUX_TEXT_SHOW_ALWAYS = 2;                   // 常に表示する
-        AUX_TEXT_SHOW_WHEN_CURSOR_NOT_AT_END = 3;   // カーソルが末尾にない場合だけ表示する (デフォルト)
+        AUX_TEXT_SHOW_ALWAYS = 2;                   // 常に表示する (デフォルト)
+        AUX_TEXT_SHOW_WHEN_CURSOR_NOT_AT_END = 3;   // カーソルが末尾にない場合だけ表示する
     }
 
     // 入力中に表示する候補リスト (サジェスト) の内容
@@ -78,8 +78,8 @@ message Profile {
     // - Note: [Alt] + 数字キーは、この設定に関係なく常に選択して確定する
     enum CandidateDigitKeyAction {
         CANDIDATE_DIGIT_KEY_ACTION_UNSPECIFIED = 0;     // 未設定 (選択して確定する扱い)
-        CANDIDATE_DIGIT_SELECT_AND_COMMIT = 1;          // 選択して確定する (デフォルト)
-        CANDIDATE_DIGIT_MOVE_CURSOR = 2;                // カーソルを移すだけ。確定は[Enter]キー
+        CANDIDATE_DIGIT_SELECT_AND_COMMIT = 1;          // 選択して確定する
+        CANDIDATE_DIGIT_MOVE_CURSOR = 2;                // カーソルを移すだけ (デフォルト)。確定は[Enter]キー
     }
 
     // テンキーの文字キー (0〜9 . + - * / = ,) の入力方法
@@ -88,8 +88,8 @@ message Profile {
     // - Note: 候補にフォーカスがあるときのテンキーの0〜9は、candidate_digit_key_actionに従う
     enum KeypadInputMode {
         KEYPAD_INPUT_MODE_UNSPECIFIED = 0;  // 未設定 (IMEを素通りする扱い)
-        KEYPAD_INPUT_PASSTHROUGH = 1;       // IMEを素通りする (デフォルト)。組成中・候補選択中は確定してから半角文字を入力する
-        KEYPAD_INPUT_HALFWIDTH = 2;         // IMEで捕捉し、半角文字を組成へ入力する
+        KEYPAD_INPUT_PASSTHROUGH = 1;       // IMEを素通りする。組成中・候補選択中は確定してから半角文字を入力する
+        KEYPAD_INPUT_HALFWIDTH = 2;         // IMEで捕捉し、半角文字を組成へ入力する (デフォルト)
         KEYPAD_INPUT_FULLWIDTH = 3;         // IMEで捕捉し、全角文字を組成へ入力する
     }
 
@@ -149,13 +149,13 @@ message Profile {
     optional AuxTextMode aux_text_mode = 12;                    // 補助表示の表示方法
     optional SuggestionListMode suggestion_list_mode = 13;      // 入力中に表示する候補リストの内容
     optional bool use_rich_suggestion = 14;                     // 入力中の候補リストにZenzaiの候補を使う (デフォルトはfalse)
-    optional int32 num_suggestions = 15;                        // 入力中の候補リストの表示数 (1〜10、デフォルトは3)
-    optional int32 auto_convert_min_chars = 16;                 // ライブ変換を始める最小の文字数 (1〜10、デフォルトは2)
+    optional int32 num_suggestions = 15;                        // 入力中の候補リストの表示数 (1〜10、デフォルトは10)
+    optional int32 auto_convert_min_chars = 16;                 // ライブ変換を始める最小の文字数 (1〜10、デフォルトは3)
 
     // --- 変換候補の設定 ---
 
     optional bool use_default_conversion_ui_settings = 20;      // 変換候補の設定にデフォルト値を使う (現在は未使用)
-    optional int32 num_candidates_per_page = 21;                // 変換候補の1ページあたりの表示数 (1〜10、デフォルトは9)
+    optional int32 num_candidates_per_page = 21;                // 変換候補の1ページあたりの表示数 (1〜10、デフォルトは10)
     optional bool use_rich_candidates = 22;                     // 変換候補にZenzaiの候補を使う (デフォルトはfalse)
 
     // --- 入力履歴 (学習) の設定 ---
@@ -188,7 +188,7 @@ message Profile {
 
     optional bool use_default_zenzai_settings = 100;            // Zenzaiの設定にデフォルト値を使う (現在は未使用)
     optional bool zenzai_enable = 101;                          // Zenzaiを有効にする (デフォルトはtrue)
-    optional int32 zenzai_infer_limit = 102;                    // 1回の変換での推論回数の上限 (1〜100、デフォルトは10)
+    optional int32 zenzai_infer_limit = 102;                    // 1回の変換での推論回数の上限 (1〜100、デフォルトは8)
     optional bool zenzai_contextual_mode = 103;                 // カーソル左側の文脈 (SetContext) を変換に使う (デフォルトはtrue)
     optional bool use_zenzai_custom_weight = 105;               // [zenzai_weight_path]のモデルファイルを使う
     optional string zenzai_weight_path = 106;                   // 任意のモデルファイル (GGUF) のパス

@@ -29,6 +29,8 @@ final class ClientSessionIsolationTests: HazkeyTestCase {
     func testSessionsKeepIndependentComposingTextAndCandidates() throws {
         let shared = HazkeySharedResources(emojiDictionaryURL: nil)
         shared.serverConfig.currentProfile.zenzaiEnable = false
+        // 2文字の読みでもlive textを返す設定にする
+        shared.serverConfig.currentProfile.autoConvertMinChars = 2
         let first = HazkeyServerState(shared: shared)
         let second = HazkeyServerState(shared: shared)
         defer {

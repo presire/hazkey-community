@@ -77,6 +77,9 @@ final class OutputParityTests: HazkeyTestCase {
         // 絵文字注入自体は注入URLを使用する
         // Emoji17DirectConversionTestsが検証する
         state.serverConfig.currentProfile.specialConversionMode.extendedEmoji = false
+        // 期待する候補列は、この件数で記録したものである
+        state.serverConfig.currentProfile.numSuggestions = 3
+        state.serverConfig.currentProfile.numCandidatesPerPage = 9
         if case .full(let numCandidatesPerPage, _) = fixture.request,
             let numCandidatesPerPage
         {

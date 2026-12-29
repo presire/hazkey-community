@@ -16,7 +16,12 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertEqual(response.currentConfig.profiles.count, 1)
         XCTAssertEqual(profile.profileName, "Default")
         XCTAssertEqual(profile.autoConvertMode, .autoConvertForMultipleChars)
-        XCTAssertEqual(profile.autoConvertMinChars, 2)
+        XCTAssertEqual(profile.autoConvertMinChars, 3)
+        XCTAssertEqual(profile.auxTextMode, .auxTextShowAlways)
+        XCTAssertEqual(profile.suggestionListMode, .suggestionListShowPredictiveResults)
+        XCTAssertEqual(profile.numSuggestions, 10)
+        XCTAssertEqual(profile.numCandidatesPerPage, 10)
+        XCTAssertEqual(profile.zenzaiInferLimit, 8)
         XCTAssertEqual(profile.autoConvertHotkey, "Control+Shift+L")
         XCTAssertEqual(profile.acceptPredictionHotkey, "F5")
         XCTAssertEqual(profile.unpinCandidateHotkey, "Shift+F5")
@@ -70,15 +75,15 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertTrue(profile.hasNagamochiUserDictionaryHistory)
         XCTAssertTrue(profile.nagamochiUserDictionaryHistory)
 
-        // 期待: 候補選択の数字キーは選択して確定する
+        // 期待: 候補選択の数字キーは選択のみで、確定しない
         XCTAssertTrue(profile.hasCandidateDigitKeyAction)
-        XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
+        XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitMoveCursor)
         // 期待: かな入力では、候補の選択中も数字段でかなを入力する
         XCTAssertTrue(profile.hasKanaDigitRowInput && profile.kanaDigitRowInput)
 
-        // 期待: テンキーの入力は既定でキーマップに従う
+        // 期待: テンキーは既定で半角文字を組成へ入力する
         XCTAssertTrue(profile.hasKeypadInputMode)
-        XCTAssertEqual(profile.keypadInputMode, .keypadInputPassthrough)
-        XCTAssertEqual(profile.keypadInputModeEffective, .keypadInputPassthrough)
+        XCTAssertEqual(profile.keypadInputMode, .keypadInputHalfwidth)
+        XCTAssertEqual(profile.keypadInputModeEffective, .keypadInputHalfwidth)
     }
 }
