@@ -24,7 +24,8 @@ QVector<BasicAvailableEntry> fullAvailableKeymaps()
         fullwidthPeriod, fullwidthComma, fullwidthNumber, fullwidthSpace,
         japaneseSymbol, legacyFullwidthSymbol,
         fullwidthBasicSymbol, fullwidthQuotation, typographicQuotation,
-        japaneseBracket, fullwidthBracket, halfwidthBracket, jisKana};
+        japaneseBracket, fullwidthBracket, halfwidthBracket, jisKana,
+        jisKanaFullwidthPeriod, jisKanaFullwidthComma};
     QVector<BasicAvailableEntry> entries;
     for (const QString& name : names) {
         entries.append({name, true, QStringLiteral("builtin/") + name + QStringLiteral(".keymap")});
@@ -108,6 +109,8 @@ private slots:
     void planMissingKeymapFailsAllOrNothing();
     /** @brief レガシー構成の互換・表示専用・非互換の判定を検証する */
     void projectionLegacyFullwidthSymbolCompatible();
+    /** @brief 有効キーマップに組み込みの[JIS Kana]が含まれるかの判定を検証する */
+    void jisKanaKeymapDetection();
 };
 
 void BasicInputStyleTest::planRespectsPriorityOrder()
@@ -166,7 +169,7 @@ void BasicInputStyleTest::planRespectsPriorityOrder()
     halfwidth.spaceStyle = 1;       // 半角
     check(halfwidth, {fullwidthComma, fullwidthBracket, japaneseSymbol});
 
-    // かなモードは選択値に依らず [JIS Kana] と任意の [Fullwidth Space] だけを使う
+    // かなモードは [JIS Kana] と、任意の [Fullwidth Space]・句読点だけを使う
     BasicInputStyleSelection kanaSelection;
     kanaSelection.mainInputStyle = 1;
     kanaSelection.quotationStyle = 1;
@@ -194,6 +197,23 @@ void BasicInputStyleTest::planRespectsPriorityOrder()
         projectBasicInputStyle(QString(), fullSpace.keymaps, fullSpace.tables);
     QVERIFY(fullSpaceProjection.compatible);
     QCOMPARE(fullSpaceProjection.selection.spaceStyle, 0);
+
+    // 句読点は4通りとも、かなモード用のキーマップへ変換して元の選択へ戻せる
+    const QStringList kanaPunctuation[] = {
+        {}, {jisKanaFullwidthPeriod, jisKanaFullwidthComma},
+        {jisKanaFullwidthComma}, {jisKanaFullwidthPeriod}};
+    for (int style = 0; style < 4; ++style) {
+        kanaSelection.punctuationStyle = style;
+        const BasicInputStylePlan plan = buildBasicInputStylePlan(
+            kanaSelection, fullAvailableKeymaps(), fullAvailableTables());
+        QVERIFY(plan.ok);
+        QCOMPARE(namesOf(plan),
+                 QStringList{fullwidthSpace} + kanaPunctuation[style] + QStringList{jisKana});
+        const BasicInputStyleProjection projection =
+            projectBasicInputStyle(QString(), plan.keymaps, plan.tables);
+        QVERIFY(projection.compatible);
+        QCOMPARE(projection.selection.punctuationStyle, style);
+    }
 }
 
 void BasicInputStyleTest::planMissingKeymapFailsAllOrNothing()
@@ -354,7 +374,30 @@ void BasicInputStyleTest::projectionLegacyFullwidthSymbolCompatible()
     QVERIFY(!project({jisKana, fullwidthSpace}, {kana}, QString()).compatible);
     QVERIFY(!project({japaneseBracket, jisKana}, {kana}, QString()).compatible);
     QVERIFY(!project({fullwidthSpace}, {kana}, QString()).compatible);
+    // ローマ字用の句読点は「る」「ね」を打てなくするため、かなモードでは非互換
+    QVERIFY(!project({fullwidthPeriod, jisKana}, {kana}, QString()).compatible);
     QVERIFY(!project({jisKana}, {kana}, kRomajiSubmode).compatible);
+}
+
+void BasicInputStyleTest::jisKanaKeymapDetection()
+{
+    const auto entry = [](const QString& name, bool builtin, const QString& filename) {
+        return BasicProfileEntry{name, builtin, filename};
+    };
+
+    // 組み込みの[JIS Kana]はファイル名で判定する
+    QVERIFY(hasJisKanaKeymap({entry(jisKana, true, jisKana)}));
+    // ファイル名が空なら名前で判定する
+    QVERIFY(hasJisKanaKeymap({entry(jisKana, true, QString())}));
+    // 同名のカスタムは組み込みとして扱わない
+    QVERIFY(!hasJisKanaKeymap({entry(jisKana, false, QString())}));
+    QVERIFY(!hasJisKanaKeymap({entry(jisKana, false, jisKana)}));
+    // 他と混在していても、組み込みの[JIS Kana]があれば有効とする
+    QVERIFY(hasJisKanaKeymap({entry(japaneseSymbol, true, japaneseSymbol),
+                              entry(jisKana, true, jisKana)}));
+    QVERIFY(!hasJisKanaKeymap({entry(japaneseSymbol, true, japaneseSymbol),
+                               entry(fullwidthSpace, true, fullwidthSpace)}));
+    QVERIFY(!hasJisKanaKeymap(QVector<BasicProfileEntry>{}));
 }
 
 QTEST_MAIN(BasicInputStyleTest)

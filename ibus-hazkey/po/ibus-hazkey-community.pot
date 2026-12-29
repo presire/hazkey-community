@@ -33,6 +33,9 @@ msgstr ""
 msgid "[Direct Input]"
 msgstr ""
 
+msgid "[Fullwidth Direct Input]"
+msgstr ""
+
 msgid "Deletable"
 msgstr ""
 
@@ -45,6 +48,9 @@ msgid "あ"
 msgstr ""
 
 msgid "A"
+msgstr ""
+
+msgid "Ａ"
 msgstr ""
 
 msgid "Hiragana input"

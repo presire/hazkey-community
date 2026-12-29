@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "commands.pb.h"
 
 /** @brief IBusフロントエンドの描画と入力状態を担う名前空間 */
 namespace hazkey::ibus {
@@ -187,17 +188,17 @@ class HazkeyUi {
 
     /**
      * @brief パネル用プロパティを登録して初期状態を反映する
-     * @param directInput 直接入力モードなら、true
+     * @param inputMode 現在の入力モード
      * @param zenzaiEnabled ニューラル変換が有効なら、true
      * @param liveConvertEnabled ライブ変換が有効なら、true
      */
-    void registerProperties(bool directInput, bool zenzaiEnabled,
-                            bool liveConvertEnabled);
+    void registerProperties(hazkey::commands::CurrentInputModeInfo::InputMode inputMode,
+                            bool zenzaiEnabled, bool liveConvertEnabled);
     /**
-     * @brief 入力モード表示 (あ/A) を更新する
-     * @param directInput 直接入力モードなら、true
+     * @brief 入力モード表示 (あ/A/Ａ) を更新する
+     * @param inputMode 現在の入力モード
      */
-    void updateInputModeProperty(bool directInput);
+    void updateInputModeProperty(hazkey::commands::CurrentInputModeInfo::InputMode inputMode);
     /**
      * @brief ニューラル変換の表示状態を更新する
      * @param enabled ニューラル変換が有効なら、true
@@ -253,7 +254,7 @@ class HazkeyUi {
     // IBus/GObject所有 (retire()で解放)
     IBusLookupTable* lookupTable_        = nullptr;  ///< 表示中の候補テーブル
     IBusPropList* propertyList_          = nullptr;  ///< 登録済みプロパティの一覧
-    IBusProperty* inputModeProperty_     = nullptr;  ///< 入力モード表示 (あ/A)
+    IBusProperty* inputModeProperty_     = nullptr;  ///< 入力モード表示 (あ/A/Ａ)
     IBusProperty* zenzaiProperty_        = nullptr;  ///< ニューラル変換の切替表示
     IBusProperty* liveConvertProperty_   = nullptr;  ///< ライブ変換の切替表示
     /**
@@ -269,7 +270,8 @@ class HazkeyUi {
 
     // プロパティ状態 (再登録判定用)
     bool propertiesRegistered_ = false;  ///< プロパティを登録済みなら、true
-    bool inputModeDirect_ = false;       ///< 直接入力モードなら、true
+    hazkey::commands::CurrentInputModeInfo::InputMode inputMode_ =
+        hazkey::commands::CurrentInputModeInfo::NORMAL;  ///< 表示中の入力モード
     bool zenzaiChecked_ = false;         ///< ニューラル変換が有効なら、true
     bool liveConvertChecked_ = false;    ///< ライブ変換が有効なら、true
 

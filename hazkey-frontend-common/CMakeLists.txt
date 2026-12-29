@@ -40,6 +40,7 @@ add_library(hazkey-frontend-common STATIC
     surrounding_text_snapshot.cpp
     candidate_annotation.cpp
     keypad_input.cpp
+    jis_kana_key.cpp
 )
 
 # 両フロントエンドがサーバを起動するときに使う絶対パス (PATHは検索しない)
@@ -150,6 +151,9 @@ if(BUILD_TESTING)
     # 両フロントエンドが共有するテンキーの文字キーの分類と半角・全角変換のテスト
     add_hazkey_frontend_test(hazkey_keypad_input_test
         keypad_input_test.cpp)
+    # 両フロントエンドが共有するJISかな配列のキーの種類の判定のテスト
+    add_hazkey_frontend_test(hazkey_jis_kana_key_test
+        jis_kana_key_test.cpp)
     # IBusのキー処理をブロックさせない非同期通信基盤のテスト
     add_hazkey_frontend_test(hazkey_frontend_async_test
         hazkey_frontend_async_test.cpp)

@@ -17,6 +17,9 @@ msgstr "Hazkey Community"
 msgid "[Direct Input]"
 msgstr "[直接入力]"
 
+msgid "[Fullwidth Direct Input]"
+msgstr "[全角の直接入力]"
+
 msgid "削除可"
 msgstr "削除可"
 

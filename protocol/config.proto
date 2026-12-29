@@ -293,6 +293,17 @@ message Profile {
     //
     // - Note: デフォルトはON。Nagamochi (RWKV-7) 以外のモデルと、入力履歴を使用しない場合は効果が無い
     optional bool nagamochi_user_dictionary_history = 143;
+
+    // 「JIS Kana」のキーマップが有効な時、候補の選択中もメインキーの数字段でかなを入力する
+    //
+    // - Note: 選択中の候補を確定して、続けて入力する。テンキーと[Alt] + [1]〜[9]は対象外
+    // - Note: デフォルトはON。OFFの場合・直接入力中・ローマ字入力では、candidate_digit_key_actionに従う
+    optional bool kana_digit_row_input = 144;
+
+    // 全角の直接入力 (英数字と記号を全角で入力する) と通常入力を切り替えるホットキー
+    //
+    // - Note: フィールドが無い場合は[Shift] + [無変換]キー (Shift+Muhenkan)、空文字列の場合は無効
+    optional string fullwidth_direct_hotkey = 145;
 }
 
 // リクエスト用メッセージ

@@ -230,6 +230,8 @@ class MainWindow : public QWidget {
      * @param isKana かなモードならtrue (句読点・数字・記号・引用符・括弧を無効化する)
      */
     void updateKanaModeControls(bool isKana);
+    /** @brief 有効なキーマップに[JIS Kana]があるかに応じてかな数字段のチェックボックスを切り替える */
+    void updateKanaDigitRowInputUi();
     /**
      * @brief Basicタブのコンボから現在の選択インデックスを読み出す
      * @return Basicタブのコンボ選択値

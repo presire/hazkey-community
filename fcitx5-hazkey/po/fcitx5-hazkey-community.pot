@@ -17,6 +17,9 @@ msgstr ""
 msgid "[Direct Input]"
 msgstr ""
 
+msgid "[Fullwidth Direct Input]"
+msgstr ""
+
 msgid "削除可"
 msgstr ""
 

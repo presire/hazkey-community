@@ -95,6 +95,7 @@ const char* requestType(const hazkey::RequestEnvelope& request) {
         case hazkey::RequestEnvelope::kCommitComposition: return "commit_composition";
         case hazkey::RequestEnvelope::kUndoLastCommit: return "undo_last_commit";
         case hazkey::RequestEnvelope::kUnpinCandidate: return "unpin_candidate";
+        case hazkey::RequestEnvelope::kToggleFullwidthDirect: return "toggle_fullwidth_direct";
         case hazkey::RequestEnvelope::kGetDefaultProfile: return "get_default_profile";
         case hazkey::RequestEnvelope::kGetLearningHistory: return "get_learning_history";
         case hazkey::RequestEnvelope::kDeleteLearningEntries: return "delete_learning_entries";
@@ -512,7 +513,7 @@ void HazkeyServerConnector::invalidateCache() {
     cachedComposingText_.clear();
     cachedCandidatesSuggest_.reset();
     cachedCandidatesFull_.reset();
-    cachedInputModeDirect_.reset();
+    cachedInputMode_.reset();
 }
 
 /**
@@ -741,7 +742,9 @@ HazkeyServerConnector::getComposingHiraganaWithCursor() {
  * @param text 入力する文字列
  * @param bypassKeymap trueならキーマップを適用せず、入力テーブルへそのまま渡す
  */
-void HazkeyServerConnector::inputChar(std::string text, bool bypassKeymap) {
+void HazkeyServerConnector::inputChar(
+    std::string text, bool bypassKeymap,
+    hazkey::commands::InputChar::JisKanaKey jisKanaKey) {
     // 状態を変更するRPCなので既存の読み取りキャッシュは無効になる
     invalidateCache();
     hazkey::RequestEnvelope request;
@@ -751,6 +754,7 @@ void HazkeyServerConnector::inputChar(std::string text, bool bypassKeymap) {
     if (bypassKeymap) {
         props->set_bypass_keymap(true);
     }
+    props->set_jis_kana_key(jisKanaKey);
     auto response = transact(request);
     if (response == std::nullopt) {
         HAZKEY_LOG_ERROR() << "Error while transacting inputChar().";
@@ -793,31 +797,49 @@ void HazkeyServerConnector::shiftKeyEvent(bool isRelease, bool alone) {
 }
 
 /**
- * @brief 現在の入力モードが直接入力か調べる
- * @return 直接入力ならtrue
+ * @brief 現在の入力モードを取得する
+ * @return 入力モード、失敗時はNORMAL
  */
-bool HazkeyServerConnector::currentInputModeIsDirect() {
-    if (cachedInputModeDirect_.has_value()) {
-        return cachedInputModeDirect_.value();
+hazkey::commands::CurrentInputModeInfo::InputMode
+HazkeyServerConnector::currentInputMode() {
+    if (cachedInputMode_.has_value()) {
+        return cachedInputMode_.value();
     }
     hazkey::RequestEnvelope request;
-    auto _ = request.mutable_get_current_input_mode();
+    request.mutable_get_current_input_mode();
     auto response = transact(request);
     if (response == std::nullopt) {
-        HAZKEY_LOG_ERROR() << "Error while transacting currentInputModeIsDirect().";
-        return false;
+        HAZKEY_LOG_ERROR() << "Error while transacting currentInputMode().";
+        return hazkey::commands::CurrentInputModeInfo::NORMAL;
     }
     auto responseVal = response.value();
     if (responseVal.status() != hazkey::SUCCESS) {
-        HAZKEY_LOG_ERROR() << "currentInputModeIsDirect: "
-                           << "server request failed";
-        return false;
+        HAZKEY_LOG_ERROR() << "currentInputMode: server request failed";
+        return hazkey::commands::CurrentInputModeInfo::NORMAL;
     }
-    cachedInputModeDirect_ =
-        responseVal.current_input_mode_info().input_mode() ==
-        hazkey::commands::CurrentInputModeInfo::InputMode::
-            CurrentInputModeInfo_InputMode_DIRECT;
-    return cachedInputModeDirect_.value();
+    cachedInputMode_ = responseVal.current_input_mode_info().input_mode();
+    return cachedInputMode_.value();
+}
+
+/**
+ * @brief 現在の入力モードが直接入力 (半角または全角) か調べる
+ * @return 直接入力ならtrue
+ */
+bool HazkeyServerConnector::currentInputModeIsDirect() {
+    return currentInputMode() != hazkey::commands::CurrentInputModeInfo::NORMAL;
+}
+
+/** @brief 全角の直接入力と通常入力を切り替える */
+void HazkeyServerConnector::toggleFullwidthDirect() {
+    invalidateCache();
+    hazkey::RequestEnvelope request;
+    request.mutable_toggle_fullwidth_direct();
+    auto response = transact(request);
+    if (response == std::nullopt) {
+        HAZKEY_LOG_ERROR() << "Error while transacting toggleFullwidthDirect().";
+    } else if (response->status() != hazkey::SUCCESS) {
+        HAZKEY_LOG_ERROR() << "toggleFullwidthDirect: server request failed";
+    }
 }
 
 /** @brief カーソル左の1文字を削除する */

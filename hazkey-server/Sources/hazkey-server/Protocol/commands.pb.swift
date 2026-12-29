@@ -128,7 +128,61 @@ nonisolated struct Hazkey_Commands_InputChar: Sendable {
   /// Clears the value of `bypassKeymap`. Subsequent reads from it will return its default value.
   mutating func clearBypassKeymap() {self._bypassKeymap = nil}
 
+  /// キーの種類 (JISかなのキーマップが有効な時のみ使用する)
+  var jisKanaKey: Hazkey_Commands_InputChar.JisKanaKey = .unspecified
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  /// JISかな配列で、届く文字だけでは決まらないキーの種類
+  nonisolated enum JisKanaKey: SwiftProtobuf.Enum, Swift.CaseIterable {
+    typealias RawValue = Int
+
+    /// 届いた文字だけで決める
+    case unspecified // = 0
+
+    /// [ろ]キー
+    case ro // = 1
+
+    /// [Shift] + [0]キー
+    case wo // = 2
+
+    /// [¥]キー
+    case yen // = 3
+    case UNRECOGNIZED(Int)
+
+    init() {
+      self = .unspecified
+    }
+
+    init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .ro
+      case 2: self = .wo
+      case 3: self = .yen
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .ro: return 1
+      case .wo: return 2
+      case .yen: return 3
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    static let allCases: [Hazkey_Commands_InputChar.JisKanaKey] = [
+      .unspecified,
+      .ro,
+      .wo,
+      .yen,
+    ]
+
+  }
 
   init() {}
 
@@ -783,6 +837,9 @@ nonisolated struct Hazkey_Commands_CurrentInputModeInfo: Sendable {
 
     /// 直接入力 (英字をそのまま入力する)
     case direct // = 1
+
+    /// 全角の直接入力 (英数字と記号を全角にして入力する)
+    case fullwidthDirect // = 2
     case UNRECOGNIZED(Int)
 
     init() {
@@ -793,6 +850,7 @@ nonisolated struct Hazkey_Commands_CurrentInputModeInfo: Sendable {
       switch rawValue {
       case 0: self = .normal
       case 1: self = .direct
+      case 2: self = .fullwidthDirect
       default: self = .UNRECOGNIZED(rawValue)
       }
     }
@@ -801,6 +859,7 @@ nonisolated struct Hazkey_Commands_CurrentInputModeInfo: Sendable {
       switch self {
       case .normal: return 0
       case .direct: return 1
+      case .fullwidthDirect: return 2
       case .UNRECOGNIZED(let i): return i
       }
     }
@@ -809,6 +868,7 @@ nonisolated struct Hazkey_Commands_CurrentInputModeInfo: Sendable {
     static let allCases: [Hazkey_Commands_CurrentInputModeInfo.InputMode] = [
       .normal,
       .direct,
+      .fullwidthDirect,
     ]
 
   }
@@ -894,7 +954,7 @@ nonisolated struct Hazkey_Commands_UndoLastCommitResult: Sendable {
   /// Clears the value of `hiraganaWithCursor`. Subsequent reads from it will return its default value.
   mutating func clearHiraganaWithCursor() {self._hiraganaWithCursor = nil}
 
-  /// 復帰する入力モード (NORMAL / DIRECT)
+  /// 復帰する入力モード
   var restoredInputMode: Hazkey_Commands_CurrentInputModeInfo.InputMode = .normal
 
   /// 取り消した確定の元の種類
@@ -911,6 +971,21 @@ nonisolated struct Hazkey_Commands_UndoLastCommitResult: Sendable {
   init() {}
 
   fileprivate var _hiraganaWithCursor: Hazkey_Commands_TextWithCursor? = nil
+}
+
+/// 全角の直接入力と通常入力を切り替える
+///
+/// 通常入力と半角の直接入力からは全角の直接入力へ、全角の直接入力からは通常入力へ切り替える
+///
+/// - Note: 切り替え後の入力モードをCurrentInputModeInfoで返す
+nonisolated struct Hazkey_Commands_ToggleFullwidthDirect: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
 }
 
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
@@ -977,7 +1052,7 @@ nonisolated extension Hazkey_Commands_SetContext: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Hazkey_Commands_InputChar: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".InputChar"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{3}bypass_keymap\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{3}bypass_keymap\0\u{3}jis_kana_key\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -987,6 +1062,7 @@ nonisolated extension Hazkey_Commands_InputChar: SwiftProtobuf.Message, SwiftPro
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.text) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self._bypassKeymap) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.jisKanaKey) }()
       default: break
       }
     }
@@ -1003,15 +1079,23 @@ nonisolated extension Hazkey_Commands_InputChar: SwiftProtobuf.Message, SwiftPro
     try { if let v = self._bypassKeymap {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 2)
     } }()
+    if self.jisKanaKey != .unspecified {
+      try visitor.visitSingularEnumField(value: self.jisKanaKey, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: Hazkey_Commands_InputChar, rhs: Hazkey_Commands_InputChar) -> Bool {
     if lhs.text != rhs.text {return false}
     if lhs._bypassKeymap != rhs._bypassKeymap {return false}
+    if lhs.jisKanaKey != rhs.jisKanaKey {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
+}
+
+nonisolated extension Hazkey_Commands_InputChar.JisKanaKey: SwiftProtobuf._ProtoNameProviding {
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0JIS_KANA_KEY_UNSPECIFIED\0\u{1}JIS_KANA_KEY_RO\0\u{1}JIS_KANA_KEY_WO\0\u{1}JIS_KANA_KEY_YEN\0")
 }
 
 nonisolated extension Hazkey_Commands_ModifierEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -1756,7 +1840,7 @@ nonisolated extension Hazkey_Commands_CurrentInputModeInfo: SwiftProtobuf.Messag
 }
 
 nonisolated extension Hazkey_Commands_CurrentInputModeInfo.InputMode: SwiftProtobuf._ProtoNameProviding {
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0NORMAL\0\u{1}DIRECT\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0NORMAL\0\u{1}DIRECT\0\u{1}FULLWIDTH_DIRECT\0")
 }
 
 nonisolated extension Hazkey_Commands_CommitComposition: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -1918,6 +2002,25 @@ nonisolated extension Hazkey_Commands_UndoLastCommitResult: SwiftProtobuf.Messag
     if lhs.originalCommitKind != rhs.originalCommitKind {return false}
     if lhs.committedText != rhs.committedText {return false}
     if lhs.deleteCodePoints != rhs.deleteCodePoints {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Hazkey_Commands_ToggleFullwidthDirect: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".ToggleFullwidthDirect"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: Hazkey_Commands_ToggleFullwidthDirect, rhs: Hazkey_Commands_ToggleFullwidthDirect) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

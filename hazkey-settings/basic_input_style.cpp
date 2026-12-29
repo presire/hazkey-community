@@ -16,6 +16,42 @@ using namespace BasicInputStyleKeymaps;
 using namespace BasicInputStyleTables;
 
 /**
+ * @brief 句読点形式に対応するキーマップ名を返す
+ *
+ * @param style 句読点形式 (0: 句点+読点 / 1: ピリオド+カンマ / 2: 句点+カンマ / 3: ピリオド+読点)
+ * @param period 全角ピリオドのキーマップ名
+ * @param comma 全角カンマのキーマップ名
+ * @return ピリオド → カンマの順のキーマップ名一覧 (句点+読点は追加マップ不要のため空)
+ */
+QStringList punctuationMaps(int style, const QString& period, const QString& comma)
+{
+    QStringList maps;
+    if (style == 1 || style == 3) {
+        maps << period;
+    }
+    if (style == 1 || style == 2) {
+        maps << comma;
+    }
+    return maps;
+}
+
+/**
+ * @brief 有効なキーマップから句読点形式を求める
+ *
+ * @param names 有効なキーマップ名の集合
+ * @param period 全角ピリオドのキーマップ名
+ * @param comma 全角カンマのキーマップ名
+ * @return 句読点形式 (punctuationMapsの逆)
+ */
+int punctuationStyleOf(const QSet<QString>& names, const QString& period, const QString& comma)
+{
+    if (names.contains(period)) {
+        return names.contains(comma) ? 1 : 3;
+    }
+    return names.contains(comma) ? 2 : 0;
+}
+
+/**
  * @brief ローマ字モードの正準キーマップ順 (新形式) を組み立てる
  *
  * 並びは、句読点 → 数字 → 全角基本記号 → 引用符 → 括弧 → 空白 → 和字記号とする
@@ -28,19 +64,7 @@ QStringList romajiCanonicalOrder(const BasicInputStyleSelection& selection)
 {
     QStringList order;
 
-    switch (selection.punctuationStyle) {
-        case 1: // Period + Comma: ．，
-            order << fullwidthPeriod << fullwidthComma;
-            break;
-        case 2: // 句点 + カンマ: 和文句点と半角カンマ
-            order << fullwidthComma;
-            break;
-        case 3: // ピリオド + 読点: ．、
-            order << fullwidthPeriod;
-            break;
-        default: // 句点 + 読点: 和文句点と読点は追加マップ不要
-            break;
-    }
+    order << punctuationMaps(selection.punctuationStyle, fullwidthPeriod, fullwidthComma);
 
     if (selection.numberStyle == 0) { // 全角数字
         order << fullwidthNumber;
@@ -92,19 +116,7 @@ QStringList legacyCanonicalOrder(const BasicInputStyleSelection& selection)
 {
     QStringList order;
 
-    switch (selection.punctuationStyle) {
-        case 1:
-            order << fullwidthPeriod << fullwidthComma;
-            break;
-        case 2:
-            order << fullwidthComma;
-            break;
-        case 3:
-            order << fullwidthPeriod;
-            break;
-        default:
-            break;
-    }
+    order << punctuationMaps(selection.punctuationStyle, fullwidthPeriod, fullwidthComma);
 
     if (selection.numberStyle == 0) {
         order << fullwidthNumber;
@@ -158,7 +170,7 @@ bool legacyOrderMatches(const QStringList& actual, const QStringList& expected)
 /**
  * @brief かなモードの正準キーマップ順を組み立てる
  *
- * [Fullwidth Space] → [JIS Kana]の順であり既存挙動と同一
+ * [Fullwidth Space] → 句読点 → [JIS Kana]の順とし、句読点は[JIS Kana]を上書きする
  *
  * @param selection Basicタブの選択値
  * @return かなモードのキーマップ名一覧
@@ -169,6 +181,7 @@ QStringList kanaCanonicalOrder(const BasicInputStyleSelection& selection)
     if (selection.spaceStyle == 0) {
         order << fullwidthSpace;
     }
+    order << punctuationMaps(selection.punctuationStyle, jisKanaFullwidthPeriod, jisKanaFullwidthComma);
     order << jisKana;
     return order;
 }
@@ -303,6 +316,21 @@ BasicInputStylePlan buildBasicInputStylePlan(const BasicInputStyleSelection& sel
     return plan;
 }
 
+bool hasJisKanaKeymap(const QVector<BasicProfileEntry>& enabledKeymaps)
+{
+    for (const BasicProfileEntry& entry : enabledKeymaps) {
+        if (!entry.isBuiltin) {
+            continue;
+        }
+        // サーバと同じく、ファイル名が空なら名前を識別子とする
+        const QString identifier = entry.filename.isEmpty() ? entry.name : entry.filename;
+        if (identifier == jisKana) {
+            return true;
+        }
+    }
+    return false;
+}
+
 BasicInputStyleProjection projectBasicInputStyle(const QString& submodeEntryPointChars,
                                                  const QVector<BasicProfileEntry>& enabledKeymaps,
                                                  const QVector<BasicProfileEntry>& enabledTables)
@@ -329,7 +357,7 @@ BasicInputStyleProjection projectBasicInputStyle(const QString& submodeEntryPoin
 
     const QStringList tableNames = namesOf(enabledTables);
 
-    // --- かなモード: テーブルはKanaのみ・サブモード入口なし・JISかな必須+任意で全角スペース ---
+    // --- かなモード: テーブルはKanaのみ・サブモード入口なし・JISかな必須+任意で全角スペースと句読点 ---
     if (submodeEntryPointChars.isEmpty()) {
         if (tableNames.size() != 1 || tableNames.first() != kana) {
             return result;
@@ -338,13 +366,15 @@ BasicInputStyleProjection projectBasicInputStyle(const QString& submodeEntryPoin
             return result;
         }
         for (const QString& name : keymapNames) {
-            if (name != jisKana && name != fullwidthSpace) {
+            if (name != jisKana && name != fullwidthSpace &&
+                name != jisKanaFullwidthPeriod && name != jisKanaFullwidthComma) {
                 return result;
             }
         }
 
         BasicInputStyleSelection selection;
         selection.mainInputStyle = 1;
+        selection.punctuationStyle = punctuationStyleOf(nameSet, jisKanaFullwidthPeriod, jisKanaFullwidthComma);
         selection.spaceStyle = nameSet.contains(fullwidthSpace) ? 0 : 1;
 
         if (keymapNames == kanaCanonicalOrder(selection)) {
@@ -399,21 +429,7 @@ BasicInputStyleProjection projectBasicInputStyle(const QString& submodeEntryPoin
     BasicInputStyleSelection selection;
     selection.mainInputStyle = 0;
 
-    // 句読点形式
-    const bool hasPeriod = nameSet.contains(fullwidthPeriod);
-    const bool hasComma = nameSet.contains(fullwidthComma);
-    if (hasPeriod && hasComma) {
-        selection.punctuationStyle = 1;
-    }
-    else if (hasComma) {
-        selection.punctuationStyle = 2;
-    }
-    else if (hasPeriod) {
-        selection.punctuationStyle = 3;
-    }
-    else {
-        selection.punctuationStyle = 0;
-    }
+    selection.punctuationStyle = punctuationStyleOf(nameSet, fullwidthPeriod, fullwidthComma);
 
     selection.numberStyle = nameSet.contains(fullwidthNumber) ? 0 : 1;
     selection.spaceStyle = nameSet.contains(fullwidthSpace) ? 0 : 1;

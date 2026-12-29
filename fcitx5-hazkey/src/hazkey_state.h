@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include "candidate_refresh_coalescer.h"
+#include "commands.pb.h"
 #include "config.pb.h"
 #include "hazkey_candidate.h"
 #include "hazkey_frontend_hooks.h"
@@ -54,9 +55,9 @@ class HazkeyState : public InputContextProperty {
      *  @return 今回の安全入力状態で初めて破棄した場合はtrue
      */
     bool discardForSecureInput();
-    /** @brief 確定時から持ち越した周辺テキストと、確定取消・固定キーの消費状態を捨てる
+    /** @brief 確定時から持ち越した周辺テキストと、確定取消・固定・全角直接入力切替キーの消費状態を捨てる
      *  @note フォーカス移動やアプリケーションからのリセット要求・秘匿入力切替等、入力境界を跨ぐ時に呼ぶ
-     *  @note 消費済みキーの解放待ちも解除し、次の確定取消を受け付ける
+     *  @note 消費済みキーの解放待ちも解除し、次の確定取消・全角直接入力切替を受け付ける
      */
     void discardSurroundingCarry() {
         surroundingFreeze_.release();
@@ -314,6 +315,12 @@ class HazkeyState : public InputContextProperty {
      *  @note 固定中の表記と固定できなかった理由は、他の表示の前に常に加える
      */
     void setAuxDownText(std::optional<std::string>);
+    /** @brief 候補の選択状態と組成の有無に応じて補助表示を更新する
+     *  @param candidateList 表示中の候補リスト
+     *  @param hasComposition 組成がある場合はtrue
+     */
+    void updateAuxDownForState(
+        std::shared_ptr<HazkeyCandidateList> candidateList, bool hasComposition);
     /** @brief 未変換ひらがなをAuxUpへ表示する */
     void setHiraganaAUX();
     /** @brief キーイベントが文字入力として扱えるか判定する
@@ -329,6 +336,8 @@ class HazkeyState : public InputContextProperty {
     struct ComposingInput {
         std::string text;           ///< 組成へ入力する文字列
         bool bypassKeymap = false;  ///< サーバのキーマップを適用せずに入力するか (テンキーの半角・全角入力)
+        hazkey::commands::InputChar::JisKanaKey jisKanaKey =
+            hazkey::commands::InputChar::JIS_KANA_KEY_UNSPECIFIED;  ///< 文字だけでは決まらない、JISかな配列のキーの種類
     };
 
     /** @brief キーイベントから組成へ入力する文字列を求める
@@ -376,16 +385,19 @@ class HazkeyState : public InputContextProperty {
     fcitx::Key unpinCandidateHotkey_{"Shift+F5"};      ///< [Shift] + [F5]候補の固定の解除ホットキー (無効なキーは無効化を表す)
     fcitx::Key deleteLearningHotkey_{"Control+D"};     ///< [Ctrl] + [D]学習データ削除ホットキー
     fcitx::Key kanaCycleHotkey_{"Muhenkan"};           ///< [無変換]カナ種切替ホットキー (無効なキーは無効化を表す)
+    fcitx::Key fullwidthDirectHotkey_;                 ///< 全角の直接入力の切替ホットキー (無効なキーは無効化を表す)
     fcitx::Key undoCommitHotkey_{"Control+Alt+U"};     ///< [Ctrl] + [Alt] + [U]確定取消ホットキー (無効なキーは無効化を表す)
     std::optional<hazkey::frontend::LastCommitWindow> lastCommit_;  ///< 直前全確定の取消窓 (1件のみ保持)
     bool lastCommitNeedsReport_ = false;  ///< 取消窓が確定後の周辺テキスト報告を待つか
     std::uint64_t surroundingReportSerial_ = 0;  ///< 周辺テキストの更新報告の通番
     std::uint64_t lastCommitReportSerial_ = 0;   ///< 取消窓を作った時点の更新報告の通番
-    bool keyConsumed_ = false;                         ///< 処理済みの確定取消・固定キーの解放・リピート抑止フラグ
+    bool keyConsumed_ = false;                         ///< 処理済みの確定取消・固定・全角直接入力切替キーの解放・リピート抑止フラグ
     uint32_t consumedKeyCode_ = 0;                     ///< 処理済みキーの物理キーコード
     KeySym consumedKeySym_ = FcitxKey_None;            ///< 処理済みキーのKeySym
     std::string pinNotice_;                            ///< 固定できなかった理由 (次のキー押下まで補助表示に出す)
     bool candidateDigitSelectAndCommit_ = true;        ///< 候補選択中の数字キーで確定するか (falseはカーソル移動のみ)
+    bool kanaDigitRowInput_ = false;                   ///< 候補選択中もメインキーの数字段でかなを入力するか
+    bool jisKanaKeymapEnabled_ = false;                ///< 組み込みの「JIS Kana」が有効か
     hazkey::config::Profile::KeypadInputMode keypadInputMode_ =
         hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの文字キーの入力方法 (IMEの素通り・半角・全角)
     hazkey::config::Profile_AutoConvertMode cachedAutoConvertMode_ =

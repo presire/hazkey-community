@@ -147,6 +147,7 @@ final class PerfProbe: @unchecked Sendable {
         case .commitComposition: return "commitComposition"
         case .undoLastCommit: return "undoLastCommit"
         case .unpinCandidate: return "unpinCandidate"
+        case .toggleFullwidthDirect: return "toggleFullwidthDirect"
         case .none:
             return "none"
         }

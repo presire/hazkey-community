@@ -401,6 +401,8 @@ struct CheckboxDefaults {
     static constexpr bool ZENZAI_CPU_TILED_MATMUL = false;
     /** @brief ZenzaiのGPUスリープ防止を使用しない既定値 */
     static constexpr bool ZENZAI_GPU_KEEPALIVE = false;
+    /** @brief かな入力で、候補の選択中も数字段でかなを入力する既定値 */
+    static constexpr bool KANA_DIGIT_ROW_INPUT = true;
     /** @brief Nagamochiの訂正履歴を使用する既定値 */
     static constexpr bool NAGAMOCHI_CORRECTION_HISTORY = true;
     /** @brief Nagamochiでユーザ辞書の語を履歴に加える既定値 */

@@ -1,5 +1,6 @@
 import Foundation
 import Glibc
+import KanaKanjiConverterModule
 import XCTest
 
 @testable import hazkey_server
@@ -146,11 +147,140 @@ final class KeypadInputTests: HazkeyTestCase {
         let state = HazkeyServerState(shared: shared)
         defer { state.close() }
         XCTAssertEqual(state.createComposingTextInstanse().status, .success)
-        state.isSubInputMode = true
+        state.inputMode = .direct
         XCTAssertEqual(state.inputChar(inputString: "1", bypassKeymap: true).status, .success)
         XCTAssertEqual(state.composingText.value.convertTarget, "1")
         XCTAssertTrue(state.composingText.value.input.allSatisfy { $0.inputStyle == .direct })
         XCTAssertTrue(state.isSubInputMode)
+    }
+
+    /// 全角の直接入力は、キーマップの対象の文字もテンキーの文字も全角の[direct]要素にする
+    func testFullwidthDirectInputConvertsCharacters() {
+        let shared = makeShared()
+        let rows = [
+            ("19", "１９"), ("aZ", "ａＺ"), ("!.-", "！．－"), ("~", "〜"), (" ", "　"), ("¥", "￥"),
+            ("あア", "あア"),
+        ]
+        for bypassKeymap in [false, true] {
+            for (typed, expected) in rows {
+                let state = HazkeyServerState(shared: shared)
+                defer { state.close() }
+                XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+                state.inputMode = .fullwidthDirect
+                for character in typed {
+                    XCTAssertEqual(
+                        state.inputChar(inputString: String(character), bypassKeymap: bypassKeymap).status,
+                        .success)
+                }
+                XCTAssertEqual(state.composingText.value.convertTarget, expected, typed)
+                XCTAssertTrue(state.composingText.value.input.allSatisfy { $0.inputStyle == .direct })
+            }
+        }
+    }
+
+    /// 入力の途中で切り替えると、かなと全角の文字が同じ組成に並ぶ
+    ///
+    /// 直接入力の開始文字を[Shift]と併せて入力しても、全角から半角の直接入力へは移らない
+    func testFullwidthDirectInputCanBeMixedWithKana() {
+        let shared = makeShared { $0.submodeEntryPointChars = "K" }
+        let state = HazkeyServerState(shared: shared)
+        defer { state.close() }
+        input(state, Self.typed("dai"))
+        XCTAssertEqual(state.toggleFullwidthDirect().status, .success)
+        XCTAssertEqual(state.processModifierEvent(modifier: .shift, event: .press).status, .success)
+        XCTAssertEqual(state.inputChar(inputString: "K").status, .success)
+        XCTAssertEqual(state.inputMode, .fullwidthDirect)
+        XCTAssertEqual(state.deleteLeft().status, .success)
+        XCTAssertEqual(state.inputChar(inputString: "3").status, .success)
+        XCTAssertEqual(state.toggleFullwidthDirect().status, .success)
+        for character in "kai" {
+            XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
+        }
+        XCTAssertEqual(state.composingText.value.convertTarget, "だい３かい")
+    }
+
+    /// 未確定のnは直接入力の文字で「ん」に確定し、nのみの場合と他の未確定の子音は残る
+    func testPendingNIsResolvedByDirectInput() {
+        let shared = makeShared()
+        let rows: [(typed: String, direct: String, halfwidth: String, fullwidth: String)] = [
+            ("kan", "1", "かん1", "かん１"),
+            ("kann", "1", "かん1", "かん１"),
+            ("kat", "1", "かt1", "かt１"),
+            ("n", "V", "nV", "nＶ"),
+            // 直接入力した[n]は英単語の一部として残る
+            ("ka", "in1", "かin1", "かｉｎ１"),
+        ]
+        for row in rows {
+            for (mode, expected) in [
+                (Hazkey_Commands_CurrentInputModeInfo.InputMode.direct, row.halfwidth),
+                (.fullwidthDirect, row.fullwidth),
+            ] {
+                let state = HazkeyServerState(shared: shared)
+                defer { state.close() }
+                input(state, Self.typed(row.typed))
+                state.inputMode = mode
+                for character in row.direct {
+                    XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
+                }
+                XCTAssertEqual(state.composingText.value.convertTarget, expected, row.typed)
+            }
+        }
+    }
+
+    /// 独自の入力テーブルの区切りでnが「ん」以外になる場合は、未確定のnのまま残す
+    func testPendingNIsKeptWhenSeparatorResolvesToOtherText() {
+        let shared = makeShared()
+        let tableName = "pending-n-\(UUID().uuidString)"
+        let customTable = constructInputTable(
+            [:],
+            additionalMapping: [
+                [.piece(.character("n")), .piece(.compositionSeparator)]: [
+                    .character("な"), .character("ん"),
+                ]
+            ])
+        InputStyleManager.registerInputStyle(
+            table: InputTable(tables: [romajiTable, customTable], order: .lastInputWins),
+            for: tableName)
+        shared.currentTableName = tableName
+        let state = HazkeyServerState(shared: shared)
+        defer { state.close() }
+        input(state, Self.typed("kan"))
+        state.inputMode = .direct
+        XCTAssertEqual(state.inputChar(inputString: "1").status, .success)
+        XCTAssertEqual(state.composingText.value.convertTarget, "かn1")
+    }
+
+    /// 直接入力へ切り替えたのみでは未確定のnを確定せず、かなに戻って続きを入力できる
+    func testSwitchingInputModeKeepsPendingN() {
+        let shared = makeShared()
+        let state = HazkeyServerState(shared: shared)
+        defer { state.close() }
+        input(state, Self.typed("kan"))
+        XCTAssertEqual(state.toggleFullwidthDirect().status, .success)
+        XCTAssertEqual(state.toggleFullwidthDirect().status, .success)
+        XCTAssertEqual(state.inputChar(inputString: "a").status, .success)
+        XCTAssertEqual(state.composingText.value.convertTarget, "かな")
+    }
+
+    /// 直接入力の文字で確定した「ん」を含む読みが変換され、途中までの確定で残りの読みが保たれる
+    func testCandidatesAndPartialCommitAfterDirectInputResolvesN() throws {
+        let shared = makeShared()
+        let state = HazkeyServerState(shared: shared)
+        defer { state.close() }
+        input(state, Self.typed("kan"))
+        state.inputMode = .direct
+        XCTAssertEqual(state.inputChar(inputString: "1").status, .success)
+        state.inputMode = .normal
+        for character in "kai" {
+            XCTAssertEqual(state.inputChar(inputString: String(character)).status, .success)
+        }
+        XCTAssertEqual(state.composingText.value.convertTarget, "かん1かい")
+
+        let candidates = state.getCandidates(is_suggest: false).candidates.candidates
+        XCTAssertFalse(try XCTUnwrap(candidates.first).text.contains("n"))
+        let index = try XCTUnwrap(candidates.firstIndex { $0.subHiragana == "1かい" })
+        XCTAssertEqual(state.completePrefix(candidateIndex: index).status, .success)
+        XCTAssertEqual(state.composingText.value.convertTarget, "1かい")
     }
 
     /// テンキーの文字は直接入力ではなく入力テーブルの要素として挿入される

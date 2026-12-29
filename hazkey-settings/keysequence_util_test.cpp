@@ -45,6 +45,9 @@ void KeySequenceUtilTest::testQtToFcitxRoundTrip_data() {
                               << QStringLiteral("Shift+F5");
     QTest::newRow("muhenkan single key") << QStringLiteral("Muhenkan")
                                          << QStringLiteral("Muhenkan");
+    QTest::newRow("shift muhenkan")
+        << QStringLiteral("Shift+Muhenkan")
+        << QStringLiteral("Shift+Muhenkan");
     QTest::newRow("empty") << QString() << QString();
 }
 

@@ -106,7 +106,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         SurroundingGateKind gateKind = SurroundingGateKind::None;  ///< ワーカーが保留した周辺テキスト待ちの用途
         bool undoSucceeded = false;        ///< 確定取消が成立したか (通常のキー処理と区別する)
         bool undoAbortedAfterRpc = false;  ///< 境界変化やRPC後の位置変化で確定取消を中止したか (古いキーを転送しない)
-        bool pinKeyHandled = false;        ///< 候補の固定・解除のキーとして処理したか (解放までリピートを消費する)
+        bool consumeUntilRelease = false;  ///< 押下1回のみ働くホットキーを処理したか (解放までリピートを消費する)
         uint64_t undoApplyId = 0;          ///< メインループでの削除・復元適用を照合するID (不成立時は0)
         std::optional<hazkey::frontend::LastCommitWindow> gatedUndoWindow;  ///< UndoCommit待機時の照合対象窓 (確定前通知の再送判定に使う)
     };
@@ -144,7 +144,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * 処理済みの場合は補助テキストを再計算する
      *
      * @param keyval IBusキーシンボル
-     * @param keycode ハードウェアキーコードで使用しない
+     * @param keycode evdevのキー番号
      * @param state IBusモディファイア状態
      * @param allowSurroundingGate 周辺テキスト待ちの保留を許可する場合はtrue
      * @param outcome 非nullならゲート用途区分・確定取消の成否・適用照合IDを書き込む
@@ -164,10 +164,12 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * 期限切れの場合は空の内容で明示的に固定し、後から届くpreedit混入済みの値を採用しない
      *
      * @param keyval 保留したキーのIBusキーシンボル
+     * @param keycode 保留したキーのevdevのキー番号
      * @param state 保留したキーのIBusモディファイア状態
      * @param surroundingArrived 待機中に周辺テキストが届いた場合はtrue
      */
-    void resumeGatedInput(guint keyval, guint state, bool surroundingArrived);
+    void resumeGatedInput(guint keyval, guint keycode, guint state,
+                          bool surroundingArrived);
     /**
      * @brief 周辺テキスト待ちで保留した確定取消ホットキーを再評価する
      *
@@ -601,6 +603,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
         HotkeySpec unpinCandidate{};    ///< 候補の固定の解除ホットキー
         HotkeySpec deleteLearning{};    ///< 学習削除ホットキー
         HotkeySpec kanaCycle{};         ///< カナ種切替ホットキー
+        HotkeySpec fullwidthDirect{};   ///< 全角の直接入力の切替ホットキー
         HotkeySpec undoCommit{};        ///< 確定取消ホットキー
         bool hasPendingUndo = false;    ///< 直前全確定の取消窓を保持中か
         hazkey::config::Profile::KeypadInputMode keypadInputMode =
@@ -634,20 +637,22 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * 空白はそのまま確定し印字可能キーはサーバへ入力して表示専用リフレッシュを予約する
      *
      * @param keyval IBusキーシンボル
+     * @param keycode evdevのキー番号
      * @param state IBusモディファイア状態
      * @return 消費した場合はTRUE
      */
-    gboolean noPreeditKeyEvent(guint keyval, guint state);
+    gboolean noPreeditKeyEvent(guint keyval, guint keycode, guint state);
     /**
      * @brief 組成中のキーイベントを処理する
      *
      * 確定や削除や[F6]〜[F10]キーや無変換キーや候補表示やカーソル移動を振り分け印字可能キーは直接変換中なら確定後にサーバへ入力する
      *
      * @param keyval IBusキーシンボル
+     * @param keycode evdevのキー番号
      * @param state IBusモディファイア状態
      * @return 消費した場合はTRUE
      */
-    gboolean preeditKeyEvent(guint keyval, guint state);
+    gboolean preeditKeyEvent(guint keyval, guint keycode, guint state);
     /**
      * @brief 候補フォーカス中のキーイベントを処理する
      *
@@ -655,10 +660,11 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
      * 印字可能キーは保留表示を解決してから確定と再入力を行う
      *
      * @param keyval IBusキーシンボル
+     * @param keycode evdevのキー番号
      * @param state IBusモディファイア状態
      * @return 消費した場合はTRUE
      */
-    gboolean candidateKeyEvent(guint keyval, guint state);
+    gboolean candidateKeyEvent(guint keyval, guint keycode, guint state);
     /**
      * @brief 候補を先頭の表記として固定する
      *
@@ -801,6 +807,13 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     void registerProperties();
     /** @brief 現在の直接入力状態を入力モードプロパティへ送る */
     void updateInputModeProperty();
+
+    /**
+     * @brief 直接入力を表示中の場合のみ、入力モードの表示をサーバの状態へ合わせる
+     *
+     * 全体の確定と組成の初期化でサーバがかなへ戻った後に呼ぶ。
+     */
+    void refreshInputModeProperty();
     /**
      * @brief Zenzai有効状態を記録してプロパティへ送る
      *
@@ -1257,8 +1270,13 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     HotkeySpec unpinCandidateHotkey_{};         ///< 候補の固定の解除ホットキー (無効時は照合しない)
     HotkeySpec deleteLearningHotkey_{};         ///< 学習削除ホットキー
     HotkeySpec kanaCycleHotkey_{};              ///< カナ種切替ホットキー (無効時は照合しない)
+    HotkeySpec fullwidthDirectHotkey_{};        ///< 全角の直接入力の切替ホットキー (無効時は照合しない)
     HotkeySpec undoCommitHotkey_{};             ///< 確定取消ホットキー (無効時は照合しない)
     bool candidateDigitKeyMovesCursor_ = false; ///< 候補選択中の数字キーはカーソル移動のみか (falseは選択して確定)
+    bool kanaDigitRowInput_ = false;            ///< 候補選択中もメインキーの数字段でかなを入力するか
+    bool jisKanaKeymapEnabled_ = false;         ///< 組み込みの「JIS Kana」が有効か
+    hazkey::commands::CurrentInputModeInfo::InputMode shownInputMode_ =
+        hazkey::commands::CurrentInputModeInfo_InputMode_NORMAL;  ///< 入力モードの表示へ最後に反映した値
     hazkey::config::Profile::KeypadInputMode keypadInputMode_ = hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;  ///< テンキーの入力方法 (素通し・半角・全角)
     bool serverProfileLoaded_ = false;          ///< サーバプロファイルを読込済みか
 

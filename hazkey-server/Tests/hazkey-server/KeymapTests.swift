@@ -38,7 +38,7 @@ final class KeymapTests: HazkeyTestCase {
         ]
         for (name, map) in maps {
             config.currentProfile.enabledKeymaps = enabledKeymaps(named: [name])
-            let loaded = config.loadKeymap()
+            let loaded = config.loadKeymap().keymap
             XCTAssertEqual(Set(loaded.keys), Set(map.keys), name)
             for (key, value) in map {
                 XCTAssertEqual(loaded[key]?.0, value.0, "\(name) intention for \(key)")
@@ -63,11 +63,11 @@ final class KeymapTests: HazkeyTestCase {
     func testDefaultProfileKeymapMatchesLegacyForEveryPrintableASCIICharacter() throws {
         let config = HazkeyServerConfig()
         config.currentProfile = HazkeyServerConfig.genDefaultConfig()
-        let currentMap = config.loadKeymap()
+        let currentMap = config.loadKeymap().keymap
         config.currentProfile.enabledKeymaps = enabledKeymaps(named: [
             "Fullwidth Number", "Fullwidth Symbol", "Japanese Symbol", "Fullwidth Space",
         ])
-        let legacyMap = config.loadKeymap()
+        let legacyMap = config.loadKeymap().keymap
 
         for value in UInt32(0x20)...UInt32(0x7E) {
             let character = Character(String(try XCTUnwrap(UnicodeScalar(value))))
@@ -119,6 +119,69 @@ final class KeymapTests: HazkeyTestCase {
         }
         let texts = result.candidates.map(\.text)
         XCTAssertTrue(texts.contains("“"), "Opening quote missing: \(texts)")
+    }
+
+    /// かな入力で、届いた文字とキーの種類から刻印どおりのかなになる
+    func testJISKanaKeysComposePrintedKana() {
+        typealias Key = (text: String, kind: Hazkey_Commands_InputChar.JisKanaKey)
+        let rows: [(keys: [Key], keymaps: [String], expected: String)] = [
+            ([("\\", .ro), ("_", .unspecified)], ["JIS Kana"], "ろろ"),
+            ([("0", .wo), ("0", .unspecified)], ["JIS Kana"], "をわ"),
+            ([("¥", .yen), ("|", .yen), ("\\", .unspecified)], ["JIS Kana"], "ーーー"),
+            // US配列等の [¥]キーではない文字は変えない
+            ([("¥", .unspecified), ("|", .unspecified)], ["JIS Kana"], "¥|"),
+            // かな配列で届く全角カタカナは、濁点も合成できる
+            (
+                [("ヒ", .unspecified), ("゛", .unspecified), ("ウ", .unspecified), ("゛", .unspecified)],
+                ["JIS Kana"], "びゔ"
+            ),
+            // 上位のキーマップが決めた文字は上書きしない
+            ([("\\", .ro)], ["Japanese Symbol", "JIS Kana"], "￥"),
+            // 「JIS Kana」が定義しない文字は、下位のキーマップの対応も上書きしない
+            ([("\\", .ro), ("|", .yen)], ["JIS Kana", "Fullwidth Symbol"], "ろ｜"),
+            // かな入力でなければ、キーの種類とカタカナの補正を使用しない
+            ([("0", .wo), ("ヒ", .unspecified)], ["Halfwidth Bracket"], "0ヒ"),
+            // 句読点の設定は[Shift]付きのキーだけを変える
+            (
+                [("<", .unspecified), (">", .unspecified), (",", .unspecified), (".", .unspecified)],
+                ["JIS Kana Fullwidth Period", "JIS Kana Fullwidth Comma", "JIS Kana"], "，．ねる"
+            ),
+            ([("<", .unspecified), (">", .unspecified)], ["JIS Kana Fullwidth Comma", "JIS Kana"], "，。"),
+        ]
+        for row in rows {
+            let state = HazkeyServerState()
+            defer { state.close() }
+            var profile = HazkeyServerConfig.genDefaultConfig()
+            profile.enabledKeymaps = enabledKeymaps(named: row.keymaps)
+            profile.enabledTables = [
+                Hazkey_Config_Profile.EnabledInputTable.with {
+                    $0.name = "Kana"
+                    $0.isBuiltIn = true
+                    $0.filename = "Kana"
+                }
+            ]
+            profile.submodeEntryPointChars = ""
+            profile.zenzaiEnable = false
+            state.serverConfig.currentProfile = profile
+            state.reinitializeConfiguration()
+            XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+            for key in row.keys {
+                XCTAssertEqual(
+                    state.inputChar(inputString: key.text, jisKanaKey: key.kind).status, .success)
+            }
+            XCTAssertEqual(state.composingText.value.convertTarget, row.expected, "\(row.keymaps)")
+        }
+    }
+
+    /// 組み込みキーマップは、ファイル名が空の場合に名前で選ぶ
+    func testBuiltInKeymapFallsBackToNameWhenFilenameIsEmpty() {
+        let config = HazkeyServerConfig()
+        var keymaps = enabledKeymaps(named: ["JIS Kana"])
+        keymaps[0].filename = ""
+        config.currentProfile.enabledKeymaps = keymaps
+        let loaded = config.loadKeymap()
+        XCTAssertEqual(loaded.keymap["_"]?.0, "ろ")
+        XCTAssertEqual(loaded.jisKanaKeys[.ro]?["\\"], "ろ")
     }
 
     // MARK: - ヘルパー

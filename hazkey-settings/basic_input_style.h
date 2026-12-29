@@ -34,6 +34,8 @@ inline const QString japaneseBracket = QStringLiteral("Japanese Bracket");
 inline const QString fullwidthBracket = QStringLiteral("Fullwidth Bracket");
 inline const QString halfwidthBracket = QStringLiteral("Halfwidth Bracket");
 inline const QString jisKana = QStringLiteral("JIS Kana");
+inline const QString jisKanaFullwidthPeriod = QStringLiteral("JIS Kana Fullwidth Period");
+inline const QString jisKanaFullwidthComma = QStringLiteral("JIS Kana Fullwidth Comma");
 } // namespace BasicInputStyleKeymaps
 
 /**
@@ -176,5 +178,15 @@ BasicInputStylePlan buildBasicInputStylePlan(const BasicInputStyleSelection& sel
 BasicInputStyleProjection projectBasicInputStyle(const QString& submodeEntryPointChars,
                                                  const QVector<BasicProfileEntry>& enabledKeymaps,
                                                  const QVector<BasicProfileEntry>& enabledTables);
+
+/**
+ * @brief 有効なキーマップに組み込みの[JIS Kana]が含まれるかを判定する
+ *
+ * サーバと同じく、組み込みエントリはファイル名が空なら名前、空でなければファイル名を識別子とする
+ *
+ * @param enabledKeymaps プロファイルの enabled_keymaps (先頭 = 高優先の順)
+ * @return 組み込みの[JIS Kana]が含まれる場合はtrue
+ */
+bool hasJisKanaKeymap(const QVector<BasicProfileEntry>& enabledKeymaps);
 
 #endif // HAZKEY_SETTINGS_BASIC_INPUT_STYLE_H

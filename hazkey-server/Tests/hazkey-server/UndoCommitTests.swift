@@ -109,18 +109,24 @@ final class UndoCommitTests: XCTestCase {
         XCTAssertEqual(try learningCount(reading: "てんき", word: word, in: shared), 0)
         XCTAssertGreaterThan(try learningCount(reading: "かんじ", word: preWord, in: shared), 0)
 
-        // 直接入力サブモードの COMMIT_RAW も復元される
-        XCTAssertEqual(state.createComposingTextInstanse().status, .success)
-        state.isSubInputMode = true
-        for ch in "abc" { XCTAssertEqual(state.inputChar(inputString: String(ch)).status, .success) }
-        XCTAssertEqual(state.moveCursor(offset: -1).status, .success)
-        XCTAssertEqual(state.commitComposition(kind: .commitRaw, candidateIndex: -1, committedText: "abc").status, .success)
-        XCTAssertFalse(state.isSubInputMode)
-        let rawUndo = state.undoLastCommit(expectedCommittedText: "abc", restoreLiveConversion: false)
-        XCTAssertEqual(rawUndo.status, .success)
-        XCTAssertEqual(rawUndo.undoLastCommitResult.restoredInputMode, .direct)
-        XCTAssertEqual(rawUndo.undoLastCommitResult.hiraganaWithCursor.beforeCursosr, "ab")
-        XCTAssertEqual(rawUndo.undoLastCommitResult.hiraganaWithCursor.onCursor, "c")
+        // 直接入力サブモードの COMMIT_RAW は確定でかなへ戻り、確定取消で半角・全角の入力モードごと復元される
+        let directModes: [(Hazkey_Commands_CurrentInputModeInfo.InputMode, String)] = [
+            (.direct, "abc"), (.fullwidthDirect, "ａｂｃ"),
+        ]
+        for (mode, text) in directModes {
+            XCTAssertEqual(state.createComposingTextInstanse().status, .success)
+            state.inputMode = mode
+            for ch in "abc" { XCTAssertEqual(state.inputChar(inputString: String(ch)).status, .success) }
+            XCTAssertEqual(state.moveCursor(offset: -1).status, .success)
+            XCTAssertEqual(state.commitComposition(kind: .commitRaw, candidateIndex: -1, committedText: text).status, .success)
+            XCTAssertEqual(state.inputMode, .normal)
+            let rawUndo = state.undoLastCommit(expectedCommittedText: text, restoreLiveConversion: false)
+            XCTAssertEqual(rawUndo.status, .success)
+            XCTAssertEqual(rawUndo.undoLastCommitResult.restoredInputMode, mode)
+            XCTAssertEqual(state.inputMode, mode)
+            XCTAssertEqual(rawUndo.undoLastCommitResult.hiraganaWithCursor.beforeCursosr, String(text.prefix(2)))
+            XCTAssertEqual(rawUndo.undoLastCommitResult.hiraganaWithCursor.onCursor, String(text.suffix(1)))
+        }
     }
 
     func testPendingCommitLearnsExactlyOnceOnNextActionAndSave() throws {

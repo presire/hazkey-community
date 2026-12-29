@@ -337,8 +337,9 @@ void HazkeyUi::updateAuxiliaryTextWithCursor(const std::string& auxUp,
     ibus_engine_update_auxiliary_text(engine_, aux, !text.empty());
 }
 
-void HazkeyUi::registerProperties(bool directInput, bool zenzaiEnabled,
-                                  bool liveConvertEnabled) {
+void HazkeyUi::registerProperties(
+    hazkey::commands::CurrentInputModeInfo::InputMode inputMode,
+    bool zenzaiEnabled, bool liveConvertEnabled) {
     if (retired_) {
         return;
     }
@@ -369,7 +370,7 @@ void HazkeyUi::registerProperties(bool directInput, bool zenzaiEnabled,
     // 先に状態を適用しておくことで、登録するリスト自体に反映済みの状態が載る
     // propertiesRegistered_を落としておけば、更新はオブジェクトへの反映だけになる
     propertiesRegistered_ = false;
-    updateInputModeProperty(directInput);
+    updateInputModeProperty(inputMode);
     updateZenzaiProperty(zenzaiEnabled);
     updateLiveConvertProperty(liveConvertEnabled);
     ibus_engine_register_properties(engine_, propertyList_);
@@ -382,19 +383,26 @@ void HazkeyUi::reregisterPropertiesIfChanged(bool changed) {
     }
 }
 
-void HazkeyUi::updateInputModeProperty(bool directInput) {
+void HazkeyUi::updateInputModeProperty(
+    hazkey::commands::CurrentInputModeInfo::InputMode inputMode) {
     if (retired_ || inputModeProperty_ == nullptr) {
         return;
     }
-    const bool changed = directInput != inputModeDirect_;
-    inputModeDirect_ = directInput;
-    ibus_property_set_label(
-        inputModeProperty_,
-        ibus_text_new_from_string(tr(directInput ? "A" : "あ")));
-    ibus_property_set_tooltip(
-        inputModeProperty_,
-        ibus_text_new_from_string(
-            tr(directInput ? "[Direct Input]" : "Hiragana input")));
+    const bool changed = inputMode != inputMode_;
+    inputMode_ = inputMode;
+    const char* label = "あ";
+    const char* tooltip = "Hiragana input";
+    if (inputMode == hazkey::commands::CurrentInputModeInfo::DIRECT) {
+        label = "A";
+        tooltip = "[Direct Input]";
+    } else if (inputMode == hazkey::commands::CurrentInputModeInfo::FULLWIDTH_DIRECT) {
+        label = "Ａ";
+        tooltip = "[Fullwidth Direct Input]";
+    }
+    ibus_property_set_label(inputModeProperty_,
+                            ibus_text_new_from_string(tr(label)));
+    ibus_property_set_tooltip(inputModeProperty_,
+                              ibus_text_new_from_string(tr(tooltip)));
     if (!propertiesRegistered_) {
         return;
     }

@@ -22,6 +22,7 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertEqual(profile.unpinCandidateHotkey, "Shift+F5")
         XCTAssertEqual(profile.zenzaiToggleHotkey, "Control+Alt+Z")
         XCTAssertEqual(profile.undoCommitHotkey, "Control+Alt+U")
+        XCTAssertEqual(profile.fullwidthDirectHotkey, "Shift+Muhenkan")
     }
 
     /// 既定プロファイルの機能トグルと入力設定が既定値のままであることを検証する
@@ -72,6 +73,8 @@ final class DefaultProfileTests: XCTestCase {
         // 期待: 候補選択の数字キーは選択して確定する
         XCTAssertTrue(profile.hasCandidateDigitKeyAction)
         XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitSelectAndCommit)
+        // 期待: かな入力では、候補の選択中も数字段でかなを入力する
+        XCTAssertTrue(profile.hasKanaDigitRowInput && profile.kanaDigitRowInput)
 
         // 期待: テンキーの入力は既定でキーマップに従う
         XCTAssertTrue(profile.hasKeypadInputMode)

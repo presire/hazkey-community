@@ -44,6 +44,7 @@ message RequestEnvelope {
         hazkey.commands.CommitComposition commit_composition = 18;                          // 組成を確定する (全確定時は取消用のスナップショットを保持する)
         hazkey.commands.UndoLastCommit undo_last_commit = 19;                               // 直前の全確定を取り消して確定前の入力状態へ戻す
         hazkey.commands.UnpinCandidate unpin_candidate = 20;                                // 先頭に固定した表記を1段解除する
+        hazkey.commands.ToggleFullwidthDirect toggle_fullwidth_direct = 21;                 // 全角の直接入力と通常入力を切り替える
     }
 }
 
@@ -68,7 +69,7 @@ message ResponseEnvelope {
         string text = 3;                                                                                // 文字列の戻り値 (GetComposingString)
         hazkey.commands.CandidatesResult candidates = 4;                                                // 候補リスト (GetCandidates)
         hazkey.commands.TextWithCursor text_with_cursor = 5;                                            // カーソル位置で分割したひらがな (GetHiraganaWithCursor)
-        hazkey.commands.CurrentInputModeInfo current_input_mode_info = 6;                               // 現在の入力モード (GetCurrentInputModeInfo)
+        hazkey.commands.CurrentInputModeInfo current_input_mode_info = 6;                               // 現在の入力モード (GetCurrentInputModeInfo / ToggleFullwidthDirect)
         hazkey.commands.ClauseBoundaryResult clause_boundary_result = 7;                                // 文節調整後の候補 (AdjustClauseBoundary)
         hazkey.commands.DeleteCandidateLearningDataResult delete_candidate_learning_data_result = 8;    // 学習データ削除の結果 (DeleteCandidateLearningData)
         hazkey.commands.ToggleZenzaiResult toggle_zenzai_result = 9;                                    // 切り替え後のZenzaiの状態 (ToggleZenzai)

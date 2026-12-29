@@ -319,11 +319,13 @@ void HazkeyFrontend::clearPendingUndoCandidate(uint64_t undoCandidateSeq) {
     }
 }
 
-void HazkeyFrontend::consumePinKeyUntilRelease(guint keyval, guint keycode,
+void HazkeyFrontend::consumeHotkeyUntilRelease(guint keyval, guint keycode,
                                                guint state) {
-    if ((specListFocused_ || specComposing_) &&
-        (HazkeyState::hotkeyMatches(keyval, state, acceptPrediction_) ||
-         HazkeyState::hotkeyMatches(keyval, state, unpinCandidate_))) {
+    // 固定・解除は組成中か候補の選択中のみ、全角の直接入力の切替は未入力時も対象にする
+    if (HazkeyState::hotkeyMatches(keyval, state, fullwidthDirect_) ||
+        ((specListFocused_ || specComposing_) &&
+         (HazkeyState::hotkeyMatches(keyval, state, acceptPrediction_) ||
+          HazkeyState::hotkeyMatches(keyval, state, unpinCandidate_)))) {
         keyConsumed_ = true;
         consumedKeyval_ = keyval;
         consumedKeycode_ = keycode;
@@ -418,7 +420,7 @@ void HazkeyFrontend::dispatchHeldKeyEvent(guint keyval, guint keycode,
             undoReleasePending_ = false;
         }
     } else if (!isRelease) {
-        consumePinKeyUntilRelease(keyval, keycode, state);
+        consumeHotkeyUntilRelease(keyval, keycode, state);
     }
     enqueueKeyOp(keyval, keycode, state, /*consume=*/TRUE, gateCheck,
                  undoCandidateSeq, boundaryEpoch);
@@ -521,11 +523,11 @@ void HazkeyFrontend::enqueueKeyOp(
                         if (self->pendingOps_ > 0) {
                             --self->pendingOps_;
                         }
-                        const bool pinApplied = !failed && contentIsCurrent &&
-                                                outcome.pinKeyHandled &&
-                                                undoCandidateSeq != 0;
-                        if (undoApplied || pinApplied) {
-                            // 確定取消か候補の固定・解除を処理したときだけ同一物理キーの待機中リピート・解放を破棄し抑止へ移す
+                        const bool hotkeyApplied = !failed && contentIsCurrent &&
+                                                   outcome.consumeUntilRelease &&
+                                                   undoCandidateSeq != 0;
+                        if (undoApplied || hotkeyApplied) {
+                            // 確定取消か押下1回のみ働くホットキーを処理した時のみ同一物理キーの待機中リピート・解放を破棄し抑止へ移す
                             self->gate_.discardUndoRepeats(undoCandidateSeq);
                             self->activateConsumedUndoKeyIfPending(
                                 undoCandidateSeq);
@@ -798,12 +800,12 @@ void HazkeyFrontend::resolveSurroundingGate(bool surroundingArrived) {
     gate_.resolve();
     // 再開する最初の入力は必ず組成を開くため、保持していた後続キーを組成中として扱う
     specComposing_ = true;
-    enqueue([this, keyval, state, surroundingArrived, contentEpoch](
+    enqueue([this, keyval, keycode, state, surroundingArrived, contentEpoch](
                 const std::shared_ptr<HazkeyState>& s) {
         if (contentEpoch != contentEpoch_.load(std::memory_order_acquire)) {
             return;
         }
-        s->resumeGatedInput(keyval, state, surroundingArrived);
+        s->resumeGatedInput(keyval, keycode, state, surroundingArrived);
     });
     gate_.flush();
 }
@@ -997,6 +999,7 @@ void HazkeyFrontend::applyIngress(
     unpinCandidate_ = snapshot.unpinCandidate;
     deleteLearning_ = snapshot.deleteLearning;
     kanaCycle_ = snapshot.kanaCycle;
+    fullwidthDirect_ = snapshot.fullwidthDirect;
     undoCommit_ = snapshot.undoCommit;
     specHasPendingUndo_ = snapshot.hasPendingUndo;
     keypadInputMode_ = snapshot.keypadInputMode;
@@ -1013,6 +1016,7 @@ void HazkeyFrontend::clearIngressAfterWorkerFailure() {
     unpinCandidate_ = HazkeyState::parseHotkey("", "Shift+F5");
     deleteLearning_ = HazkeyState::parseHotkey("", "Control+D");
     kanaCycle_ = HazkeyState::parseHotkey("", "Muhenkan");
+    fullwidthDirect_ = {};
     undoCommit_ = HazkeyState::parseHotkey("", "Control+Alt+U");
     specHasPendingUndo_ = false;
     keypadInputMode_ = hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH;
@@ -1031,7 +1035,8 @@ gboolean HazkeyFrontend::decideConsumeKey(guint keyval, guint state,
     // 全体ホットキーは他より先に照合する
     // HazkeyState::processKeyEvent()と全く同じである
     if (HazkeyState::hotkeyMatches(keyval, state, in.liveConvert) ||
-        HazkeyState::hotkeyMatches(keyval, state, in.zenzaiToggle)) {
+        HazkeyState::hotkeyMatches(keyval, state, in.zenzaiToggle) ||
+        HazkeyState::hotkeyMatches(keyval, state, in.fullwidthDirect)) {
         return TRUE;
     }
 
@@ -1272,6 +1277,7 @@ gboolean HazkeyFrontend::processKeyEvent(guint keyval, guint keycode,
     in.unpinCandidate = unpinCandidate_;
     in.deleteLearning = deleteLearning_;
     in.kanaCycle = kanaCycle_;
+    in.fullwidthDirect = fullwidthDirect_;
     in.undoCommit = undoCommit_;
     in.hasPendingUndo = specHasPendingUndo_;
     in.keypadInputMode = keypadInputMode_;
@@ -1281,7 +1287,7 @@ gboolean HazkeyFrontend::processKeyEvent(guint keyval, guint keycode,
         forwardedPressKeyvals_.insert(keyval);
         clearPendingUndoCandidate(undoCandidateSeq);
     } else {
-        consumePinKeyUntilRelease(keyval, keycode, state);
+        consumeHotkeyUntilRelease(keyval, keycode, state);
     }
     enqueueKeyOp(keyval, keycode, state, consume,
                  consume && gateCheck,

@@ -23,6 +23,9 @@ msgstr "[Tabキーで選択]"
 msgid "[Direct Input]"
 msgstr "[直接入力]"
 
+msgid "[Fullwidth Direct Input]"
+msgstr "[全角の直接入力]"
+
 msgid "Deletable"
 msgstr "削除可"
 
@@ -34,6 +37,9 @@ msgstr "あ"
 
 msgid "A"
 msgstr "A"
+
+msgid "Ａ"
+msgstr "Ａ"
 
 msgid "Hiragana input"
 msgstr "ひらがな入力"

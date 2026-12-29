@@ -110,6 +110,53 @@ let JISKanaMap: Keymap = [
     "_": ("ろ", nil),
 ]
 
+/// 「JIS Kana」の句点を全角ピリオドに置き換える対応表
+///
+/// XKBのかな配列は[。]を直接送るため、[>]と[。]の両方を対象にする
+///
+/// - Note: [.]は「る」の入力に使用するため、[Fullwidth Period]は代わりにならない
+let jisKanaFullwidthPeriodMap: Keymap = [
+    ">": ("．", nil),
+    "。": ("．", nil),
+]
+
+/// 「JIS Kana」の読点を全角カンマに置き換える対応表
+///
+/// XKBのかな配列は[、]を直接送るため、[<]と[、]の両方を対象にする
+///
+/// - Note: [,]は「ね」の入力に使用するため、[Fullwidth Comma]は代わりにならない
+let jisKanaFullwidthCommaMap: Keymap = [
+    "<": ("，", nil),
+    "、": ("，", nil),
+]
+
+/// キーの種類と届いた文字から、入力するかなへの対応表
+typealias JISKanaKeyMap = [Hazkey_Commands_InputChar.JisKanaKey: [Character: Character]]
+
+/// 「JIS Kana」の対応をキーの種類で置き換える表
+///
+/// [ろ]キーと[¥]キーは同じ文字が届き、[Shift] + [0]キーは配列により[0]が届くため、文字だけでは決まらない
+let jisKanaKeyOverrides: JISKanaKeyMap = [
+    .ro: ["\\": "ろ"],
+    .wo: ["0": "を"],
+]
+
+/// どのキーマップにも対応が無い文字を、キーの種類で補う表
+let jisKanaKeyFallbacks: JISKanaKeyMap = [
+    .yen: ["¥": "ー", "|": "ー"]
+]
+
+/// 全角カタカナからひらがなへの対応表
+///
+/// XKBのかな配列が送るカタカナを、濁点の合成と変換ができるひらがなへ直す
+let katakanaToHiraganaMap: Keymap = Dictionary(
+    uniqueKeysWithValues: (UInt32(0x30A1)...0x30F6).compactMap { code in
+        guard let katakana = Unicode.Scalar(code), let hiragana = Unicode.Scalar(code - 0x60) else {
+            return nil
+        }
+        return (Character(katakana), (Character(hiragana), nil))
+    })
+
 /// ASCII数字から全角数字への対応表
 ///
 /// [0]から[9]を全角に変換するために用いる

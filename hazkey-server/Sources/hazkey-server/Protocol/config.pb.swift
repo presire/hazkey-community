@@ -735,6 +735,31 @@ nonisolated struct Hazkey_Config_Profile: @unchecked Sendable {
   /// Clears the value of `nagamochiUserDictionaryHistory`. Subsequent reads from it will return its default value.
   mutating func clearNagamochiUserDictionaryHistory() {_uniqueStorage()._nagamochiUserDictionaryHistory = nil}
 
+  /// 「JIS Kana」のキーマップが有効な時、候補の選択中もメインキーの数字段でかなを入力する
+  ///
+  /// - Note: 選択中の候補を確定して、続けて入力する。テンキーと[Alt] + [1]〜[9]は対象外
+  /// - Note: デフォルトはON。OFFの場合・直接入力中・ローマ字入力では、candidate_digit_key_actionに従う
+  var kanaDigitRowInput: Bool {
+    get {_storage._kanaDigitRowInput ?? false}
+    set {_uniqueStorage()._kanaDigitRowInput = newValue}
+  }
+  /// Returns true if `kanaDigitRowInput` has been explicitly set.
+  var hasKanaDigitRowInput: Bool {_storage._kanaDigitRowInput != nil}
+  /// Clears the value of `kanaDigitRowInput`. Subsequent reads from it will return its default value.
+  mutating func clearKanaDigitRowInput() {_uniqueStorage()._kanaDigitRowInput = nil}
+
+  /// 全角の直接入力 (英数字と記号を全角で入力する) と通常入力を切り替えるホットキー
+  ///
+  /// - Note: フィールドが無い場合は[Shift] + [無変換]キー (Shift+Muhenkan)、空文字列の場合は無効
+  var fullwidthDirectHotkey: String {
+    get {_storage._fullwidthDirectHotkey ?? String()}
+    set {_uniqueStorage()._fullwidthDirectHotkey = newValue}
+  }
+  /// Returns true if `fullwidthDirectHotkey` has been explicitly set.
+  var hasFullwidthDirectHotkey: Bool {_storage._fullwidthDirectHotkey != nil}
+  /// Clears the value of `fullwidthDirectHotkey`. Subsequent reads from it will return its default value.
+  mutating func clearFullwidthDirectHotkey() {_uniqueStorage()._fullwidthDirectHotkey = nil}
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// ライブ変換 (入力中に変換結果を表示する機能) の動作
@@ -1642,7 +1667,7 @@ nonisolated extension Hazkey_Config_BackendDevice: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Profile"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0\u{3}zenzai_cpu_tiled_matmul\0\u{3}zenzai_gpu_keepalive\0\u{3}zenzai_gpu_keepalive_seconds\0\u{4}\u{2}unpin_candidate_hotkey\0\u{3}nagamochi_correction_history\0\u{3}nagamochi_user_dictionary_history\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{4}server_version\0\u{3}profile_name\0\u{3}profile_id\0\u{4}\u{4}use_default_input_ui_settings\0\u{3}auto_convert_mode\0\u{3}aux_text_mode\0\u{3}suggestion_list_mode\0\u{3}use_rich_suggestion\0\u{3}num_suggestions\0\u{3}auto_convert_min_chars\0\u{4}\u{4}use_default_conversion_ui_settings\0\u{3}num_candidates_per_page\0\u{3}use_rich_candidates\0\u{3}stop_store_new_history\0\u{4}\u{7}use_default_history_settings\0\u{3}use_profile_independent_history\0\u{3}use_input_history\0\u{4}\u{8}use_default_special_conversion_settings\0\u{3}special_conversion_mode\0\u{4}\u{9}use_default_keymap_settings\0\u{3}enabled_keymaps\0\u{4}\u{4}use_default_table_settings\0\u{3}enabled_tables\0\u{4}\u{4}submode_entry_point_chars\0\u{3}auto_convert_hotkey\0\u{4}\u{9}use_user_dictionary\0\u{4}\u{1e}use_default_zenzai_settings\0\u{3}zenzai_enable\0\u{3}zenzai_infer_limit\0\u{3}zenzai_contextual_mode\0\u{4}\u{2}use_zenzai_custom_weight\0\u{3}zenzai_weight_path\0\u{3}zenzai_backend_device_name\0\u{4}\u{d}zenzai_profile\0\u{3}zenzai_topic\0\u{3}zenzai_style\0\u{3}zenzai_preference\0\u{3}delete_learning_hotkey\0\u{3}accept_prediction_hotkey\0\u{3}zenzai_toggle_hotkey\0\u{3}use_address_dictionary\0\u{3}use_engineering_dictionary\0\u{3}use_typo_correction\0\u{3}zenzai_right_context\0\u{3}zenzai_alignment_separator\0\u{3}kana_cycle_hotkey\0\u{3}candidate_digit_key_action\0\u{3}use_postal_code_conversion\0\u{3}keypad_input_mode\0\u{3}undo_commit_hotkey\0\u{3}zenzai_cpu_tiled_matmul\0\u{3}zenzai_gpu_keepalive\0\u{3}zenzai_gpu_keepalive_seconds\0\u{4}\u{2}unpin_candidate_hotkey\0\u{3}nagamochi_correction_history\0\u{3}nagamochi_user_dictionary_history\0\u{3}kana_digit_row_input\0\u{3}fullwidth_direct_hotkey\0")
 
   fileprivate class _StorageClass {
     var _serverVersion: String? = nil
@@ -1701,6 +1726,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
     var _unpinCandidateHotkey: String? = nil
     var _nagamochiCorrectionHistory: Bool? = nil
     var _nagamochiUserDictionaryHistory: Bool? = nil
+    var _kanaDigitRowInput: Bool? = nil
+    var _fullwidthDirectHotkey: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1767,6 +1794,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       _unpinCandidateHotkey = source._unpinCandidateHotkey
       _nagamochiCorrectionHistory = source._nagamochiCorrectionHistory
       _nagamochiUserDictionaryHistory = source._nagamochiUserDictionaryHistory
+      _kanaDigitRowInput = source._kanaDigitRowInput
+      _fullwidthDirectHotkey = source._fullwidthDirectHotkey
     }
   }
 
@@ -1841,6 +1870,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         case 141: try { try decoder.decodeSingularStringField(value: &_storage._unpinCandidateHotkey) }()
         case 142: try { try decoder.decodeSingularBoolField(value: &_storage._nagamochiCorrectionHistory) }()
         case 143: try { try decoder.decodeSingularBoolField(value: &_storage._nagamochiUserDictionaryHistory) }()
+        case 144: try { try decoder.decodeSingularBoolField(value: &_storage._kanaDigitRowInput) }()
+        case 145: try { try decoder.decodeSingularStringField(value: &_storage._fullwidthDirectHotkey) }()
         default: break
         }
       }
@@ -2021,6 +2052,12 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
       try { if let v = _storage._nagamochiUserDictionaryHistory {
         try visitor.visitSingularBoolField(value: v, fieldNumber: 143)
       } }()
+      try { if let v = _storage._kanaDigitRowInput {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 144)
+      } }()
+      try { if let v = _storage._fullwidthDirectHotkey {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 145)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2086,6 +2123,8 @@ nonisolated extension Hazkey_Config_Profile: SwiftProtobuf.Message, SwiftProtobu
         if _storage._unpinCandidateHotkey != rhs_storage._unpinCandidateHotkey {return false}
         if _storage._nagamochiCorrectionHistory != rhs_storage._nagamochiCorrectionHistory {return false}
         if _storage._nagamochiUserDictionaryHistory != rhs_storage._nagamochiUserDictionaryHistory {return false}
+        if _storage._kanaDigitRowInput != rhs_storage._kanaDigitRowInput {return false}
+        if _storage._fullwidthDirectHotkey != rhs_storage._fullwidthDirectHotkey {return false}
         return true
       }
       if !storagesAreEqual {return false}

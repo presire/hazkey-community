@@ -396,6 +396,30 @@ Clear the field to disable it.</string>
                 </widget>
                </item>
                <item row="10" column="0">
+                <widget class="QLabel" name="fullwidthDirectHotkeyLabel">
+                 <property name="minimumSize">
+                  <size>
+                   <width>200</width>
+                   <height>0</height>
+                  </size>
+                 </property>
+                 <property name="text">
+                  <string>Fullwidth direct input hotkey</string>
+                 </property>
+                </widget>
+               </item>
+               <item row="10" column="1">
+                <widget class="QKeySequenceEdit" name="fullwidthDirectHotkey">
+                 <property name="toolTip">
+                  <string>Switches between kana input and fullwidth direct input, which enters letters, digits and symbols as fullwidth characters.
+Clear the field to disable it.</string>
+                 </property>
+                 <property name="clearButtonEnabled">
+                  <bool>true</bool>
+                 </property>
+                </widget>
+               </item>
+               <item row="11" column="0">
                 <widget class="QLabel" name="undoCommitHotkeyLabel">
                  <property name="minimumSize">
                   <size>
@@ -408,7 +432,7 @@ Clear the field to disable it.</string>
                  </property>
                 </widget>
                </item>
-               <item row="10" column="1">
+               <item row="11" column="1">
                 <widget class="QKeySequenceEdit" name="undoCommitHotkey">
                  <property name="toolTip">
                   <string>Undoes the last full commit and restores the composing text without learning it.
@@ -525,6 +549,20 @@ Number keys on the numeric keypad are included.</string>
                  <string>Move cursor only (commit with Enter)</string>
                 </property>
                </item>
+              </widget>
+             </item>
+             <item row="2" column="0" colspan="2">
+              <widget class="QCheckBox" name="kanaDigitRowInput">
+               <property name="toolTip">
+                <string>Available only when Main input style is JIS Kana.
+When checked, the number row commits the selected candidate and continues typing kana.
+When unchecked, the number row selects a candidate and follows "Number keys in candidate list".
+Alt + 1-9 always selects and immediately commits the candidate.
+The numeric keypad always follows "Number keys in candidate list".</string>
+               </property>
+               <property name="text">
+                <string>Type kana with the number row while selecting a candidate (Kana mode)</string>
+               </property>
               </widget>
              </item>
             </layout>

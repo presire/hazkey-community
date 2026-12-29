@@ -60,7 +60,8 @@ class ProtocolHandler {
         case .newComposingText:
             response = state.createComposingTextInstanse()
         case .inputChar(let req):
-            response = state.inputChar(inputString: req.text, bypassKeymap: req.bypassKeymap)
+            response = state.inputChar(
+                inputString: req.text, bypassKeymap: req.bypassKeymap, jisKanaKey: req.jisKanaKey)
         case .modifierEvent(let req):
             response = state.processModifierEvent(modifier: req.modType, event: req.eventType)
         case .deleteLeft:
@@ -84,6 +85,8 @@ class ProtocolHandler {
             response = state.getCandidates(is_suggest: req.isSuggest)
         case .getCurrentInputMode:
             response = state.getCurrentInputMode()
+        case .toggleFullwidthDirect:
+            response = state.toggleFullwidthDirect()
         case .saveLearningData:
             response = state.saveLearningData()
         case .getConfig:

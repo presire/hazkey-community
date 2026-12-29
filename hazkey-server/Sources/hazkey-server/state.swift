@@ -313,6 +313,8 @@ class HazkeySharedResources {
 
     /// 文字キーの入力をローマ字かな変換の意図文字へ対応付けるキーマップ
     var keymap: Keymap
+    /// JISかな配列のキーの種類と届いた文字から、入力するかなへの対応表 (「JIS Kana」が無効なら空)
+    var jisKanaKeys: JISKanaKeyMap
     /// 現在の入力テーブルの登録名 (設定の適用ごとに新しいUUIDで登録し直す)
     var currentTableName: String
 
@@ -462,7 +464,7 @@ class HazkeySharedResources {
             supplementalDictionaries: Self.supplementalDictionarySources(for: serverConfig))
 
         // キーマップとテーブルを初期化
-        self.keymap = serverConfig.loadKeymap()
+        (self.keymap, self.jisKanaKeys) = serverConfig.loadKeymap()
         self.currentTableName = UUID().uuidString
         serverConfig.loadInputTable(tableName: currentTableName)
 
@@ -604,7 +606,7 @@ extension HazkeySharedResources {
         protectedLearnedWords.removeAll()
 
         if reloadInputMapping {
-            self.keymap = serverConfig.loadKeymap()
+            (self.keymap, self.jisKanaKeys) = serverConfig.loadKeymap()
             let newTableName = UUID().uuidString
             serverConfig.loadInputTable(tableName: newTableName)
             self.currentTableName = newTableName
@@ -1467,8 +1469,8 @@ class HazkeyServerState {
         let committedText: String
         /// 確定前の組成テキスト
         let composingText: ComposingText
-        /// 確定前のサブ入力モード
-        let isSubInputMode: Bool
+        /// 確定前の入力モード
+        let inputMode: Hazkey_Commands_CurrentInputModeInfo.InputMode
         /// 確定前のZenzaiの左文脈
         let zenzaiLeftContext: String
         /// 確定前のZenzaiの右文脈
@@ -1663,8 +1665,10 @@ class HazkeyServerState {
     var isShiftPressedAlone = false
     /// [Shift]キーを押した時刻 (長押しの判定に使う)
     var shiftPressedAt: ContinuousClock.Instant?
-    /// 直接入力 (サブ入力) モードかどうか (trueの場合はローマ字かな変換せずに文字をそのまま挿入する)
-    var isSubInputMode = false
+    /// 現在の入力モード (かな、半角の直接入力、全角の直接入力)
+    var inputMode: Hazkey_Commands_CurrentInputModeInfo.InputMode = .normal
+    /// 直接入力 (サブ入力) モードかどうか (半角・全角のどちらもtrueで、ローマ字かな変換せずに文字を挿入する)
+    var isSubInputMode: Bool { inputMode != .normal }
     /// [Shift]キーの押下から解放までをタップとみなす最長時間
     ///
     /// これより長い押下は長押しとして扱い、直接入力モードを切り替えない
@@ -1808,7 +1812,7 @@ class HazkeyServerState {
 
         self.composingText = ComposingTextBox()
         self.currentCandidateList = nil
-        self.isSubInputMode = false
+        self.inputMode = .normal
         self.isShiftPressedAlone = false
         self.shiftPressedAt = nil
         self.zenzaiLeftContext = ""
@@ -1914,7 +1918,7 @@ class HazkeyServerState {
         zenzaiLeftContext = ""
         zenzaiRightContext = ""
         lastSurroundingContext = nil
-        isSubInputMode = false
+        inputMode = .normal
         isShiftPressedAlone = false
         shiftPressedAt = nil
         restoreLiveConversionComposition = nil
@@ -1937,22 +1941,26 @@ class HazkeyServerState {
 
     /// 1文字を組成テキストのカーソル位置へ挿入する
     ///
-    /// 直接入力モードでは文字をそのまま挿入して、通常モードではキーマップと入力テーブルでローマ字かな変換する
+    /// 直接入力モードでは文字をそのまま (全角の直接入力では全角にして) 挿入して、通常モードではキーマップと入力テーブルでローマ字かな変換する
     ///
-    /// [Shift]キーを単独で押下した状態で直接入力の開始文字 (設定の大文字等) を入力すると、直接入力モードに入る
+    /// かなの状態で[Shift]キーを単独で押下して直接入力の開始文字 (設定の大文字等) を入力すると、半角の直接入力モードに入る
     ///
     /// テンキーからの入力 ([bypassKeymap]が[true]) では、キーマップを参照せずに文字をそのまま入力テーブルへ渡す
     ///
     /// - Parameters:
     ///   - inputString: 入力された文字 (先頭の1文字だけを使用する)
     ///   - bypassKeymap: キーマップ (全角数字・和字記号・JISかな等) を適用しない場合は[true]
+    ///   - jisKanaKey: 届いた文字だけでは決まらないキーの種類 (対応が無い組み合わせはキーマップに従う)
     /// - Returns: 成功時は[.success]、文字列が空の場合や入力・組成の保持上限に抵触する場合は[.failed]を含むレスポンス
     /// - Note: 直接入力モードでは[bypassKeymap]に依らず直接入力として挿入する (直接入力モードを優先する)
     ///
     ///   キーマップを適用しない場合も入力テーブルの要素 ([.mapped]) として挿入するため、未確定の「n」の直後の数字で「ん」が確定する
     ///
     ///   [.direct]で挿入すると、誤字訂正と記号変換が組成全体で無効になり、入力テーブルの規則も適用されないため使用しない
-    func inputChar(inputString: String, bypassKeymap: Bool = false) -> Hazkey_ResponseEnvelope {
+    func inputChar(
+        inputString: String, bypassKeymap: Bool = false,
+        jisKanaKey: Hazkey_Commands_InputChar.JisKanaKey = .unspecified
+    ) -> Hazkey_ResponseEnvelope {
         settlePendingCommit()
         nagamochiOriginal = nil
         restoreLiveConversionComposition = nil
@@ -1968,17 +1976,37 @@ class HazkeyServerState {
         guard inputChar.utf8.count <= Self.maxInputCharacterUTF8Bytes else {
             return Self.composingLimitFailure()
         }
-        let nextSubInputMode =
-            isSubInputMode
-            || (isShiftPressedAlone
-                && serverConfig.getSubModeEntryPointChars().contains(inputChar))
+        // 開始文字で入るのはかなの状態からのみで、全角の直接入力は半角へ戻さない
+        let entersDirectInput =
+            !isSubInputMode && isShiftPressedAlone
+            && serverConfig.getSubModeEntryPointChars().contains(inputChar)
+        let nextInputMode = entersDirectInput ? .direct : inputMode
         var nextComposingText = composingText.value
-        if nextSubInputMode {
-            nextComposingText.insertAtCursorPosition(String(inputChar), inputStyle: .direct)
+        if nextInputMode != .normal {
+            let character =
+                nextInputMode == .fullwidthDirect
+                ? Self.fullwidthDirectCharacter(inputChar) : inputChar
+            // 直接入力の文字には入力テーブルの規則が適用されないため、直前の未確定の[n]は区切りで[ん]に確定する
+            // [n]のみの場合は、小文字で始まる英単語 (nVidia等) の入力のために残す
+            let precedingText = nextComposingText.convertTargetBeforeCursor
+            if precedingText.count > 1, precedingText.hasSuffix("n") {
+                var resolvedText = nextComposingText
+                resolvedText.insertAtCursorPosition([
+                    ComposingText.InputElement(
+                        piece: .compositionSeparator,
+                        inputStyle: .mapped(id: .tableName(currentTableName)))
+                ])
+                if resolvedText.convertTargetBeforeCursor == String(precedingText.dropLast()) + "ん" {
+                    nextComposingText = resolvedText
+                }
+            }
+            nextComposingText.insertAtCursorPosition(String(character), inputStyle: .direct)
         } else {
             let piece: InputPiece
             if bypassKeymap {
                 piece = .character(inputChar)
+            } else if let kana = shared.jisKanaKeys[jisKanaKey]?[inputChar] {
+                piece = .key(intention: kana, input: inputChar, modifiers: [])
             } else if let (intentionChar, overrideInputChar) = keymap[inputChar] {
                 piece = .key(
                     intention: intentionChar, input: overrideInputChar ?? inputChar, modifiers: [])
@@ -2001,13 +2029,32 @@ class HazkeyServerState {
         }
         composingText.value = nextComposingText
         releaseStalePin(for: nextComposingText)
-        isSubInputMode = nextSubInputMode
+        inputMode = nextInputMode
         isShiftPressedAlone = false
         shiftPressedAt = nil
         return Hazkey_ResponseEnvelope.with { $0.status = .success }
     }
 
+    /// 全角の直接入力で挿入する文字を返す
+    ///
+    /// ASCIIの英数字・記号と空白、[¥]を全角にして、それ以外の文字 (かな等) はそのまま返す
+    private static func fullwidthDirectCharacter(_ character: Character) -> Character {
+        switch character {
+        case " ": return "　"
+        // 全角記号のキーマップと同じ波ダッシュにする
+        case "~": return "〜"
+        case "¥": return "￥"
+        default:
+            guard let ascii = character.asciiValue, (0x21...0x7E).contains(ascii),
+                let scalar = Unicode.Scalar(UInt32(ascii) + 0xFEE0)
+            else { return character }
+            return Character(scalar)
+        }
+    }
+
     /// 修飾キーのイベントを処理して、[Shift]キーの単独タップで直接入力モードを切り替える
+    ///
+    /// かなの状態では半角の直接入力へ、半角・全角の直接入力ではかなへ切り替える
     ///
     /// [Shift]キーを押して500[ms]未満で離した場合だけ切り替え、長押しや他のキーとの同時押下 (CANCEL) では切り替えない
     ///
@@ -2027,14 +2074,9 @@ class HazkeyServerState {
                 shiftPressedAt = ContinuousClock.now
             case .release:
                 if isShiftPressedAlone {
-                    if let start = shiftPressedAt {
-                        if ContinuousClock.now - start < Self.shiftTapMaxDuration {
-                            settlePendingCommit()
-                            isSubInputMode.toggle()
-                        }
-                    } else {
+                    if shiftPressedAt.map({ ContinuousClock.now - $0 < Self.shiftTapMaxDuration }) ?? true {
                         settlePendingCommit()
-                        isSubInputMode.toggle()
+                        inputMode = inputMode == .normal ? .direct : .normal
                     }
                     isShiftPressedAlone = false
                     shiftPressedAt = nil
@@ -2061,14 +2103,27 @@ class HazkeyServerState {
         return Hazkey_ResponseEnvelope.with { $0.status = .success }
     }
 
+    /// 全角の直接入力モードを切り替える
+    ///
+    /// 全角の直接入力ではかなへ、かなと半角の直接入力では全角の直接入力へ切り替える (組成と候補は変えない)
+    ///
+    /// - Returns: 切り替え後の入力モードを含むレスポンス
+    func toggleFullwidthDirect() -> Hazkey_ResponseEnvelope {
+        settlePendingCommit()
+        inputMode = inputMode == .fullwidthDirect ? .normal : .fullwidthDirect
+        isShiftPressedAlone = false
+        shiftPressedAt = nil
+        return getCurrentInputMode()
+    }
+
     /// 現在の入力モードを返す
     ///
-    /// - Returns: 直接入力モードの場合は.direct、それ以外は.normalを含むレスポンス
+    /// - Returns: 現在の入力モードを含むレスポンス
     func getCurrentInputMode() -> Hazkey_ResponseEnvelope {
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
             $0.currentInputModeInfo = Hazkey_Commands_CurrentInputModeInfo.with {
-                $0.inputMode = isSubInputMode ? .direct : .normal
+                $0.inputMode = inputMode
             }
         }
     }
@@ -2236,7 +2291,7 @@ class HazkeyServerState {
         settlePendingCommit()
 
         let preCommitComposing = composingText.value
-        let preCommitSubMode = isSubInputMode
+        let preCommitInputMode = inputMode
         let preCommitLeftContext = zenzaiLeftContext
         let preCommitRightContext = zenzaiRightContext
 
@@ -2286,7 +2341,7 @@ class HazkeyServerState {
             cancelReadingReservation()
             composingText = ComposingTextBox()
             currentCandidateList = nil
-            isSubInputMode = false
+            inputMode = .normal
             isShiftPressedAlone = false
             shiftPressedAt = nil
             zenzaiLeftContext = ""
@@ -2298,7 +2353,7 @@ class HazkeyServerState {
                 commitKind: kind,
                 committedText: committedText,
                 composingText: preCommitComposing,
-                isSubInputMode: preCommitSubMode,
+                inputMode: preCommitInputMode,
                 zenzaiLeftContext: preCommitLeftContext,
                 zenzaiRightContext: preCommitRightContext,
                 learningAction: learningAction,
@@ -2340,7 +2395,7 @@ class HazkeyServerState {
         composingText = ComposingTextBox()
         composingText.value = snap.composingText
         currentCandidateList = nil
-        isSubInputMode = snap.isSubInputMode
+        inputMode = snap.inputMode
         isShiftPressedAlone = false
         shiftPressedAt = nil
         zenzaiLeftContext = snap.zenzaiLeftContext
@@ -2354,7 +2409,7 @@ class HazkeyServerState {
             $0.status = .success
             $0.undoLastCommitResult = Hazkey_Commands_UndoLastCommitResult.with {
                 $0.hiraganaWithCursor = Self.makeTextWithCursor(from: composingText.value)
-                $0.restoredInputMode = isSubInputMode ? .direct : .normal
+                $0.restoredInputMode = inputMode
                 $0.originalCommitKind = snap.commitKind
                 $0.committedText = snap.committedText
                 $0.deleteCodePoints = Int32(snap.committedText.unicodeScalars.count)
@@ -3584,7 +3639,7 @@ class HazkeyServerState {
                 typoInput = copiedComposingText
             }
             let usesRomajiInputTable =
-                !profile.enabledKeymaps.contains { $0.isBuiltIn && $0.filename == "JIS Kana" }
+                !profile.enabledKeymaps.contains { $0.isJISKana }
                 && profile.enabledTables.contains { !$0.isBuiltIn || $0.filename != "Kana" }
             let frozenAsciiInputStyle: InputStyle? =
                 usesRomajiInputTable ? .mapped(id: .tableName(currentTableName)) : nil
