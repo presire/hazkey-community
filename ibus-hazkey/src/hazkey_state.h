@@ -320,13 +320,14 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     /** @brief 保留表示を解決して候補カーソルを進め補助表示を更新する */
     void cursorDown();
     /**
-     * @brief メインループが写像済みの候補クリックを描画世代と照合して解決する
+     * @brief メインループが写像済みの候補クリックを候補の世代と照合して選択する
      *
+     * クリックは候補の選択のみで、確定は[Enter]か続きの入力で行う
      * 世代不一致はクリックの下でリストが変わった意味でありクリックを破棄する
      * 保留表示が残る古い描画へのクリックは、表示を解決して捨て更新後リストへの再クリックを促す
      *
      * @param globalIndex 全体候補インデックス
-     * @param generation クリック時の描画世代
+     * @param generation クリック時に表示していた候補の世代
      */
     void candidateClickedGlobal(int globalIndex, int generation);
 
@@ -1218,7 +1219,7 @@ class HazkeyState : public std::enable_shared_from_this<HazkeyState> {
     hazkey::frontend::SerialTaskExecutor::Token refreshToken_ = hazkey::frontend::SerialTaskExecutor::kInvalidToken; ///< 予約済み遅延表示タスクのトークン
     bool pendingRefreshIsSuggest_ = true;                                                                            ///< 保留表示の種別で真は予測表示
     bool executingPendingRefresh_ = false;                                                                           ///< 保留表示の実行中だけ真
-    uint64_t lookupGeneration_ = 0;                                                                                  ///< 候補描画世代でクリック照合に使う
+    uint64_t lookupGeneration_ = 0;                                                                                  ///< 候補の内容の世代でクリック照合に使用する
     bool pinned_ = false;  ///< 先頭の表記を固定中か (補助表示の更新時の値)
     std::string transientHintText_;                                                                                  ///< 一時的トグルヒント文言で空は無し
     hazkey::frontend::SerialTaskExecutor::Token hintToken_ = hazkey::frontend::SerialTaskExecutor::kInvalidToken;    ///< ヒント自動消去タスクのトークン

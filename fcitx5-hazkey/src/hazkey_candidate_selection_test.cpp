@@ -327,6 +327,34 @@ void testCandidateListPagingSelection() {
     std::cout << "[PASS] candidate list paging selection\n";
 }
 
+/// 候補UIのページ移動は選択中の一覧でのみ通知し、キー操作のページ移動では通知しない
+void testCandidateListPagingNotification() {
+    fcitx::HazkeyCandidateList list(makeCandidates(13));
+    list.setPageSize(5);
+    std::vector<int> notified;  // 通知時点の全体位置
+    list.setPagingHandler(
+        [&] { notified.push_back(list.globalCursorIndex()); });
+
+    // 未選択の一覧はページのみ移動する
+    list.toPageable()->next();
+    list.toPageable()->prev();
+    assert(notified.empty());
+
+    list.focus();
+    list.toPageable()->prev();  // 先頭ページでは動かない
+    assert(notified.empty());
+    list.toPageable()->next();
+    list.toPageable()->next();
+    list.toPageable()->next();  // 末尾ページでは動かない
+    list.toPageable()->prev();
+    assert((notified == std::vector<int>{5, 10, 5}));
+
+    list.nextPage();
+    list.prevPage();
+    assert(notified.size() == 3);
+    std::cout << "[PASS] candidate list paging notification\n";
+}
+
 /// ポインタ選択時にページ内位置を全体位置へ変換し、範囲外は拒否する
 void testPointerSelectionMapsPageLocalIndex() {
     fcitx::HazkeyCandidateList candidates(makeCandidates(13));
@@ -656,6 +684,7 @@ int main() {
     testUnmodifiedKeypadCharKeyRejectsRealModifiers();
     testFinalPageEmptySlotIsNoOp();
     testCandidateListPagingSelection();
+    testCandidateListPagingNotification();
     testTypoCorrectionComment();
     testPinnedCandidateDisplay();
     testPointerSelectionMapsPageLocalIndex();

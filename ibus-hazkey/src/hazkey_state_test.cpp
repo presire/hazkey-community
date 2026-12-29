@@ -4519,6 +4519,71 @@ void testPinnedCandidateLookupOmitsPinnedText() {
 }
 
 /**
+ * @brief 候補のクリックは選択のみで、確定は[Enter]で行うことを検証する
+ *
+ * 描画の反映を待たずに別の候補を続けてクリックした場合は、最後の候補を選択する
+ * 2打鍵目の候補更新は間引きで保留になり得て、保留中のクリックは無効になるため、入力は1打鍵にする
+ */
+void testCandidateClickSelectsWithoutCommit() {
+    UndoWiringFixture fx;
+    fx.server->setCandidates({{"候補A", ""}, {"候補B", ""}, {"候補C", ""}});
+    const auto lastLookup = [&fx] {
+        const auto signals = fx.recorder.uiSignals();
+        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
+            if (it->kind == EngineSignalRecorder::UiKind::Lookup) {
+                return it->lookup;
+            }
+            if (it->kind == EngineSignalRecorder::UiKind::HideLookup) {
+                break;
+            }
+        }
+        return EngineSignalRecorder::LookupSignal{};
+    };
+    const auto lastPreeditText = [&fx] {
+        const auto signals = fx.recorder.uiSignals();
+        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
+            if (it->kind == EngineSignalRecorder::UiKind::Preedit) {
+                return it->preedit.visible ? it->preedit.text : std::string();
+            }
+        }
+        return std::string();
+    };
+
+    fx.surrounding("", 0, 0);
+    fx.sync();
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    assert(lastLookup().visible);
+    assert(!lastLookup().cursorVisible);
+
+    for (const guint index : {1u, 2u}) {
+        fx.frontend->candidateClicked(index, 1, 0);
+        fx.sync();
+        const std::string expected = index == 1u ? "候補B" : "候補C";
+        assert(fx.recorder.commitTexts().empty());
+        assert(fx.server->commitRequestTexts().empty());
+        assert(lastPreeditText() == expected);
+        const auto lookup = lastLookup();
+        assert(lookup.visible);
+        assert(lookup.cursorVisible);
+        assert(lookup.cursorPos == index);
+    }
+
+    // メインループを回さずに続けるため、2回目は1回目の描画の反映前のクリックになる
+    fx.frontend->candidateClicked(0, 1, 0);
+    fx.frontend->candidateClicked(1, 1, 0);
+    fx.sync();
+    assert(fx.recorder.commitTexts().empty());
+    assert(lastPreeditText() == "候補B");
+    assert(lastLookup().cursorPos == 1);
+
+    assert(fx.pressAndRelease(IBUS_KEY_Return, 36) == TRUE);
+    assert(fx.server->commitRequestTexts() ==
+           std::vector<std::string>{"候補B"});
+    assert(fx.recorder.commitTexts() == std::vector<std::string>{"候補B"});
+    std::cout << "[PASS] candidate click selects without commit\n";
+}
+
+/**
  * @brief 候補の固定・解除のキー処理と表示を検証する
  *
  * - 固定中は先頭に背景色を付け、補助表示に固定した表記を出す
@@ -5531,6 +5596,7 @@ int main() {
     testUnpinHotkeyShiftAndBinding();
     testFullwidthDirectWiring();
     testPinnedCandidateLookupOmitsPinnedText();
+    testCandidateClickSelectsWithoutCommit();
     testUndoCommitRestoresAndSuppressesRepeat();
     testJisKanaKeySurvivesSurroundingGate();
     testUndoCommitFallsBackToSingleCommitOnFailure();

@@ -118,6 +118,7 @@ class HazkeyCandidateWord : public CandidateWord {
 class HazkeyCandidateList : public CommonCandidateList {
    public:
     using SelectionHandler = std::function<void(int)>;
+    using PagingHandler = std::function<void()>;
 
     /// サーバ候補から一覧を構築する
     /// @param candidates サーバから受け取った候補
@@ -149,10 +150,16 @@ class HazkeyCandidateList : public CommonCandidateList {
     bool selectCandidate(int globalIndex);
     /// 候補選択時の通知先を設定する
     void setSelectionHandler(SelectionHandler selectionHandler);
+    /// 候補UIのページ移動 (next() / prev()) で選択中の候補が変わった時の通知先を設定する
+    void setPagingHandler(PagingHandler pagingHandler);
 
-    /// 次ページへ移動して、先頭候補にカーソルを置く
+    /// 候補UIから次ページ・前ページへ移動する (候補を選択中でページが変わった場合は通知する)
+    void next() override;
+    void prev() override;
+
+    /// 次ページへ移動して、先頭候補にカーソルを置く (通知はしないため、表示は呼び出し元が更新する)
     void nextPage();
-    /// 前ページへ移動して、先頭候補にカーソルを置く
+    /// 前ページへ移動して、先頭候補にカーソルを置く (通知はしないため、表示は呼び出し元が更新する)
     void prevPage();
 
     /// 表示中のページの先頭候補にカーソルを置く (候補が無い場合は何もしない)
@@ -162,7 +169,11 @@ class HazkeyCandidateList : public CommonCandidateList {
     bool focused() const;
 
    private:
+    /// 候補を選択中で、表示ページがpreviousPageから変わった場合に通知する
+    void notifyPaging(int previousPage) const;
+
     SelectionHandler selectionHandler_; ///< 候補選択時の通知先
+    PagingHandler pagingHandler_;       ///< 候補UIのページ移動時の通知先
 };
 
 /**

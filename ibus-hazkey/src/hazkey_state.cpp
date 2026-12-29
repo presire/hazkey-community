@@ -1977,6 +1977,8 @@ bool HazkeyState::applyCandidateResponse(
     // 組成を表示し直すため、直接変換の表示を終える
     // 終えないと、[BackSpace]等の後の入力が、表示中の変換結果を直接変換の結果として確定してしまう
     isDirectConversionMode_ = false;
+    // カーソルの移動のみでは世代を進めない (描画の反映前に続けたクリックも、同じ候補を指すため有効にする)
+    ++lookupGeneration_;
     candidates_.clear();
     for (const auto& c : response.candidates()) {
         HazkeyCandidate cand;
@@ -2458,8 +2460,8 @@ void HazkeyState::completeCandidate(int globalIndex) {
 void HazkeyState::pushLookupTable() {
     // 候補テーブルは単純なスナップショットからメインループ上だけで構築して送出する
     // ワーカーがIBusLookupTableを所有することはない
-    // generationにより、後続のクリックを厳密にこの描画へ対応付けられる
-    const uint64_t generation = ++lookupGeneration_;
+    // generationにより、後続のクリックをこの候補の内容へ対応付けられる
+    const uint64_t generation = lookupGeneration_;
     if (pageSize_ <= 0 || candidates_.empty()) {
         postUi([generation](HazkeyUi& ui) {
             ui.hideLookupTable(static_cast<int>(generation));
@@ -3344,7 +3346,7 @@ void HazkeyState::candidateClickedGlobal(int globalIndex, int generation) {
         return;
     }
 
-    // 未処理の表示リフレッシュが残る前に描画したリストへのクリックは、古い候補を確定して末尾入力を落とす
+    // 未処理の表示リフレッシュが残る前に描画したリストへのクリックは、古い候補を選択して末尾入力を落とす
     // 保留リフレッシュを解決してこの古いクリックは捨て、更新後リストを出して再度クリックしてもらう
     if (refreshCoalescer_.hasPending()) {
         flushPendingRefresh();
@@ -3357,8 +3359,11 @@ void HazkeyState::candidateClickedGlobal(int globalIndex, int generation) {
         globalIndex >= static_cast<int>(candidates_.size())) {
         return;
     }
+    // クリックは選択のみで、確定は[Enter]か続きの入力で行う
+    livePreeditIndex_ = -1;
     cursorIndex_ = globalIndex;
-    completeCandidate(globalIndex);
+    updateCandidateCursor();
+    updateAuxiliaryText();
 }
 
 bool HazkeyState::isInputableKey(guint keyval) {

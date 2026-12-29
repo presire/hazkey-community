@@ -101,7 +101,7 @@ void notifySelectedCandidateCommit(HazkeyServerConnector& server,
     }
     const auto& selected =
         candidateList->getCandidate(candidateList->cursorIndex());
-    // [F6]～[F10]やページ移動で表示と選択中の候補が異なる場合は、確定する内容と一致しないため通知しない
+    // [F6]～[F10]等で表示と選択中の候補が異なる場合は、確定する内容と一致しないため通知しない
     if (shownText != selected.fallbackCommitText()) {
         return;
     }
@@ -147,7 +147,7 @@ HazkeyCandidateList::HazkeyCandidateList(
         i++;
     }
 
-    // 候補UIは、マウスホイールやページ移動キーで next() / prev()を直接呼び出し、nextPage() / prevPage()を経由しない
+    // 候補UIは、マウスホイールやページボタンで next() / prev()を直接呼び出し、nextPage() / prevPage()を経由しない
     // ページ移動後もカーソルを表示中ページに置く
     //
     // DonotChangeではカーソルが前ページに残り、focused()がtrueのまま、cursorIndex()が-1となるため、次のキー処理でgetCandidate()が失敗する
@@ -224,15 +224,41 @@ void HazkeyCandidateList::setSelectionHandler(
     selectionHandler_ = std::move(selectionHandler);
 }
 
+/// ページ移動の通知関数を保持する
+void HazkeyCandidateList::setPagingHandler(PagingHandler pagingHandler) {
+    pagingHandler_ = std::move(pagingHandler);
+}
+
+/// 候補UIの操作で次ページへ進む
+void HazkeyCandidateList::next() {
+    const int previousPage = currentPage();
+    CommonCandidateList::next();
+    notifyPaging(previousPage);
+}
+
+/// 候補UIの操作で前ページへ戻る
+void HazkeyCandidateList::prev() {
+    const int previousPage = currentPage();
+    CommonCandidateList::prev();
+    notifyPaging(previousPage);
+}
+
+/// 未選択の一覧はページのみ送り、通知しない
+void HazkeyCandidateList::notifyPaging(int previousPage) const {
+    if (currentPage() != previousPage && focused() && pagingHandler_) {
+        pagingHandler_();
+    }
+}
+
 /// 次ページへ進み、先頭候補を選択する
 void HazkeyCandidateList::nextPage() {
-    next();
+    CommonCandidateList::next();
     setCursorIndex(0);
 }
 
 /// 前ページへ戻り、先頭候補を選択する
 void HazkeyCandidateList::prevPage() {
-    prev();
+    CommonCandidateList::prev();
     setCursorIndex(0);
 }
 

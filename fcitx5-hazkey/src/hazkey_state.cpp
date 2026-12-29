@@ -1334,19 +1334,35 @@ bool HazkeyState::showCandidateList(
         response.candidates(), parts.pinnedText);
 
     candidateResult->setSelectionHandler([this](int globalIndex) {
-        // 更新前の候補クリックで古い候補を確定すると、後続入力が失われる
-        // 更新を反映してクリックを無効にして、新しい候補リストを表示して選び直せるようにする
-        if (coalescer_.hasPending()) {
-            // この処理は、HazkeyEngine::keyEvent()の外で実行されるため、更新後の表示を明示的に通知する
-            // 通知しないと古いリストが残り、次のクリックが誤った候補を指す可能性がある
+        // 一覧を作り直すとこのラムダも破棄されるため、通知先は先に控える
+        auto* ic = ic_;
+        if (isSecureInput()) {
+            // 候補の表示中に秘匿入力欄へ変わった場合は、組成を再描画せずに破棄する
+            discardForSecureInput();
+        } else if (coalescer_.hasPending()) {
+            // 更新前の候補クリックで古い候補を選択すると、その確定で後続入力が失われる
+            // 更新を反映してクリックを無効にして、新しい候補リストを表示して選び直せるようにする
             flushPendingRefresh();
-            ic_->updatePreedit();
-            ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
-            return;
+        } else {
+            // クリックは選択のみで、確定は[Enter]か続きの入力で行う
+            // ここでは一覧を作り直さない (仮想キーボードは一覧を生ポインタで扱う)
+            auto candidateList = std::dynamic_pointer_cast<HazkeyCandidateList>(ic->inputPanel().candidateList());
+            if (candidateList != nullptr && candidateList->globalCursorIndex() == globalIndex) {
+                updateCandidateCursor(candidateList);
+            }
         }
+        // この処理は、HazkeyEngine::keyEvent()の外で実行されるため、更新後の表示を明示的に通知する
+        // 通知しないと古い表示が残り、次のクリックが誤った候補を指す可能性がある
+        ic->updatePreedit();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    });
+    candidateResult->setPagingHandler([this]() {
+        // ここでは一覧を作り直さない (flushPendingRefresh()・reset()・showCandidateList()等を呼ばない)
+        // 仮想キーボードは一覧を生ポインタで扱うため、使用中の一覧が解放される
         auto candidateList = std::dynamic_pointer_cast<HazkeyCandidateList>(ic_->inputPanel().candidateList());
-        if (candidateList != nullptr && candidateList->globalCursorIndex() == globalIndex) {
-            candidateCompleteHandler(candidateList);
+        if (candidateList != nullptr) {
+            updateCandidateCursor(candidateList);
+            ic_->updatePreedit();
         }
     });
 
