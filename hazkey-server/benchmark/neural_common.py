@@ -36,6 +36,7 @@ SERVER_START_TIMEOUT_SEC = 120  # サーバのソケットが現れるまでの�
 LOADAVG_WARNING = 2.0           # 計測値が乱れる可能性を警告する負荷平均の下限
 
 REPORT_FUSION_OFF_ENV = {"GGML_VK_DISABLE_FUSION": "1"}  # Vulkanの要素演算の融合を無効にする環境変数
+DEFAULT_GOMP_SPINCOUNT = "100"  # 起動スクリプトが変換サーバへ渡すGOMP_SPINCOUNTの既定値
 INSTALL_PREFIXES = ("/usr", "/usr/local")  # 自動で探すインストール先 (パッケージとCMakeの既定)
 INSTALL_LIB_DIRS = ("lib64", "lib", "lib/*")  # <prefix>の下でサーバを置くディレクトリ (Debian系のmultiarchはglobで探す)
 INSTALL_DICTIONARY = "share/hazkey-community/Dictionary"  # <prefix>の下の変換辞書
@@ -50,6 +51,24 @@ LATENCY_PREFERENCE = "一般的な表記"   # 条件付けの[好み]
 
 
 # サーバの起動と操作
+
+
+def apply_default_gomp_spincount(env):
+    """
+    @brief OpenMPの待機の指定が無い環境へ、GOMP_SPINCOUNTの既定値を加える
+
+    hazkey-server.sh.inを通さない起動も、製品と同じ条件にする
+    GOMP_SPINCOUNT、OMP_WAIT_POLICY、OMP_WAIT_POLICY_ALLは、空文字列でも指定ありとする (起動スクリプトと同じ規則)
+
+    Args:
+        env: 環境変数の辞書 (書き換える)
+
+    Returns:
+        引数の辞書
+    """
+    if not any(name in env for name in ("GOMP_SPINCOUNT", "OMP_WAIT_POLICY", "OMP_WAIT_POLICY_ALL")):
+        env["GOMP_SPINCOUNT"] = DEFAULT_GOMP_SPINCOUNT
+    return env
 
 
 def warn_high_load():
@@ -173,6 +192,8 @@ class Server:
         if extra_env:
             # 計測条件を変えるための指定 (例: Vulkanの融合の無効化) を、固定の設定より優先する
             env.update(extra_env)
+        # extra_envのOMP_WAIT_POLICYを無効にしないよう、反映した後に加える
+        apply_default_gomp_spincount(env)
         with open(self.log_path, "wb") as log:
             try:
                 self.proc = subprocess.Popen([server_path], env=env, stdout=log, stderr=subprocess.STDOUT,

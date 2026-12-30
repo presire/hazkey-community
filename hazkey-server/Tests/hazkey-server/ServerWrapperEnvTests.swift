@@ -294,6 +294,41 @@ final class ServerWrapperEnvTests: XCTestCase {
         }
     }
 
+    // CPU推論の待機スレッドの空回り回数 (GOMP_SPINCOUNT) は、未指定の場合のみ既定値を渡す
+    // 継承した環境かenvファイルでGOMP_SPINCOUNTか待機方針 (OMP_WAIT_POLICY、OMP_WAIT_POLICY_ALL) を指定した場合は、追加も上書きもしない
+    func testSpinCountDefaultAppliesOnlyWhenNoSpinSettingIsSpecified() throws {
+        let root = try TestTempRoot.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let wrapper = try makeWrapper(in: root)
+        let cases: [(envFile: String?, inherited: [String: String], spinCount: String?, waitPolicy: String?)] = [
+            (nil, [:], "100", nil),
+            ("HAZKEY_A=1\n", [:], "100", nil),
+            ("GOMP_SPINCOUNT=7\n", [:], "7", nil),
+            ("OMP_WAIT_POLICY=active\n", [:], nil, "active"),
+            ("OMP_WAIT_POLICY_ALL=passive\n", [:], nil, nil),
+            (nil, ["GOMP_SPINCOUNT": "9"], "9", nil),
+            (nil, ["GOMP_SPINCOUNT": ""], "", nil),
+            (nil, ["OMP_WAIT_POLICY": "active"], nil, "active"),
+            (nil, ["OMP_WAIT_POLICY_ALL": "passive"], nil, nil),
+        ]
+
+        for (index, testCase) in cases.enumerated() {
+            let configHome = root.appendingPathComponent("config\(index)", isDirectory: true)
+            if let envFile = testCase.envFile {
+                try writeEnvFile(envFile, configHome: configHome)
+            }
+            for shell in shells {
+                let label = "\(shell.joined(separator: " ")): case \(index)"
+                let result = try run(
+                    shell: shell, wrapper: wrapper, root: root, configHome: configHome.path,
+                    arguments: [], extraEnvironment: testCase.inherited)
+                XCTAssertEqual(result.status, 0, "\(label): \(result.standardError)")
+                XCTAssertEqual(result.environment["GOMP_SPINCOUNT"], testCase.spinCount, label)
+                XCTAssertEqual(result.environment["OMP_WAIT_POLICY"], testCase.waitPolicy, label)
+            }
+        }
+    }
+
     // SELinuxのラベルのない古いソケットとロックファイルを、使用中でない場合だけ片付けてから変換サーバを起動する
     // ラベルはstatの[%C]を差し替えて与える (実際のラベルの付け替えにはroot権限とポリシーが必要なため)
     // 使用中のロックファイル、正しいラベルのファイル、SELinuxで制限されない変換サーバの場合は削除しない

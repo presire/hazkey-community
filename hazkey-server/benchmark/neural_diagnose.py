@@ -76,7 +76,7 @@ SESSION_ENV = {"HAZKEY_ZENZAI_DEADLINE_MS": "0"}  # 推論の打ち切りで結�
 CONTROLLED_ENV = ("GGML_VK_KEEPALIVE", "GGML_VK_DISABLE_FUSION", "GGML_VK_PERF_LOGGER",
                   "GGML_VK_PERF_LOGGER_FREQUENCY", "GGML_VK_PIPELINE_STATS", "HAZKEY_ZENZAI_MODEL",
                   "HAZKEY_ZENZAI_DEADLINE_MS")  # セッションごとに指定するため、親の値を引き継がない
-PARENT_ENV_PREFIXES = ("GGML_", "HAZKEY_", "VK_", "RADV_", "ANV_", "MESA_", "__GL_")
+PARENT_ENV_PREFIXES = ("GGML_", "HAZKEY_", "VK_", "RADV_", "ANV_", "MESA_", "__GL_", "GOMP_", "OMP_")
 KEEPALIVE_ENV = {"GGML_VK_KEEPALIVE": "3"}
 GPU_PERF_ENV = {"GGML_VK_PERF_LOGGER": "1", "GGML_VK_PERF_LOGGER_FREQUENCY": "1"}
 FUSION_OFF_ENV = dict(nc.REPORT_FUSION_OFF_ENV)
@@ -704,7 +704,7 @@ def user_settings():
     base = os.path.join(config_home, "hazkey-community")
     env_lines = []
     for line in (read_text(os.path.join(base, "env")) or "").splitlines():
-        match = re.match(r"^\s*(?:export\s+)?((?:GGML_|HAZKEY_|VK_|RADV_|ANV_|MESA_|__GL_)[A-Z0-9_]*)=(.*)$", line)
+        match = re.match(r"^\s*(?:export\s+)?((?:GGML_|HAZKEY_|VK_|RADV_|ANV_|MESA_|__GL_|GOMP_|OMP_)[A-Z0-9_]*)=(.*)$", line)
         if match:
             env_lines.append(public_env_value(match.group(1), match.group(2)))
     found = {}
@@ -1640,6 +1640,10 @@ class Session:
         env.update(extra_env)
         if device != "CPU":
             env.update(PIPELINE_STATS_ENV)
+        # 親の指定か既定値として実際に渡る空回りの回数を、構成ごとの環境変数としてレポートに残す
+        spin_count = nc.apply_default_gomp_spincount({**os.environ, **env}).get("GOMP_SPINCOUNT")
+        if spin_count is not None:
+            env["GOMP_SPINCOUNT"] = spin_count
         self.env = env
         ctx.sessions.append(self)
         ctx.progress(self)

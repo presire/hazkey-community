@@ -308,6 +308,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(neural_common.describe_exit_code(139), "終了コード 139 (シグナル SIGSEGV の可能性)")
         self.assertEqual(neural_common.describe_exit_code(3), "終了コード 3")
 
+    def test_default_gomp_spincount_keeps_user_choice(self):
+        """
+        @brief OpenMPの待機の指定が無い場合のみ、GOMP_SPINCOUNT=100を加える (空文字列も指定とする)
+        """
+        apply = neural_common.apply_default_gomp_spincount
+        self.assertEqual(apply({}), {"GOMP_SPINCOUNT": "100"})
+        for specified in ({"GOMP_SPINCOUNT": "0"}, {"GOMP_SPINCOUNT": ""},
+                          {"OMP_WAIT_POLICY": "active"}, {"OMP_WAIT_POLICY": ""},
+                          {"OMP_WAIT_POLICY_ALL": "passive"}):
+            self.assertEqual(apply(dict(specified)), specified)
+
     def test_server_start_error_reports_self_exit_code(self):
         """
         @brief 起動待機中に自分でSIGSEGV終了したサーバは、終了コード-11を持つServerStartErrorになる

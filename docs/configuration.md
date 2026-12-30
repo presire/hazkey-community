@@ -57,6 +57,7 @@ hazkey-community-serverの起動時、ラッパースクリプトがこのファ
 | **`VK_ICD_FILENAMES`** | 同上 (Vulkan loader向けの別名)<br>`VK_DRIVER_FILES`と同じ値を指定する | 同上 |
 | **`HAZKEY_ZENZAI_CPU_THREADS`** | ニューラル変換 CPU推論のスレッド数<br>(GPU / iGPUで推論するときは、この指定に関わらず1スレッドで動作する) | `1`〜`8`<br>未設定・無効値時はデフォルト動作 |
 | **`HAZKEY_ZENZAI_DEADLINE_MS`** | ニューラル変換 CPU推論1回の上限時間 (ミリ秒) | `0`〜`2000`<br>`0`は期限なし<br><br>超過時はニューラル変換なしにフォールバック |
+| **`GOMP_SPINCOUNT`** | ニューラル変換のCPU推論で、待機中のスレッドが眠る前に空回りする回数 (上級者向け)<br>他の処理でCPUが混んでいる時に変換が止まるのを防ぐ。 | `0`以上の整数<br>未設定時は`100`<br>`OMP_WAIT_POLICY`か`OMP_WAIT_POLICY_ALL`を設定した場合は、この既定値を渡さない |
 | **`HAZKEY_ZENZAI_MODEL`** | ニューラル変換モデルファイル (`zenzai.gguf`) の明示指定 (上級者向け) | 実在する通常ファイルのパス |
 | **`HAZKEY_DICTIONARY`** | 辞書ディレクトリの明示指定 (上級者向け) | 実在するディレクトリのパス |
 | **`HAZKEY_ADDRESS_DICTIONARY`** | 住所辞書 (`AddressDictionary`) ディレクトリの明示指定 (上級者向け)<br>設定するとその値のみを用いて、実在するディレクトリでなければ住所辞書を無効にする (システム配備へは切り替えない)<br>未設定時は、`/usr/share/hazkey-community/AddressDictionary`を使用 | ディレクトリのパス |

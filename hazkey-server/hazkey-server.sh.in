@@ -309,6 +309,23 @@ fi
 # HAZKEY_ZENZAI_CPU_THREADS=1..8 (GPUでは使用せず、常に1スレッド)
 # HAZKEY_ZENZAI_DEADLINE_MS=0..2000 ("0"は期限なし)
 
+# CPU推論で使用するOpenMP (libgomp) の待機スレッドが、眠る前に空回りする回数を抑える
+# 既定の30万回では、ほかの処理でCPUが混んだ時に空回りがコアをふさぎ、変換が止まる
+# 100回は、低性能CPUの混雑時と通常時の両方の応答を実測して選んだ値である
+# libgompは変換サーバの処理が始まる前 (mainより前) にこの値を読むため、ここで渡す
+#
+# GOMP_SPINCOUNT、OMP_WAIT_POLICY、OMP_WAIT_POLICY_ALLのいずれかを、
+# 継承した環境かenvファイルで指定している場合は何もしない (空文字列も指定とみなす)
+# GOMP_SPINCOUNTは待機方針の指定より優先されるため、利用者の指定を無効にしないよう全て確認する
+case " $hazkey_env_names " in
+    *" GOMP_SPINCOUNT "* | *" OMP_WAIT_POLICY "* | *" OMP_WAIT_POLICY_ALL "*) ;;
+    *)
+        if [ -z "${GOMP_SPINCOUNT+x}${OMP_WAIT_POLICY+x}${OMP_WAIT_POLICY_ALL+x}" ]; then
+            export GOMP_SPINCOUNT=100
+        fi
+        ;;
+esac
+
 # Vulkan ICDの選択は、システムのVulkan Loaderの標準探索へ委ねる
 # ([VK_DRIVER_FILES]や[VK_ICD_FILENAMES]を上書きしない)
 #

@@ -222,10 +222,12 @@ class ReportTests(unittest.TestCase):
         environ = {"GGML_VK_DISABLE_MMVQ": "1", "HAZKEY_ZENZAI_CPU_THREADS": "4",
                    "VK_DRIVER_FILES": "/home/tester/icd.json", "GITHUB_TOKEN": "secret", "HOME": "/home/tester"}
         conditions = dict(neural_benchmark.report_conditions(args, environ))
-        self.assertEqual(conditions["環境変数"], "`GGML_VK_DISABLE_MMVQ=1`, `HAZKEY_ZENZAI_CPU_THREADS=4`, "
-                                               "`VK_DRIVER_FILES=/home/tester/icd.json`")
+        self.assertEqual(conditions["環境変数"], "`GGML_VK_DISABLE_MMVQ=1`, `GOMP_SPINCOUNT=100`, "
+                                               "`HAZKEY_ZENZAI_CPU_THREADS=4`, `VK_DRIVER_FILES=/home/tester/icd.json`")
+        self.assertNotIn("GOMP_SPINCOUNT", environ)
         self.assertEqual(conditions["コマンド"], "`neural_benchmark.py report --quick --output /home/tester/out.md`")
-        self.assertEqual(dict(neural_benchmark.report_conditions(args, {}))["環境変数"], "なし")
+        self.assertEqual(dict(neural_benchmark.report_conditions(args, {"OMP_WAIT_POLICY": "active"}))["環境変数"],
+                         "`OMP_WAIT_POLICY=active`")
         with mock.patch.object(neural_common.os.path, "expanduser", return_value="/home/tester"), \
                 mock.patch.object(neural_common.getpass, "getuser", return_value="tester"):
             report = neural_benchmark.build_report([("OS", "test")], [], [], [], [], True, 1,

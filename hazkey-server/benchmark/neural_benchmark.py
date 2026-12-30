@@ -51,10 +51,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from neural_common import (  # noqa: E402
     DEFAULT_MODELS_DIR, HERE, LATENCY_INFER_LIMIT, LATENCY_INTERVAL_MS, LATENCY_PREFERENCE, LATENCY_STYLE,
-    LATENCY_TOPIC, REPORT_FUSION_OFF_ENV, Server, add_install_options, base_config, check_model_loaded,
-    collect_environment, git_short_commit, gpu_runtime_suspended, latency_configure, load_protocol,
-    load_readings, parse_pp_dpm_sclk, percentile, print_dependency_help, read_cpu_clock_mhz, read_events,
-    read_log_tail, resolve_installation, sanitize_data, sanitize_text, select_devices, warn_high_load,
+    LATENCY_TOPIC, REPORT_FUSION_OFF_ENV, Server, add_install_options, apply_default_gomp_spincount, base_config,
+    check_model_loaded, collect_environment, git_short_commit, gpu_runtime_suspended, latency_configure,
+    load_protocol, load_readings, parse_pp_dpm_sclk, percentile, print_dependency_help, read_cpu_clock_mhz,
+    read_events, read_log_tail, resolve_installation, sanitize_data, sanitize_text, select_devices, warn_high_load,
 )
 
 BASELINE_LABEL = "ニューラル変換 OFF"   # ニューラル変換を使用しない計測の列の見出し
@@ -80,7 +80,7 @@ REPORT_QUICK_READINGS = 40          # --quickで使用する読みの数
 REPORT_MINUTES_PER_RUN = 3.0        # 所要時間の概算に使用する、1組み合わせあたりの分数 (読み135件)
 REPORT_FULL_READINGS = 135          # 概算の基準にする読みの数
 REPORT_DEFAULT_OUTPUT = "~/hazkey-benchmark-report.md"  # レポートの既定の保存先
-REPORT_ENV_PREFIXES = ("GGML_", "HAZKEY_ZENZAI_", "RADV_", "ANV_", "MESA_")  # 計測条件に記録する環境変数の接頭辞
+REPORT_ENV_PREFIXES = ("GGML_", "HAZKEY_ZENZAI_", "RADV_", "ANV_", "MESA_", "GOMP_", "OMP_")  # 計測条件に記録する環境変数の接頭辞
 REPORT_ENV_NAMES = (  # 計測条件に記録するVulkan Loaderの環境変数
     "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES",
     "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE",
@@ -964,7 +964,8 @@ def run_variant(
             str(model_path),
         ]
         try:
-            proc = subprocess.run(command, capture_output=True, text=True, check=False)
+            proc = subprocess.run(command, capture_output=True, text=True, check=False,
+                                  env=apply_default_gomp_spincount(dict(os.environ)))
         except OSError as e:
             return CellResult(note=f"{BENCH_NAME}を実行できません: {e}")
     if proc.returncode == EXIT_UNSUPPORTED:
@@ -1263,6 +1264,7 @@ def report_conditions(args, environ=None):
 
     環境変数を変えて計測した複数のレポートを見分けるため、性能に関わる環境変数の値も記録する
     秘密の情報を載せないよう、記録する環境変数は接頭辞と名前で限る
+    GOMP_SPINCOUNTの既定値は、指定が無くても変換サーバへ渡るため、反映して記録する
 
     Args:
         args: コマンドライン引数
@@ -1271,10 +1273,10 @@ def report_conditions(args, environ=None):
     Returns:
         (項目名, 値) のリスト
     """
-    environ = os.environ if environ is None else environ
+    environ = apply_default_gomp_spincount(dict(os.environ if environ is None else environ))
     names = sorted(name for name in environ
                    if name.startswith(REPORT_ENV_PREFIXES) or name in REPORT_ENV_NAMES)
-    variables = ", ".join(f"`{name}={environ[name]}`" for name in names) or "なし"
+    variables = ", ".join(f"`{name}={environ[name]}`" for name in names)
     command = " ".join(["neural_benchmark.py"] + [shlex.quote(item) for item in getattr(args, "command_line", [])])
     return [
         ("コマンド", f"`{command}`"),
