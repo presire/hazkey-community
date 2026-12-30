@@ -1,9 +1,9 @@
 /**
- * @file hazkey_candidate_selection_test.cpp
- * @brief 候補リストのページ写像・数字キー選択・注記・確定失敗時の縮退・継続入力時の確定通知を検証する
+ * @file fcitx5_hazkey_test.cpp
+ * @brief fcitx5-hazkeyの候補選択・プレエディット・ライブ変換トグルの単体テスト
  *
- * Fcitx 5 の候補リストがページ内位置と全体位置を正しく対応付けることと
- * 候補確定RPCが失敗しても表示中の候補を失わないことを確認する
+ * Fcitx 5 の候補リストのページ写像と注記・確定失敗時の縮退・継続入力時の確定通知、
+ * HazkeyPreeditのインライン表示とカーソル位置、ライブ変換トグルのモード遷移を検証する
  */
 
 #include <arpa/inet.h>
@@ -15,19 +15,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
 #include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
 #include <fcitx/inputcontextmanager.h>
-#include <iostream>
+#include <fcitx/text.h>
+
 #include "base.pb.h"
+#include "config.pb.h"
 #include "hazkey_candidate.h"
 #include "hazkey_preedit.h"
 #include "hazkey_server_connector.h"
 #include "hazkey_socket_path.h"
+#include "live_convert_mode.h"
 
 namespace {
 
@@ -59,10 +64,10 @@ makeCandidatesWithTypoCorrection() {
 }
 
 /**
- * @brief 訂正候補だけが注記を持ち、表記は変わらないことを検証する
+ * @brief 訂正候補のみが注記を持ち、表記は変化しないことを検証する
  *
- * 注記の間隔は通常書体、注記本体だけが斜体になる
- * 注記はFcitx 5.1.9以降のみで、それ以前は訂正フラグと表記だけを検証する
+ * 注記の間隔は通常書体、注記本体のみが斜体になる
+ * 注記はFcitx 5.1.9以降のみで、それ以前は訂正フラグと表記のみを検証する
  */
 void testTypoCorrectionComment() {
     fcitx::HazkeyCandidateList candidates(makeCandidatesWithTypoCorrection());
@@ -115,7 +120,7 @@ void testTypoCorrectionComment() {
 }
 
 /**
- * @brief 固定中の表記を一覧の行から省き、表記全体は確定とpreeditに残ることを検証する
+ * @brief 固定中の表記を一覧の行から省き、表記全体は確定とプレエディットに残ることを検証する
  *
  * 固定の表記で始まらない訂正候補は全体を表示し、注記は表示用の文字列の桁数で揃える
  */
@@ -247,12 +252,17 @@ void testCandidateDigitPageLocalIndexMapsMainAndKeypadDigits() {
     std::cout << "[PASS] candidate digit page local index\n";
 }
 
-/// 修飾キー付きのテンキーはアプリケーションへ渡すため受け付けない
-void testUnmodifiedKeypadCharKeyRejectsRealModifiers() {
+/// テンキーの文字キーは、修飾キー付きの場合のみ対象外とする
+void testUnmodifiedKeypadCharKeyChecksModifiers() {
     using fcitx::KeyState;
     using fcitx::KeyStates;
     const std::array keypadChars{FcitxKey_KP_0, FcitxKey_KP_Decimal,
                                  FcitxKey_KP_Add, FcitxKey_KP_Separator};
+    const std::array nonModifierStates{
+        KeyStates{},
+        KeyStates(KeyState::NumLock) | KeyState::CapsLock,
+        KeyStates(1U << 13) | KeyState::NumLock,
+    };
     const std::array modifierStates{
         KeyStates(KeyState::Shift),
         KeyStates(KeyState::Ctrl) | KeyState::Alt | KeyState::Shift,
@@ -260,11 +270,16 @@ void testUnmodifiedKeypadCharKeyRejectsRealModifiers() {
         KeyStates(1U << 13) | KeyState::Alt,
     };
     for (const auto keySym : keypadChars) {
+        for (const auto states : nonModifierStates) {
+            assert(fcitx::isUnmodifiedKeypadCharKey(fcitx::Key{keySym, states}));
+        }
         for (const auto states : modifierStates) {
             assert(!fcitx::isUnmodifiedKeypadCharKey(fcitx::Key{keySym, states}));
         }
     }
-    std::cout << "[PASS] unmodified keypad char key rejects real modifiers\n";
+    assert(!fcitx::isUnmodifiedKeypadCharKey(fcitx::Key{FcitxKey_1}));
+    assert(!fcitx::isUnmodifiedKeypadCharKey(fcitx::Key{FcitxKey_a}));
+    std::cout << "[PASS] unmodified keypad char key checks modifiers\n";
 }
 
 /// 末尾ページの空き位置では選択せず、実在位置は選択する
@@ -373,7 +388,7 @@ void testPointerSelectionMapsPageLocalIndex() {
     std::cout << "[PASS] pointer selection maps page local index\n";
 }
 
-/// 確定文字列の送出だけを記録するテスト用入力コンテキスト
+/// 確定文字列の送出のみを記録するテスト用入力コンテキスト
 class RecordingInputContext final : public fcitx::InputContext {
    public:
     explicit RecordingInputContext(fcitx::InputContextManager& manager)
@@ -521,7 +536,7 @@ class FakeCommitServer {
  * @brief 応答喪失・失敗・旧レイアウトのいずれでも選択候補を失わないことを検証する
  *
  * 候補Aの表示中に数字キーで候補Bへ移した状態で確定RPCを送り、
- * 選択前のpreeditではなく候補Bと残り読みを1回だけ送出し、確定RPCを再送しないことを確認する
+ * 選択前のプレエディットではなく候補Bと残り読みを1回のみ送出し、確定RPCを再送しないことを確認する
  * @param response 模擬サーバの応答方法
  */
 void runFallbackCommitCase(CommitResponse response) {
@@ -593,7 +608,7 @@ void runSelectedCandidateCommitCase(CommitResponse response) {
     fcitx::HazkeyPreedit preedit(&ic);
     fcitx::HazkeyCandidateList list(makeCandidatesWithRest());
     list.setPageSize(5);
-    // 2ページ目の2件目 (全体の位置は6) を選択して、実際の表示と同じ形でpreeditへ反映する
+    // 2ページ目の2件目 (全体の位置は6) を選択して、実際の表示と同じ形でプレエディットへ反映する
     list.setPage(1);
     list.setCursorIndex(1);
     preedit.setMultiSegmentPreedit(
@@ -669,10 +684,356 @@ void testFallbackCommitOnTransportFailureOrLegacyResponse() {
     std::cout << "[PASS] fallback commit on transport failure or legacy response\n";
 }
 
+/**
+ * @brief 検証に使用する表示モードの一件分
+ */
+struct DisplayMode {
+    bool inlinePreedit;  ///< インライン表示を検証する場合はtrue
+    const char* name;    ///< 表示用のモード名
+};
+
+/// 両方の表示モードを常に同じ表で検証する
+const std::vector<DisplayMode> kModes = {{false, "non-inline"},
+                                        {true, "inline"}};
+
+/**
+ * @class FakeInputContext
+ * @brief InputPanelとcommitStringの結果を検証するためのテスト用InputContext
+ */
+class FakeInputContext final : public fcitx::InputContext {
+   public:
+    /**
+     * @brief 指定した能力フラグを持つテスト用InputContextを生成する
+     * @param manager 所属させるInputContextManager
+     * @param flags テスト対象へ与える能力フラグ
+     */
+    FakeInputContext(fcitx::InputContextManager& manager,
+                     fcitx::CapabilityFlags flags)
+        : fcitx::InputContext(manager) {
+        created();
+        setCapabilityFlags(flags);
+    }
+
+    /// Fcitx 5のInputContext規約に従い破棄前にdestroy()を呼ぶ
+    ~FakeInputContext() override { destroy(); }
+
+    /// テスト用フロントエンド名を返す
+    const char* frontend() const override { return "test"; }
+
+    /// 最後に確定された文字列を返す
+    const std::string& lastCommitted() const { return lastCommitted_; }
+
+   protected:
+    /// 確定文字列を検証用に記録する
+    void commitStringImpl(const std::string& text) override {
+        lastCommitted_ = text;
+    }
+    void deleteSurroundingTextImpl([[maybe_unused]] int offset,
+                                   [[maybe_unused]] unsigned int size) override {}
+    void forwardKeyImpl(
+        [[maybe_unused]] const fcitx::ForwardKeyEvent& key) override {}
+    void updatePreeditImpl() override {}
+
+   private:
+    std::string lastCommitted_;  ///< 最後にcommitStringImplで受け取った確定文字列
+};
+
+/// 表示モードに応じて使用される側のプレエディットを返す
+const fcitx::Text& activePreedit(const fcitx::InputContext& ic,
+                                 bool inlinePreedit) {
+    return inlinePreedit ? ic.inputPanel().clientPreedit()
+                         : ic.inputPanel().preedit();
+}
+
+/// 表示モードに応じて未使用となる側のプレエディットを返す
+const fcitx::Text& inactivePreedit(const fcitx::InputContext& ic,
+                                   bool inlinePreedit) {
+    return inlinePreedit ? ic.inputPanel().preedit()
+                         : ic.inputPanel().clientPreedit();
+}
+
+/// セグメントを連結した文字列を返す
+std::string joinedText(const fcitx::Text& text) {
+    std::string joined;
+    for (size_t i = 0; i < text.size(); ++i) {
+        joined += text.stringAt(i);
+    }
+    return joined;
+}
+
+/// 全セグメントが同じ書式かを返す
+bool allSegmentsHave(const fcitx::Text& text, fcitx::TextFormatFlag flag) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text.formatAt(i) != flag) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief setSimplePreeditが非インラインではカーソル未設定、インラインではUTF-8バイト末尾へ置くことを検証する
+ */
+void testSimplePreedit() {
+    /// 単一セグメント表示の一件分
+    struct Case {
+        const char* text;  ///< 表示する文字列
+    };
+    const std::vector<Case> cases = {
+        {"hello"}, {"こんにちは"}, {"あ😀い"}, {"あ👩‍💻"}, {""}};
+    for (const auto& mode : kModes) {
+        for (const auto& tc : cases) {
+            fcitx::InputContextManager manager;
+            FakeInputContext ic(
+                manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                            : fcitx::CapabilityFlags{});
+            fcitx::HazkeyPreedit preedit(&ic);
+            preedit.setSimplePreedit(tc.text);
+
+            const std::string text(tc.text);
+            const auto& shown = activePreedit(ic, mode.inlinePreedit);
+            assert(shown.toString() == text);
+            assert(shown.cursor() ==
+                   (mode.inlinePreedit ? static_cast<int>(text.size()) : -1));
+            assert(inactivePreedit(ic, mode.inlinePreedit).empty());
+            if (text.empty()) {
+                assert(shown.empty());
+            } else {
+                assert(joinedText(shown) == text);
+                assert(allSegmentsHave(shown, fcitx::TextFormatFlag::Underline));
+            }
+        }
+    }
+    std::cout << "[PASS] simple preedit\n";
+}
+
+/**
+ * @brief 固定中の表記と一致する先頭のみが太字になり、表示とカーソルは変わらないことを検証する
+ */
+void testSimplePreeditPinned() {
+    /// 固定中の表示の一件分
+    struct Case {
+        const char* text;    ///< 表示する文字列
+        const char* pinned;  ///< 先頭に固定している表記
+        const char* bold;    ///< 太字になる範囲
+    };
+    const std::vector<Case> cases = {{"会議を使う", "会議", "会議"},
+                                     {"会議", "会議", "会議"},
+                                     {"かいぎ", "会議", ""},
+                                     {"会", "会議", ""},
+                                     {"会議を使う", "", ""}};
+    for (const auto& mode : kModes) {
+        for (const auto& tc : cases) {
+            fcitx::InputContextManager manager;
+            FakeInputContext ic(
+                manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                            : fcitx::CapabilityFlags{});
+            fcitx::HazkeyPreedit preedit(&ic);
+            preedit.setSimplePreedit(tc.text, tc.pinned);
+
+            const std::string text(tc.text);
+            const auto& shown = activePreedit(ic, mode.inlinePreedit);
+            assert(joinedText(shown) == text);
+            assert(shown.cursor() ==
+                   (mode.inlinePreedit ? static_cast<int>(text.size()) : -1));
+            std::string bold;
+            for (size_t i = 0; i < shown.size(); ++i) {
+                assert(shown.formatAt(static_cast<int>(i)).test(fcitx::TextFormatFlag::Underline));
+                if (shown.formatAt(static_cast<int>(i)).test(fcitx::TextFormatFlag::Bold)) {
+                    bold += shown.stringAt(static_cast<int>(i));
+                }
+            }
+            assert(bold == tc.bold);
+        }
+    }
+    std::cout << "[PASS] simple preedit pinned\n";
+}
+
+/**
+ * @brief setRawPreeditWithCaretがインライン有無に依らず指定UTF-8バイト位置へカーソルを置くことを検証する
+ */
+void testRawPreeditWithCaret() {
+    for (const auto& mode : kModes) {
+        for (const int cursor : {7, 0}) {
+            fcitx::InputContextManager manager;
+            FakeInputContext ic(
+                manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                            : fcitx::CapabilityFlags{});
+            fcitx::HazkeyPreedit preedit(&ic);
+            preedit.setRawPreeditWithCaret("あ😀い", cursor);
+            const auto& shown = activePreedit(ic, mode.inlinePreedit);
+            assert(shown.toString() == "あ😀い");
+            assert(shown.cursor() == cursor);
+            assert(joinedText(shown) == "あ😀い");
+            assert(allSegmentsHave(shown, fcitx::TextFormatFlag::Underline));
+            assert(inactivePreedit(ic, mode.inlinePreedit).empty());
+        }
+    }
+    std::cout << "[PASS] raw preedit with caret\n";
+}
+
+/**
+ * @brief setSimplePreeditHighlightedが先頭カーソル (0) で単一セグメントを強調表示することを検証する
+ */
+void testSimplePreeditHighlighted() {
+    for (const auto& mode : kModes) {
+        fcitx::InputContextManager manager;
+        FakeInputContext ic(
+            manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                        : fcitx::CapabilityFlags{});
+        fcitx::HazkeyPreedit preedit(&ic);
+        preedit.setSimplePreeditHighlighted("漢字");
+        const auto& shown = activePreedit(ic, mode.inlinePreedit);
+        assert(shown.toString() == "漢字");
+        assert(shown.cursor() == 0);
+        assert(shown.size() == 1);
+        assert(shown.formatAt(0) == fcitx::TextFormatFlag::HighLight);
+        assert(inactivePreedit(ic, mode.inlinePreedit).empty());
+    }
+    std::cout << "[PASS] simple preedit highlighted\n";
+}
+
+/**
+ * @brief setMultiSegmentPreeditが文節位置に応じて装飾とUTF-8バイトカーソルを設定することを検証する
+ *
+ * 負のcursorSegmentは未設定へ、インラインではUTF-8バイト末尾 (空は0) へ解決する
+ */
+void testMultiSegmentPreedit() {
+    /// 複数セグメント表示の一件分
+    struct Case {
+        std::vector<std::string> segments;  ///< 文節列
+        int cursorSegment;                  ///< カーソルを置く文節番号
+    };
+    const std::vector<Case> cases = {
+        {{"変換", "ちゅう"}, 0},
+        {{"確定", "変換", "残り"}, 1},
+        {{"あ", "😀い"}, -1},
+        {{}, -1},
+    };
+    for (const auto& mode : kModes) {
+        for (const auto& tc : cases) {
+            fcitx::InputContextManager manager;
+            FakeInputContext ic(
+                manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                            : fcitx::CapabilityFlags{});
+            fcitx::HazkeyPreedit preedit(&ic);
+            preedit.setMultiSegmentPreedit(tc.segments, tc.cursorSegment);
+
+            std::string expectedText;
+            for (const auto& segment : tc.segments) {
+                expectedText += segment;
+            }
+            const auto& shown = activePreedit(ic, mode.inlinePreedit);
+            assert(shown.toString() == expectedText);
+            assert(joinedText(shown) == expectedText);
+            assert(inactivePreedit(ic, mode.inlinePreedit).empty());
+            if (tc.segments.empty()) {
+                assert(shown.empty());
+                assert(shown.cursor() == (mode.inlinePreedit ? 0 : -1));
+                continue;
+            }
+            if (tc.cursorSegment < 0) {
+                assert(shown.cursor() ==
+                       (mode.inlinePreedit
+                            ? static_cast<int>(expectedText.size())
+                            : -1));
+                assert(allSegmentsHave(shown,
+                                       fcitx::TextFormatFlag::Underline));
+                continue;
+            }
+            assert(shown.cursor() ==
+                   static_cast<int>([&] {
+                       std::string prefix;
+                       for (int i = 0; i < tc.cursorSegment; ++i) {
+                           prefix += tc.segments[i];
+                       }
+                       return prefix.size();
+                   }()));
+            assert(shown.size() == tc.segments.size());
+            for (size_t i = 0; i < tc.segments.size(); ++i) {
+                assert(shown.stringAt(i) == tc.segments[i]);
+                const auto expectedFormat =
+                    static_cast<int>(i) == tc.cursorSegment
+                        ? fcitx::TextFormatFlag::HighLight
+                        : (static_cast<int>(i) < tc.cursorSegment
+                               ? fcitx::TextFormatFlag::NoFlag
+                               : fcitx::TextFormatFlag::Underline);
+                assert(shown.formatAt(i) == expectedFormat);
+            }
+        }
+    }
+    std::cout << "[PASS] multi segment preedit\n";
+}
+
+/**
+ * @brief text()とcommitPreedit()がインライン・非インライン双方で設定文字列を扱うことを検証する
+ */
+void testTextAndCommitPreedit() {
+    for (const auto& mode : kModes) {
+        fcitx::InputContextManager manager;
+        FakeInputContext ic(
+            manager, mode.inlinePreedit ? fcitx::CapabilityFlag::Preedit
+                                        : fcitx::CapabilityFlags{});
+        fcitx::HazkeyPreedit preedit(&ic);
+        preedit.setSimplePreedit("変換結果");
+        assert(preedit.text() == "変換結果");
+        preedit.commitPreedit();
+        assert(ic.lastCommitted() == "変換結果");
+    }
+    std::cout << "[PASS] text and commit preedit\n";
+}
+
+using M = hazkey::config::Profile_AutoConvertMode;
+
+/// 現在モードと記憶モードから、次モードと更新後の記憶モードを表で確認する
+void testLiveConvertModeTransition() {
+    /// 遷移の一件分
+    struct Case {
+        M current;           ///< 現在モード
+        M rememberedBefore;  ///< 切替前の記憶モード
+        M expectedNext;      ///< 期待する次モード
+        M expectedRemembered;///< 期待する更新後の記憶モード
+        const char* name;    ///< 検証表示用の名前
+    };
+    const Case cases[] = {
+        // 無効時は記憶済みの有効モードへ戻る
+        {M::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         "DISABLED + remembered=ALWAYS -> ALWAYS"},
+        // 有効化中の無効化は現在モードを記憶する
+        {M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         "ALWAYS -> DISABLED, remembered=ALWAYS"},
+        {M::Profile_AutoConvertMode_AUTO_CONVERT_FOR_MULTIPLE_CHARS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_FOR_MULTIPLE_CHARS,
+         "FOR_MULTIPLE_CHARS -> DISABLED, remembered=FOR_MULTIPLE_CHARS"},
+        // ALWAYSとFOR_MULTIPLE_CHARSは互いに直接遷移せず、無効を挟んで復帰する
+        {M::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_FOR_MULTIPLE_CHARS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_FOR_MULTIPLE_CHARS,
+         M::Profile_AutoConvertMode_AUTO_CONVERT_FOR_MULTIPLE_CHARS,
+         "DISABLED + remembered=FOR_MULTIPLE_CHARS -> FOR_MULTIPLE_CHARS"},
+    };
+    for (const auto& tc : cases) {
+        M remembered = tc.rememberedBefore;
+        const M next = fcitx::computeNextAutoConvertMode(tc.current, remembered);
+        assert(next == tc.expectedNext);
+        assert(remembered == tc.expectedRemembered);
+        std::cout << "[PASS] " << tc.name << "\n";
+    }
+    std::cout << "[PASS] live convert mode transition\n";
+}
+
 }  // namespace
 
 /**
- * @brief 候補ページ位置、カーソル状態、注記、選択操作の振る舞いを確認する
+ * @brief fcitx5-hazkeyの単体テストを実行する
  * @return 常に零
  */
 int main() {
@@ -681,12 +1042,19 @@ int main() {
     testSelectedCandidateCommitIsSkipped();
     testPageLocalIndexInRange();
     testCandidateDigitPageLocalIndexMapsMainAndKeypadDigits();
-    testUnmodifiedKeypadCharKeyRejectsRealModifiers();
+    testUnmodifiedKeypadCharKeyChecksModifiers();
     testFinalPageEmptySlotIsNoOp();
     testCandidateListPagingSelection();
     testCandidateListPagingNotification();
     testTypoCorrectionComment();
     testPinnedCandidateDisplay();
     testPointerSelectionMapsPageLocalIndex();
+    testSimplePreedit();
+    testSimplePreeditPinned();
+    testRawPreeditWithCaret();
+    testSimplePreeditHighlighted();
+    testMultiSegmentPreedit();
+    testTextAndCommitPreedit();
+    testLiveConvertModeTransition();
     return 0;
 }

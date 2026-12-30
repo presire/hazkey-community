@@ -67,11 +67,6 @@ bool SerialTaskExecutor::onWorkerThread() const {
     return worker_.get_id() == std::this_thread::get_id();
 }
 
-size_t SerialTaskExecutor::pendingCount() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return queue_.size();
-}
-
 bool SerialTaskExecutor::takeNextReadyLocked(Entry* out) {
     const auto now = std::chrono::steady_clock::now();
     for (auto it = queue_.begin(); it != queue_.end(); ++it) {

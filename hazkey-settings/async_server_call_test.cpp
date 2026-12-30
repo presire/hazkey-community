@@ -99,9 +99,13 @@ void AsyncServerCallTest::keepsEventLoopRunningWhileWaiting() {
 }
 
 void AsyncServerCallTest::rejectsReentrantCallWhileInFlight() {
+    QVERIFY(!isServerCallInFlight());
+
     std::atomic<int> nestedRuns{0};
     ServerCallStatus nestedStatus = ServerCallStatus::Completed;
-    QTimer::singleShot(50, this, [&nestedRuns, &nestedStatus]() {
+    bool inFlightDuringCall = false;
+    QTimer::singleShot(50, this, [&nestedRuns, &nestedStatus, &inFlightDuringCall]() {
+        inFlightDuringCall = isServerCallInFlight();
         const auto nested = runServerCallAsync(nullptr, QStringLiteral("nested"), [&nestedRuns]() {
             ++nestedRuns;
             return 1;
@@ -115,12 +119,15 @@ void AsyncServerCallTest::rejectsReentrantCallWhileInFlight() {
     });
     QVERIFY(outer.completed());
     QCOMPARE(outer.value.value_or(-1), 7);
+    QVERIFY(inFlightDuringCall);
     QCOMPARE(nestedStatus, ServerCallStatus::Busy);
     QCOMPARE(nestedRuns.load(), 0);
+    QVERIFY(!isServerCallInFlight());
 
     const auto after = runServerCallAsync(nullptr, QStringLiteral("after"), []() { return 9; });
     QVERIFY(after.completed());
     QCOMPARE(after.value.value_or(-1), 9);
+    QVERIFY(!isServerCallInFlight());
 }
 
 void AsyncServerCallTest::showsDialogOnlyAfterGrace_data() {

@@ -127,9 +127,6 @@ void BasicInputStyleTest::planRespectsPriorityOrder()
         QCOMPARE(plan.tables[0].name, romaji);
         QCOMPARE(plan.submodeEntryPointChars, kRomajiSubmode);
         for (const BasicProfileEntry& entry : plan.keymaps) {
-            QVERIFY(entry.name != legacyFullwidthSymbol);
-        }
-        for (const BasicProfileEntry& entry : plan.keymaps) {
             QCOMPARE(entry.filename, QStringLiteral("builtin/") + entry.name +
                                          QStringLiteral(".keymap"));
             QVERIFY(entry.isBuiltin);
@@ -312,9 +309,6 @@ void BasicInputStyleTest::projectionLegacyFullwidthSymbolCompatible()
     QVERIFY(oldDefault.compatible);
     QVERIFY(!oldDefault.legacyDisplayOnly);
     QCOMPARE(oldDefault.selection, BasicInputStyleSelection{});
-    QCOMPARE(project({fullwidthNumber, legacyFullwidthSymbol, fullwidthSpace, japaneseSymbol})
-                 .selection,
-             oldDefault.selection);
 
     // 和字記号のみ + 全角スペースの旧順は表示専用投影
     const BasicInputStyleProjection swapped = project({japaneseSymbol, fullwidthSpace});

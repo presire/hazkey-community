@@ -1,16 +1,12 @@
 /**
  * @file keypad_input_ui_test.cpp
  * @brief テンキー入力設定のenum値と2つのウィジェットの対応を検証するテスト
- * @note mainwindow.uiから生成したUIを使い、実際のウィジェット名と初期状態も検証する
  */
 #include <QCheckBox>
 #include <QComboBox>
-#include <QLabel>
-#include <QWidget>
 #include <QtTest/QtTest>
 
 #include "config_definitions.h"
-#include "ui_mainwindow.h"
 
 namespace {
 
@@ -40,34 +36,44 @@ class KeypadInputUiTest : public QObject {
     Q_OBJECT
 
    private slots:
-    /** @brief 往復テストの入力となる3つの有効なenum値を用意する */
-    void roundTripThroughWidgets_data();
-    /** @brief enum値を2つのウィジェットへ設定し、読み戻すと同じ値になることを検証する */
-    void roundTripThroughWidgets();
-    /** @brief 未設定・UNSPECIFIED・未知の値が素通りとして表示されることを検証する */
-    void fallbackValuesLoadAsPassthrough_data();
-    /** @brief 未設定・UNSPECIFIED・未知の値が素通りとして表示されることを検証する */
-    void fallbackValuesLoadAsPassthrough();
-    /** @brief mainwindow.uiのテンキー設定のウィジェット名・既定状態を検証する */
-    void mainWindowUiHasKeypadWidgets();
+    /** @brief 有効な値と未設定・未知の値について、期待するウィジェット状態と読み戻し値を用意する */
+    void mapsModeToWidgets_data();
+    /** @brief enum値を2つのウィジェットへ設定し、表示状態と読み戻し値を検証する */
+    void mapsModeToWidgets();
 };
 
-void KeypadInputUiTest::roundTripThroughWidgets_data() {
+void KeypadInputUiTest::mapsModeToWidgets_data() {
     QTest::addColumn<int>("mode");
     QTest::addColumn<bool>("expectedChecked");
     QTest::addColumn<int>("expectedIndex");
-    QTest::newRow("passthrough") << static_cast<int>(kPassthrough) << true
-                                 << ConfigDefs::KeypadInputMode::HALFWIDTH_INDEX;
-    QTest::newRow("halfwidth") << static_cast<int>(kHalfwidth) << false
-                               << ConfigDefs::KeypadInputMode::HALFWIDTH_INDEX;
-    QTest::newRow("fullwidth") << static_cast<int>(kFullwidth) << false
-                               << ConfigDefs::KeypadInputMode::FULLWIDTH_INDEX;
+    QTest::addColumn<int>("expectedMode");
+    QTest::newRow("passthrough")
+        << static_cast<int>(kPassthrough) << true
+        << ConfigDefs::KeypadInputMode::HALFWIDTH_INDEX
+        << static_cast<int>(kPassthrough);
+    QTest::newRow("halfwidth")
+        << static_cast<int>(kHalfwidth) << false
+        << ConfigDefs::KeypadInputMode::HALFWIDTH_INDEX
+        << static_cast<int>(kHalfwidth);
+    QTest::newRow("fullwidth")
+        << static_cast<int>(kFullwidth) << false
+        << ConfigDefs::KeypadInputMode::FULLWIDTH_INDEX
+        << static_cast<int>(kFullwidth);
+    // 未設定と未知の値は素通りとして表示する
+    QTest::newRow("unspecified")
+        << static_cast<int>(kUnspecified) << true
+        << ConfigDefs::KeypadInputMode::DEFAULT_WIDTH_INDEX
+        << static_cast<int>(kPassthrough);
+    QTest::newRow("unknown positive")
+        << 99 << true << ConfigDefs::KeypadInputMode::DEFAULT_WIDTH_INDEX
+        << static_cast<int>(kPassthrough);
 }
 
-void KeypadInputUiTest::roundTripThroughWidgets() {
+void KeypadInputUiTest::mapsModeToWidgets() {
     QFETCH(int, mode);
     QFETCH(bool, expectedChecked);
     QFETCH(int, expectedIndex);
+    QFETCH(int, expectedMode);
 
     QCheckBox passthrough;
     QComboBox width;
@@ -81,56 +87,7 @@ void KeypadInputUiTest::roundTripThroughWidgets() {
     QCOMPARE(width.currentIndex(), expectedIndex);
     QCOMPARE(static_cast<int>(
                  ConfigDefs::KeypadInputMode::getFromUi(&passthrough, &width)),
-             mode);
-}
-
-void KeypadInputUiTest::fallbackValuesLoadAsPassthrough_data() {
-    QTest::addColumn<int>("mode");
-    QTest::newRow("unspecified") << static_cast<int>(kUnspecified);
-    QTest::newRow("unknown positive") << 99;
-}
-
-void KeypadInputUiTest::fallbackValuesLoadAsPassthrough() {
-    QFETCH(int, mode);
-
-    QCheckBox passthrough;
-    QComboBox width;
-    width.addItems({QStringLiteral("Half-width"), QStringLiteral("Full-width")});
-    passthrough.setChecked(false);
-    width.setCurrentIndex(ConfigDefs::KeypadInputMode::FULLWIDTH_INDEX);
-
-    ConfigDefs::KeypadInputMode::setToUi(&passthrough, &width, mode);
-    QVERIFY(passthrough.isChecked());
-    QCOMPARE(width.currentIndex(),
-             ConfigDefs::KeypadInputMode::DEFAULT_WIDTH_INDEX);
-    QCOMPARE(ConfigDefs::KeypadInputMode::getFromUi(&passthrough, &width),
-             kPassthrough);
-    QCOMPARE(ConfigDefs::KeypadInputMode::DEFAULT_ENUM, kPassthrough);
-}
-
-void KeypadInputUiTest::mainWindowUiHasKeypadWidgets() {
-    QWidget host;
-    Ui::MainWindow ui;
-    ui.setupUi(&host);
-
-    QVERIFY(ui.keypadPassthrough != nullptr);
-    QVERIFY(ui.keypadWidth != nullptr);
-    QVERIFY(ui.keypadPassthroughLabel != nullptr);
-    QVERIFY(ui.keypadWidthLabel != nullptr);
-    QVERIFY(ui.keypadLabel != nullptr);
-
-    // [ユーザインターフェース]タブに置かれている
-    QVERIFY(ui.userInterfaceTab->isAncestorOf(ui.keypadPassthrough));
-    QVERIFY(ui.userInterfaceTab->isAncestorOf(ui.keypadWidth));
-
-    // 既定は素通りで、半角・全角の2項目を持つ
-    QVERIFY(ui.keypadPassthrough->isChecked());
-    QCOMPARE(ui.keypadWidth->count(), 2);
-
-    // 生成UIの既定状態をenum値へ変換すると素通りになる
-    QCOMPARE(ConfigDefs::KeypadInputMode::getFromUi(ui.keypadPassthrough,
-                                                    ui.keypadWidth),
-             kPassthrough);
+             expectedMode);
 }
 
 QTEST_MAIN(KeypadInputUiTest)

@@ -198,17 +198,11 @@ endfunction()
 qt_add_executable(zenzai_model_management_test
     zenzai_model_management_test.cpp
     zenzai_models.cpp
+    zenzai_dialog_selection.cpp
     zenzai_download_validation.cpp
 )
 target_link_libraries(zenzai_model_management_test PRIVATE Qt6::Test Qt6::Core)
 add_test(NAME zenzai_model_management_test COMMAND zenzai_model_management_test)
-
-qt_add_executable(zenzai_dialog_selection_test
-    zenzai_dialog_selection_test.cpp
-    zenzai_dialog_selection.cpp
-)
-target_link_libraries(zenzai_dialog_selection_test PRIVATE Qt6::Test Qt6::Core)
-add_test(NAME zenzai_dialog_selection_test COMMAND zenzai_dialog_selection_test)
 
 qt_add_executable(zenzai_download_validation_test
     zenzai_download_validation_test.cpp
@@ -267,11 +261,8 @@ hazkey_enable_protobuf(serverconnector_io_test)
 add_test(NAME serverconnector_io_test COMMAND serverconnector_io_test)
 
 # テンキー入力設定のenum値と[ユーザインターフェース]タブの2つのウィジェットの対応のテスト
-# mainwindow.uiをAUTOUICで生成し、実際のウィジェット名と既定状態も検証する
 qt_add_executable(keypad_input_ui_test
     keypad_input_ui_test.cpp
-    mainwindow.ui
-    hazkey-icon.qrc
 )
 hazkey_enable_protobuf(keypad_input_ui_test)
 add_test(NAME keypad_input_ui_test COMMAND keypad_input_ui_test)

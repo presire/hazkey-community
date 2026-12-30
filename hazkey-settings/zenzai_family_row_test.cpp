@@ -2,19 +2,16 @@
  * @file zenzai_family_row_test.cpp
  * @brief ZenzaiFamilyRowの量子化選択と状態反映のQt Test
  *
- * 一時ディレクトリを環境変数XDG_DATA_HOMEとして使い、系列行が
- * 選択中バリアントのアーティファクト、objectName、およびダウンロード済み状態を
- * 実ファイルの有無とSHA256照合に基づいて正しく反映することを確認する
+ * 一時ディレクトリを環境変数XDG_DATA_HOMEとして使用し、
+ * 系列行が選択中バリアントのアーティファクト、objectName、およびダウンロード済み状態を実ファイルの有無とサイズに基づいて正しく反映することを確認する
  */
 
 #include <QtTest/QtTest>
-
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
-
 #include "zenzai_family_row.h"
 #include "zenzai_models.h"
 
@@ -62,7 +59,7 @@ QString sha256Of(const QByteArray& content) {
  * @brief 系列行の量子化選択と状態反映を検証するテストクラス
  *
  * @details テスト全体では、環境変数XDG_DATA_HOMEを一時ディレクトリに差し替え、各テストの開始時にその内容を削除して再作成する
- *          カタログが期待するSHA256はメモリ上で計算し、実際に存在させたいバリアントだけをcommitMultiVariant()でディスクへ書き出す
+ *          カタログのSHA256と期待サイズはペイロードから設定し、実際に存在させたいバリアントのみをcommitMultiVariant()でディスクへ書き出す
  *          可視状態を検査するテストでは行ウィジェットをshow()し、実ダイアログと同じ可視階層で確認する
  */
 class ZenzaiFamilyRowTest : public QObject {
@@ -76,20 +73,16 @@ class ZenzaiFamilyRowTest : public QObject {
     /** @brief 各テストの開始時に一時ディレクトリの内容を初期化する */
     void init();
 
-    /** @brief 複数バリアント系列が量子化コンボを提示することを検証する */
-    void testMultiVariantFamilyExposesQuantizationCombo();
-    /** @brief 単一バリアント系列がコンボを追加せず従来のobjectNameを保つことを検証する */
-    void testSingleVariantFamilyHasNoCombo();
+    /** @brief 複数バリアント系列のみが量子化コンボを提示することを検証する */
+    void testQuantizationComboExposure();
     /** @brief 帰属情報を持つ系列だけが帰属ラベルを表示することを検証する */
     void testAttributionLabelRenderedForAttributedFamilyOnly();
     /** @brief バリアント切り替えがアーティファクトとobjectNameを更新することを検証する */
     void testVariantRebindingUpdatesArtifactAndObjectNames();
     /** @brief 未ダウンロードのバリアントが選択も削除もできないことを検証する */
     void testUndownloadedVariantIsNotSelectableOrErasable();
-    /** @brief ダウンロード/削除シグナルが束縛中アーティファクトのキーを運ぶことを検証する */
-    void testSignalsCarryBoundArtifactKey();
-    /** @brief バリアント変更シグナルが新しいキーを1回だけ運ぶことを検証する */
-    void testBoundVariantChangedSignalCarriesNewKey();
+    /** @brief 各シグナルが束縛中のアーティファクトのキーを運ぶことを検証する */
+    void testSignalsCarryBoundKeys();
     /** @brief ダウンロード中に操作がロックされ、完了後に復旧することを検証する */
     void testRefreshStateDuringDownloadDisablesActions();
     /** @brief 行が渡されたスナップショットだけを参照することを検証する */
@@ -179,8 +172,7 @@ ZenzaiModelFamily ZenzaiFamilyRowTest::makeMultiVariantFamily() const {
         option.displayName = QStringLiteral("jinen-v2-small (%1)").arg(label);
         option.description = family.description;
         option.url = QStringLiteral("https://example.invalid/%1.gguf").arg(key);
-        // The catalog pins the digest of the payload; only a file with this
-        // content counts as downloaded.
+        // ダウンロード済みの判定はサイズで行い、カタログのSHA256は有効化時の検証に使用する
         option.sha256 = sha256Of(content);
         option.sizeDisplay = QStringLiteral("~1 MB");
         option.recommended = false;
@@ -216,7 +208,7 @@ ZenzaiModelFamily ZenzaiFamilyRowTest::makeSingleVariantFamily() const {
     return family;
 }
 
-void ZenzaiFamilyRowTest::testMultiVariantFamilyExposesQuantizationCombo() {
+void ZenzaiFamilyRowTest::testQuantizationComboExposure() {
     const ZenzaiModelFamily family = makeMultiVariantFamily();
     ZenzaiFamilyRow row(family, snapshotFor(family));
     row.show();
@@ -224,35 +216,30 @@ void ZenzaiFamilyRowTest::testMultiVariantFamilyExposesQuantizationCombo() {
     QVERIFY(row.multiVariant());
     QComboBox* combo = row.quantizationCombo();
     QVERIFY2(combo != nullptr, "multi-variant family must expose a quantization combo");
-    QCOMPARE(combo->count(), 4);
-
-    const QStringList expectedLabels = {QStringLiteral("f16"), QStringLiteral("Q8_0"),
-                                        QStringLiteral("Q5_K_M"), QStringLiteral("Q4_K_M")};
-    for (int i = 0; i < expectedLabels.size(); ++i) {
-        QCOMPARE(combo->itemText(i), expectedLabels.at(i));
+    QCOMPARE(combo->count(), multiVariantCount());
+    for (int i = 0; i < multiVariantCount(); ++i) {
+        QCOMPARE(combo->itemText(i), QString::fromLatin1(kMultiVariantLabels[i]));
         QCOMPARE(combo->itemData(i).toString(), family.variants.at(i).key);
     }
-    // The combo starts on the first variant and the row is bound to it.
+    // 選択は先頭バリアントで始まり、行はそのバリアントに束縛される
     QCOMPARE(combo->currentIndex(), 0);
     QCOMPARE(row.variantIndex(), 0);
     QCOMPARE(row.artifact().key, family.variants.at(0).key);
-}
 
-void ZenzaiFamilyRowTest::testSingleVariantFamilyHasNoCombo() {
-    const ZenzaiModelFamily family = makeSingleVariantFamily();
-    ZenzaiFamilyRow row(family, snapshotFor(family));
-    row.show();
+    const ZenzaiModelFamily single = makeSingleVariantFamily();
+    ZenzaiFamilyRow singleRow(single, snapshotFor(single));
+    singleRow.show();
 
-    QVERIFY(!row.multiVariant());
-    QVERIFY2(row.quantizationCombo() == nullptr,
+    QVERIFY(!singleRow.multiVariant());
+    QVERIFY2(singleRow.quantizationCombo() == nullptr,
              "single-variant family must not add a quantization combo");
-    // Legacy object names stay key-based for the sole artifact.
-    QCOMPARE(row.radioButton()->objectName(), QStringLiteral("rb_") + family.familyKey);
-    QCOMPARE(row.downloadButton()->objectName(), QStringLiteral("dlBtn_") + family.familyKey);
-    QCOMPARE(row.deleteButton()->objectName(), QStringLiteral("delBtn_") + family.familyKey);
-    QCOMPARE(row.artifact().key, family.familyKey);
-    // Zero expectedBytes keeps the pre-existing size-validation opt-out.
-    QCOMPARE(row.artifact().expectedBytes, Q_INT64_C(0));
+    QCOMPARE(singleRow.radioButton()->objectName(), QStringLiteral("rb_") + single.familyKey);
+    QCOMPARE(singleRow.downloadButton()->objectName(),
+             QStringLiteral("dlBtn_") + single.familyKey);
+    QCOMPARE(singleRow.deleteButton()->objectName(), QStringLiteral("delBtn_") + single.familyKey);
+    QCOMPARE(singleRow.artifact().key, single.familyKey);
+    // 期待サイズ0はサイズ検証を省略する既定の扱いを保つ
+    QCOMPARE(singleRow.artifact().expectedBytes, Q_INT64_C(0));
 }
 
 void ZenzaiFamilyRowTest::testAttributionLabelRenderedForAttributedFamilyOnly() {
@@ -382,8 +369,8 @@ void ZenzaiFamilyRowTest::testUndownloadedVariantIsNotSelectableOrErasable() {
     QVERIFY(bothRow.deleteButton()->isHidden());
 }
 
-void ZenzaiFamilyRowTest::testSignalsCarryBoundArtifactKey() {
-    // Only Q4_K_M (index 3) is committed to disk.
+void ZenzaiFamilyRowTest::testSignalsCarryBoundKeys() {
+    // ディスクにはQ4_K_M (インデックス3) のみを書き出す
     commitMultiVariant(3);
 
     const ZenzaiModelFamily family = makeMultiVariantFamily();
@@ -392,10 +379,12 @@ void ZenzaiFamilyRowTest::testSignalsCarryBoundArtifactKey() {
 
     QSignalSpy downloadSpy(&row, &ZenzaiFamilyRow::downloadRequested);
     QSignalSpy deleteSpy(&row, &ZenzaiFamilyRow::deleteRequested);
+    QSignalSpy variantSpy(&row, &ZenzaiFamilyRow::boundVariantChanged);
     QVERIFY(downloadSpy.isValid());
     QVERIFY(deleteSpy.isValid());
+    QVERIFY(variantSpy.isValid());
 
-    // Undownloaded f16 offers a download button carrying its own key.
+    // 未ダウンロードのf16は自身のキーを運ぶダウンロードボタンを提供する
     row.setVariantIndex(0);
     row.refreshState(false, QString());
     QVERIFY(row.downloadButton()->isEnabled());
@@ -403,7 +392,7 @@ void ZenzaiFamilyRowTest::testSignalsCarryBoundArtifactKey() {
     QCOMPARE(downloadSpy.count(), 1);
     QCOMPARE(downloadSpy.takeFirst().at(0).toString(), family.variants.at(0).key);
 
-    // Downloaded Q4_K_M offers a delete button carrying its own key.
+    // ダウンロード済みのQ4_K_Mは自身のキーを運ぶ削除ボタンを提供する
     row.setVariantIndex(3);
     row.refreshState(false, QString());
     QVERIFY(row.deleteButton()->isVisible());
@@ -411,23 +400,12 @@ void ZenzaiFamilyRowTest::testSignalsCarryBoundArtifactKey() {
     row.deleteButton()->click();
     QCOMPARE(deleteSpy.count(), 1);
     QCOMPARE(deleteSpy.takeFirst().at(0).toString(), family.variants.at(3).key);
-}
 
-void ZenzaiFamilyRowTest::testBoundVariantChangedSignalCarriesNewKey() {
-    const ZenzaiModelFamily family = makeMultiVariantFamily();
-    ZenzaiFamilyRow row(family, snapshotFor(family));
-    row.show();
-
-    QSignalSpy spy(&row, &ZenzaiFamilyRow::boundVariantChanged);
-    QVERIFY(spy.isValid());
-
-    row.setVariantIndex(2);
-    QCOMPARE(spy.count(), 1);
-    QCOMPARE(spy.takeFirst().at(0).toString(), QStringLiteral("jinen-v2-small-Q5_K_M"));
-
-    // Re-selecting the same variant must not emit again.
-    row.setVariantIndex(2);
-    QCOMPARE(spy.count(), 0);
+    // バリアント変更は新しいキーを1回のみ運び、同じ値への再設定では呼ばれない
+    QCOMPARE(variantSpy.count(), 1);
+    QCOMPARE(variantSpy.takeFirst().at(0).toString(), family.variants.at(3).key);
+    row.setVariantIndex(3);
+    QCOMPARE(variantSpy.count(), 0);
 }
 
 void ZenzaiFamilyRowTest::testRefreshStateDuringDownloadDisablesActions() {

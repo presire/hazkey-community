@@ -92,7 +92,6 @@ class CandidateRefreshCoalescer {
      * @note 即時実行可否の判定には使用しないこと
      */
     bool shouldSchedule(uint64_t nowUsec, uint64_t minIntervalUsec) {
-        lastRequestUsec_ = nowUsec;
         if (pending_) {
             return false;
         }
@@ -169,34 +168,19 @@ class CandidateRefreshCoalescer {
     void resetPolicy() {
         pending_ = false;
         pendingDeadlineUsec_ = 0;
-        lastRequestUsec_ = 0;
         hasRun_ = false;
         lastRunUsec_ = 0;
     }
-
-    /**
-     * @brief 主に単体テスト向けの内部状態参照を提供する
-     *
-     * 以下5件は、判定結果の確認用である
-     * 製品側の通常経路では使用しない
-     */
 
     /** @brief 保留要求があるかどうかを返す */
     bool hasPending() const { return pending_; }
     /** @brief 保留期限を返す (マイクロ秒単位) */
     uint64_t pendingDeadlineUsec() const { return pendingDeadlineUsec_; }
-    /** @brief 最終要求時刻を返す (マイクロ秒単位) */
-    uint64_t lastRequestUsec() const { return lastRequestUsec_; }
-    /** @brief 実行履歴があるかどうかを返す */
-    bool hasRun() const { return hasRun_; }
-    /** @brief 最終実行時刻を返す (マイクロ秒単位) */
-    uint64_t lastRunUsec() const { return lastRunUsec_; }
 
    private:
     // 保留中の更新
     bool pending_ = false;              ///< 保留中の要求がある場合はtrue
     uint64_t pendingDeadlineUsec_ = 0;  ///< 保留中の実行期限[us]
-    uint64_t lastRequestUsec_ = 0;      ///< 最終要求時刻[us]
 
     // 実行履歴
     bool hasRun_ = false;               ///< 実行履歴がある場合はtrue

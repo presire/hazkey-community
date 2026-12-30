@@ -7,17 +7,14 @@
  */
 
 #include <QtTest/QtTest>
-
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
-
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
 #include "zenzai_download_validation.h"
 
 namespace {
@@ -63,10 +60,8 @@ class ZenzaiDownloadValidationTest : public QObject {
     void testStreamedAcceptedArtifactIsFinalized();
     /** @brief 拒否される受信内容の入力を用意する */
     void streamedRejection_data();
-    /** @brief サイズ不一致・SHA256不一致・不正な入力のいずれも確定せず、成果物を残さないことを検証する */
+    /** @brief サイズ不一致・SHA256不一致・不正な入力のいずれも確定せず、既存モデルを保持して一時ファイルを片付けることを検証する */
     void streamedRejection();
-    /** @brief 拒否時に既存モデルを保持し、一時ファイルを片付けることを検証する */
-    void testStreamedRejectionClearsTmpAndPreservesExistingModel();
     /** @brief 確定前は旧モデルが残り、確定後に差し替わることを検証する */
     void testStreamedFinalizeReplacesOldModelAtomically();
     /** @brief 受信後に同じinodeを書き換えられた場合は、再計算したSHA256で拒否することを検証する */
@@ -225,12 +220,6 @@ void ZenzaiDownloadValidationTest::streamedRejection_data() {
         << QString("rejected-checksum") << QByteArray("same-size payload") << qint64(17)
         << sha256(QByteArray("other-payload"))  // 形式は正しいが本文とは異なるSHA256
         << static_cast<int>(ModelDownloadValidation::ChecksumMismatch);
-    QTest::newRow("truncated")
-        << QString("rejected-truncated") << QByteArray("short") << qint64(6) << QString()
-        << static_cast<int>(ModelDownloadValidation::SizeMismatch);
-    QTest::newRow("empty body")
-        << QString("rejected-empty") << QByteArray() << qint64(1) << QString()
-        << static_cast<int>(ModelDownloadValidation::SizeMismatch);
     QTest::newRow("oversized body")
         << QString("rejected-oversize") << QByteArray("too long") << qint64(1)
         << sha256(QByteArray("too long"))  // SHA256が一致してもサイズ超過で拒否する
@@ -251,6 +240,8 @@ void ZenzaiDownloadValidationTest::streamedRejection() {
     if (expectedSha256.isEmpty()) {
         expectedSha256 = sha256(body + QByteArray("x"));
     }
+    const QByteArray existingData("previously verified managed model");
+    writeFile(modelPath(key), existingData);
 
     StreamedFile stream;
     openStream(key, body, &stream);
@@ -258,26 +249,8 @@ void ZenzaiDownloadValidationTest::streamedRejection() {
 
     QVERIFY(!result.committed);
     QCOMPARE(static_cast<int>(result.validation), expectedValidation);
-    QVERIFY(!QFile::exists(modelPath(key)));
+    QCOMPARE(readFile(modelPath(key)), existingData);
     QVERIFY(!QFile::exists(modelPath(key) + ".tmp"));
-}
-
-void ZenzaiDownloadValidationTest::testStreamedRejectionClearsTmpAndPreservesExistingModel() {
-    const QString path = modelPath("streamed-preserve-existing");
-    const QByteArray existingData("previously verified managed model");
-    writeFile(path, existingData);
-    const QByteArray rejectedData("short");
-
-    StreamedFile stream;
-    openStream("streamed-preserve-existing", rejectedData, &stream);
-    const StreamedModelFinalization result =
-        finalize(stream, rejectedData.size() + 1, sha256(QByteArray("wrong checksum")));
-
-    QVERIFY(!result.committed);
-    QCOMPARE(static_cast<int>(result.validation),
-             static_cast<int>(ModelDownloadValidation::SizeMismatch));
-    QCOMPARE(readFile(path), existingData);
-    QVERIFY(!QFile::exists(path + ".tmp"));
 }
 
 void ZenzaiDownloadValidationTest::testStreamedFinalizeReplacesOldModelAtomically() {

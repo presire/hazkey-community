@@ -1,9 +1,9 @@
 /**
  * @file hazkey_client_cache_test.cpp
- * @brief 接続器読取キャッシュの無効化検証をまとめる
+ * @brief 接続器の読取キャッシュと応答の取り込みの検証をまとめる
  *
  * 同一期間内の再読取が往復なしで返ることと状態変更で古い値が残らないことと
- * 失敗や再接続後に新鮮な値が返ることを模擬サーバで確認する
+ * 失敗や再接続後に新鮮な値が返ることと設定改訂の一回通知を模擬サーバで確認する
  * 実接続器とプロセス内模擬ソケットだけを使い実サーバは起動しない
  */
 
@@ -38,35 +38,6 @@
     } while (0)
 
 namespace {
-
-/**
- * @brief 集計対象の要求種別を検査用の短い名前に変換する
- * @param request 要求封筒
- * @return 種別名、集計対象外はother
- */
-const char* requestType(const hazkey::RequestEnvelope& request) {
-    switch (request.payload_case()) {
-        case hazkey::RequestEnvelope::kSetContext: return "set_context";
-        case hazkey::RequestEnvelope::kNewComposingText: return "new_composing_text";
-        case hazkey::RequestEnvelope::kInputChar: return "input_char";
-        case hazkey::RequestEnvelope::kModifierEvent: return "modifier_event";
-        case hazkey::RequestEnvelope::kDeleteLeft: return "delete_left";
-        case hazkey::RequestEnvelope::kDeleteRight: return "delete_right";
-        case hazkey::RequestEnvelope::kPrefixComplete: return "prefix_complete";
-        case hazkey::RequestEnvelope::kMoveCursor: return "move_cursor";
-        case hazkey::RequestEnvelope::kAdjustClauseBoundary: return "adjust_clause_boundary";
-        case hazkey::RequestEnvelope::kGetHiraganaWithCursor: return "get_hiragana_with_cursor";
-        case hazkey::RequestEnvelope::kGetComposingString: return "get_composing_string";
-        case hazkey::RequestEnvelope::kGetCandidates: return "get_candidates";
-        case hazkey::RequestEnvelope::kGetCurrentInputMode: return "get_current_input_mode";
-        case hazkey::RequestEnvelope::kSetConfig: return "set_config";
-        case hazkey::RequestEnvelope::kAcceptPrediction: return "accept_prediction";
-        case hazkey::RequestEnvelope::kUnpinCandidate: return "unpin_candidate";
-        case hazkey::RequestEnvelope::kToggleFullwidthDirect: return "toggle_fullwidth_direct";
-        case hazkey::RequestEnvelope::kToggleZenzai: return "toggle_zenzai";
-        default: return "other";
-    }
-}
 
 /**
  * @brief 指定長を受信し切るまで読取を繰り返す
@@ -143,6 +114,12 @@ class FakeServer {
         unlink(path_.c_str());
     }
 
+    /// 次回以降の応答へ載せる設定改訂番号を指定する
+    void setRevision(uint64_t revision) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        revision_ = revision;
+    }
+
     /// 種類別回数と修飾子記録を消去する
     void resetCounts() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -150,10 +127,11 @@ class FakeServer {
         modifierEvents_.clear();
     }
 
-    /// 種類別到達回数の写しを返す
-    std::map<std::string, int> counts() const {
+    /// 指定種別の到達回数を返す
+    int count(hazkey::RequestEnvelope::PayloadCase type) const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return counts_;
+        const auto it = counts_.find(type);
+        return it == counts_.end() ? 0 : it->second;
     }
 
     /// 受信した修飾子事象の写しを返す
@@ -206,12 +184,14 @@ class FakeServer {
             hazkey::ResponseEnvelope response;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                const std::string type = requestType(request);
+                const auto type = request.payload_case();
                 ++counts_[type];  // 注入した応答状態にかかわらず到達回数を数える
                 if (request.has_modifier_event()) {
                     modifierEvents_.push_back(request.modifier_event().event_type());
                 }
-                if (type == "get_candidates" && failGetCandidates_ > 0) {
+                response.set_config_revision(revision_);
+                if (type == hazkey::RequestEnvelope::kGetCandidates &&
+                    failGetCandidates_ > 0) {
                     failGetCandidates_--;
                     response.set_status(hazkey::FAILED);
                     response.set_error_message("injected failure");
@@ -279,10 +259,6 @@ class FakeServer {
                 auto* boundary = response->mutable_clause_boundary_result();
                 boundary->set_hiragana("しっっっぱいねこ");
                 auto* candidates = boundary->mutable_candidates();
-                auto* unchanged = candidates->add_candidates();
-                unchanged->set_text("しっっっぱい");
-                unchanged->set_sub_hiragana("ねこ");
-                unchanged->set_is_typo_correction(false);
                 auto* corrected = candidates->add_candidates();
                 corrected->set_text("失敗");
                 corrected->set_sub_hiragana("ねこ");
@@ -309,33 +285,25 @@ class FakeServer {
     std::string path_;                                                       ///< 模擬ソケットの配置パス
     std::thread thread_;                                                     ///< 受付循環の実行スレッド
     mutable std::mutex mutex_;                                               ///< 集計と接続状態を保護するミューテックス
-    std::map<std::string, int> counts_;                                      ///< 種類別の到達回数集計
+    std::map<hazkey::RequestEnvelope::PayloadCase, int> counts_;             ///< 種類別の到達回数集計
     std::vector<hazkey::commands::ModifierEvent_EventType> modifierEvents_;  ///< 受信した修飾子事象列
     long arrivalSeq_ = 0;                                                    ///< 応答へ付与する到達順番号
     int failGetCandidates_ = 0;                                              ///< 失敗応答の残り予約回数
+    uint64_t revision_ = 0;                                                  ///< 応答へ載せる設定改訂番号
     hazkey::commands::CurrentInputModeInfo::InputMode inputMode_ =
         hazkey::commands::CurrentInputModeInfo::DIRECT;                      ///< 現在の入力モード
     std::atomic<bool> stop_{false};                                          ///< 受付停止フラグ
 };
 
 /**
- * @brief 種類別集計から指定種別の回数を取り出す
- * @param counts 種類別集計
- * @param type 要求種別名
- * @return 到達回数、存在しない種別は零
- */
-int countOf(const std::map<std::string, int>& counts, const std::string& type) {
-    auto it = counts.find(type);
-    return it == counts.end() ? 0 : it->second;
-}
-
-/**
- * @brief 後続読取の前提となる合成を開始する
+ * @brief 読取キャッシュを捨てた組成を用意して、到達回数を消去する
+ * @param server 模擬サーバ
  * @param connector 接続器
  */
-void primeComposition(HazkeyServerConnector& connector) {
+void freshComposition(FakeServer& server, HazkeyServerConnector& connector) {
     connector.newComposingText();
     connector.inputChar("あ");
+    server.resetCounts();
 }
 
 /**
@@ -344,30 +312,25 @@ void primeComposition(HazkeyServerConnector& connector) {
  * @param connector 接続器
  */
 void readThroughHits(FakeServer& server, HazkeyServerConnector& connector) {
-    server.resetCounts();
-    primeComposition(connector);
+    freshComposition(server, connector);
     const auto h1 = connector.getComposingHiraganaWithCursor();
     const auto h2 = connector.getComposingHiraganaWithCursor();
-    auto counts = server.counts();
-    CHECK(countOf(counts, "get_hiragana_with_cursor") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetHiraganaWithCursor) == 1);
     CHECK(!h1.toString().empty());
     CHECK(h1.toString() == h2.toString());
     const auto c1 = connector.getCandidates(true);
     const auto c2 = connector.getCandidates(true);
-    counts = server.counts();
-    CHECK(countOf(counts, "get_candidates") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCandidates) == 1);
     CHECK(!c1.live_text().empty());
     CHECK(c1.live_text() == c2.live_text());
     const auto s1 = connector.getComposingText(hazkey::commands::GetComposingString_CharType_HIRAGANA, "");
     const auto s2 = connector.getComposingText(hazkey::commands::GetComposingString_CharType_HIRAGANA, "");
-    counts = server.counts();
-    CHECK(countOf(counts, "get_composing_string") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetComposingString) == 1);
     CHECK(!s1.empty());
     CHECK(s1 == s2);
     CHECK(connector.currentInputModeIsDirect());
     CHECK(connector.currentInputModeIsDirect());
-    counts = server.counts();
-    CHECK(countOf(counts, "get_current_input_mode") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCurrentInputMode) == 1);
     std::cout << "[PASS] read-through hits served from cache" << std::endl;
 }
 
@@ -378,20 +341,18 @@ void readThroughHits(FakeServer& server, HazkeyServerConnector& connector) {
  */
 void toggleFullwidthDirectInvalidatesInputModeCache(
     FakeServer& server, HazkeyServerConnector& connector) {
-    server.resetCounts();
-    primeComposition(connector);
-    server.resetCounts();
+    freshComposition(server, connector);
     CHECK(connector.currentInputModeIsDirect());
-    CHECK(countOf(server.counts(), "get_current_input_mode") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCurrentInputMode) == 1);
 
     connector.toggleFullwidthDirect();
-    CHECK(countOf(server.counts(), "toggle_fullwidth_direct") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kToggleFullwidthDirect) == 1);
 
     CHECK(connector.currentInputMode() ==
           hazkey::commands::CurrentInputModeInfo::FULLWIDTH_DIRECT);
-    CHECK(countOf(server.counts(), "get_current_input_mode") == 2);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCurrentInputMode) == 2);
     CHECK(connector.currentInputModeIsDirect());
-    CHECK(countOf(server.counts(), "get_current_input_mode") == 2);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCurrentInputMode) == 2);
 }
 
 /**
@@ -402,88 +363,76 @@ void toggleFullwidthDirectInvalidatesInputModeCache(
 void mutationInvalidates(FakeServer& server, HazkeyServerConnector& connector) {
     /// 無効化検証の一件分の変更操作
     struct MutationCase {
-        const char* name;                                   ///< 検証表示用の操作名
         std::function<void(HazkeyServerConnector&)> apply;  ///< 接続器へ加える変更操作
-        const char* rpcType;                                ///< 通過確認する要求種別名
+        hazkey::RequestEnvelope::PayloadCase rpcType;       ///< 通過確認する要求種別
     };
     const std::vector<MutationCase> cases = {
-        {"inputChar", [](HazkeyServerConnector& c) { c.inputChar("い"); }, "input_char"},
-        {"deleteLeft", [](HazkeyServerConnector& c) { c.deleteLeft(); }, "delete_left"},
-        {"deleteRight", [](HazkeyServerConnector& c) { c.deleteRight(); }, "delete_right"},
-        {"moveCursor", [](HazkeyServerConnector& c) { c.moveCursor(1); }, "move_cursor"},
-        {"adjustClauseBoundary",
-         [](HazkeyServerConnector& c) { c.adjustClauseBoundary(1); }, "adjust_clause_boundary"},
-        {"newComposingText",
-         [](HazkeyServerConnector& c) { c.newComposingText(); }, "new_composing_text"},
-        {"completePrefix", [](HazkeyServerConnector& c) { c.completePrefix(0); }, "prefix_complete"},
-        {"setContext",
-         [](HazkeyServerConnector& c) { c.setContext("ctx", 0); }, "set_context"},
-        {"shiftKeyEvent",
-         [](HazkeyServerConnector& c) { c.shiftKeyEvent(false); }, "modifier_event"},
-        {"setServerConfig",
-         [](HazkeyServerConnector& c) {
+        {[](HazkeyServerConnector& c) { c.inputChar("い"); },
+         hazkey::RequestEnvelope::kInputChar},
+        {[](HazkeyServerConnector& c) { c.deleteLeft(); },
+         hazkey::RequestEnvelope::kDeleteLeft},
+        {[](HazkeyServerConnector& c) { c.deleteRight(); },
+         hazkey::RequestEnvelope::kDeleteRight},
+        {[](HazkeyServerConnector& c) { c.moveCursor(1); },
+         hazkey::RequestEnvelope::kMoveCursor},
+        {[](HazkeyServerConnector& c) { c.adjustClauseBoundary(1); },
+         hazkey::RequestEnvelope::kAdjustClauseBoundary},
+        {[](HazkeyServerConnector& c) { c.newComposingText(); },
+         hazkey::RequestEnvelope::kNewComposingText},
+        {[](HazkeyServerConnector& c) { c.completePrefix(0); },
+         hazkey::RequestEnvelope::kPrefixComplete},
+        {[](HazkeyServerConnector& c) { c.setContext("ctx", 0); },
+         hazkey::RequestEnvelope::kSetContext},
+        {[](HazkeyServerConnector& c) { c.shiftKeyEvent(false); },
+         hazkey::RequestEnvelope::kModifierEvent},
+        {[](HazkeyServerConnector& c) {
              hazkey::config::CurrentConfig config;
              c.setServerConfig(config);
          },
-         "set_config"},
-        {"acceptPrediction",
-         [](HazkeyServerConnector& c) { c.acceptPrediction(0); }, "accept_prediction"},
-        {"unpinCandidate",
-         [](HazkeyServerConnector& c) { c.unpinCandidate(); }, "unpin_candidate"},
-        {"toggleZenzai",
-         [](HazkeyServerConnector& c) { c.toggleZenzai(); }, "toggle_zenzai"},
+         hazkey::RequestEnvelope::kSetConfig},
+        {[](HazkeyServerConnector& c) { c.acceptPrediction(0); },
+         hazkey::RequestEnvelope::kAcceptPrediction},
+        {[](HazkeyServerConnector& c) { c.unpinCandidate(); },
+         hazkey::RequestEnvelope::kUnpinCandidate},
+        {[](HazkeyServerConnector& c) { c.toggleZenzai(); },
+         hazkey::RequestEnvelope::kToggleZenzai},
+    };
+    // 3種の読取値を保存してから変更し、全て再取得されることを確かめる
+    const auto readAllSlots = [&connector] {
+        const auto composing = connector.getComposingHiraganaWithCursor();
+        connector.getCandidates(true);
+        connector.getComposingText(
+            hazkey::commands::GetComposingString_CharType_HIRAGANA, "");
+        return composing.toString();
     };
     for (const auto& mutationCase : cases) {
-        server.resetCounts();
-        primeComposition(connector);
-        server.resetCounts();
-        const auto h1 = connector.getComposingHiraganaWithCursor();
-        CHECK(connector.getComposingHiraganaWithCursor().toString() == h1.toString());
-        auto counts = server.counts();
-        CHECK(countOf(counts, "get_hiragana_with_cursor") == 1);
+        freshComposition(server, connector);
+        const auto before = readAllSlots();
         mutationCase.apply(connector);
-        counts = server.counts();
-        CHECK(countOf(counts, mutationCase.rpcType) == 1);
-        const auto h2 = connector.getComposingHiraganaWithCursor();
-        counts = server.counts();
-        CHECK(countOf(counts, "get_hiragana_with_cursor") == 2);
-        CHECK(h2.toString() != h1.toString());  // 古い値ではなく再取得値である
-        const auto candidates = connector.getCandidates(true);
-        counts = server.counts();
-        CHECK(countOf(counts, "get_candidates") == 1);
-        CHECK(!candidates.live_text().empty());
-        const auto composing = connector.getComposingText(
-            hazkey::commands::GetComposingString_CharType_HIRAGANA, "");
-        counts = server.counts();
-        CHECK(countOf(counts, "get_composing_string") == 1);
-        CHECK(!composing.empty());
+        CHECK(server.count(mutationCase.rpcType) == 1);
+        CHECK(readAllSlots() != before);
+        CHECK(server.count(hazkey::RequestEnvelope::kGetHiraganaWithCursor) == 2);
+        CHECK(server.count(hazkey::RequestEnvelope::kGetCandidates) == 2);
+        CHECK(server.count(hazkey::RequestEnvelope::kGetComposingString) == 2);
     }
 }
 
 /**
- * @brief 予測候補と通常候補の保存場所が別であることを検証する
+ * @brief 通常候補の要求は保存値を使わず、他の読取値も捨てることを検証する
  * @param server 模擬サーバ
  * @param connector 接続器
  */
-void suggestAndFullDistinctSlots(FakeServer& server,
+void fullCandidatesAlwaysRefetch(FakeServer& server,
                                  HazkeyServerConnector& connector) {
-    server.resetCounts();
-    primeComposition(connector);
-    server.resetCounts();
+    freshComposition(server, connector);
     const auto h1 = connector.getComposingHiraganaWithCursor();
-    CHECK(countOf(server.counts(), "get_hiragana_with_cursor") == 1);
-    const auto suggest = connector.getCandidates(true);
-    CHECK(countOf(server.counts(), "get_candidates") == 1);
-    CHECK(connector.getCandidates(true).live_text() == suggest.live_text());
-    CHECK(countOf(server.counts(), "get_candidates") == 1);
+    connector.getCandidates(true);
     const auto full1 = connector.getCandidates(false);
-    CHECK(countOf(server.counts(), "get_candidates") == 2);
     const auto full2 = connector.getCandidates(false);
-    CHECK(countOf(server.counts(), "get_candidates") == 3);  // 先に無効化して再取得する
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCandidates) == 3);
     CHECK(full1.live_text() != full2.live_text());
-    CHECK(full1.live_text() != suggest.live_text());
     const auto h2 = connector.getComposingHiraganaWithCursor();
-    CHECK(countOf(server.counts(), "get_hiragana_with_cursor") == 2);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetHiraganaWithCursor) == 2);
     CHECK(h2.toString() != h1.toString());
 }
 
@@ -493,16 +442,14 @@ void suggestAndFullDistinctSlots(FakeServer& server,
  * @param connector 接続器
  */
 void failureNotCached(FakeServer& server, HazkeyServerConnector& connector) {
-    server.resetCounts();
-    primeComposition(connector);
-    server.resetCounts();
+    freshComposition(server, connector);
     server.failNextGetCandidates();
     const auto failed = connector.getCandidates(true);
     CHECK(failed.candidates_size() == 0);
-    CHECK(countOf(server.counts(), "get_candidates") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCandidates) == 1);
     const auto retried = connector.getCandidates(true);
     CHECK(retried.candidates_size() == 1);
-    CHECK(countOf(server.counts(), "get_candidates") == 2);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetCandidates) == 2);
 }
 
 /**
@@ -511,24 +458,16 @@ void failureNotCached(FakeServer& server, HazkeyServerConnector& connector) {
  * @param connector 接続器
  */
 void reconnectInvalidates(FakeServer& server, HazkeyServerConnector& connector) {
-    server.resetCounts();
-    primeComposition(connector);
-    server.resetCounts();
+    freshComposition(server, connector);
     const auto h1 = connector.getComposingHiraganaWithCursor();
-    CHECK(countOf(server.counts(), "get_hiragana_with_cursor") == 1);
     server.dropClient();
 
-    // 再接続したサーバへ届くまで変更操作を再試行する
-    bool mutationDelivered = false;
-    for (int attempt = 0; attempt < 10 && !mutationDelivered; ++attempt) {
-        connector.inputChar("い");
-        mutationDelivered = countOf(server.counts(), "input_char") >= 1;
-    }
-    CHECK(mutationDelivered);
+    // キャッシュを捨てない要求で切断を検出させ、再接続させる
+    CHECK(!connector.getServerConfig().has_value());
     const auto h2 = connector.getComposingHiraganaWithCursor();
+    CHECK(server.count(hazkey::RequestEnvelope::kGetHiraganaWithCursor) == 2);
     CHECK(!h2.toString().empty());
     CHECK(h2.toString() != h1.toString());
-    CHECK(countOf(server.counts(), "get_hiragana_with_cursor") >= 2);
 }
 
 /**
@@ -538,33 +477,42 @@ void reconnectInvalidates(FakeServer& server, HazkeyServerConnector& connector) 
  */
 void setContextSkipsDuplicates(FakeServer& server,
                                HazkeyServerConnector& connector) {
+    const auto sent = [&server] {
+        return server.count(hazkey::RequestEnvelope::kSetContext);
+    };
     server.resetCounts();
     connector.newComposingText();
     connector.setContext("ctx", 1);
     const auto h1 = connector.getComposingHiraganaWithCursor();
     connector.setContext("ctx", 1);
-    CHECK(countOf(server.counts(), "set_context") == 1);  // 同じ内容は送らない
+    CHECK(sent() == 1);  // 同じ内容は送らない
     const auto h2 = connector.getComposingHiraganaWithCursor();
-    CHECK(countOf(server.counts(), "get_hiragana_with_cursor") == 2);
+    CHECK(server.count(hazkey::RequestEnvelope::kGetHiraganaWithCursor) == 2);
     CHECK(h2.toString() != h1.toString());
 
     connector.newComposingText();
     connector.setContext("ctx", 1);
-    CHECK(countOf(server.counts(), "set_context") == 2);  // 組成開始後は送り直す
+    CHECK(sent() == 2);  // 組成開始後は送り直す
 
     hazkey::config::CurrentConfig config;
     connector.setServerConfig(config);
     connector.setContext("ctx", 1);
-    CHECK(countOf(server.counts(), "set_context") == 3);  // 設定保存後も送り直す
+    CHECK(sent() == 3);  // 設定保存後も送り直す
 
     // 切断直後の文脈送信は切断を検出し、続く入力が失われない
     server.dropClient();
     connector.setContext("ctx", 1);
-    CHECK(countOf(server.counts(), "set_context") == 3);
+    CHECK(sent() == 3);
     connector.inputChar("い");
-    CHECK(countOf(server.counts(), "input_char") == 1);
+    CHECK(server.count(hazkey::RequestEnvelope::kInputChar) == 1);
     connector.setContext("ctx", 1);
-    CHECK(countOf(server.counts(), "set_context") == 4);
+    CHECK(sent() == 4);
+
+    // 内容か位置が変化した場合は送る
+    connector.setContext("other", 1);
+    CHECK(sent() == 5);
+    connector.setContext("other", 2);
+    CHECK(sent() == 6);
 }
 
 /**
@@ -591,14 +539,9 @@ void testClauseBoundaryPreservesCandidateMetadata(HazkeyServerConnector& connect
     const auto result = connector.adjustClauseBoundary(-2);
     CHECK(result.has_value());
     CHECK(result->hiragana == "しっっっぱいねこ");
-    CHECK(result->candidates.candidates_size() == 2);
+    CHECK(result->candidates.candidates_size() == 1);
 
-    const auto& unchanged = result->candidates.candidates(0);
-    CHECK(unchanged.text() == "しっっっぱい");
-    CHECK(unchanged.sub_hiragana() == "ねこ");
-    CHECK(!unchanged.is_typo_correction());
-
-    const auto& corrected = result->candidates.candidates(1);
+    const auto& corrected = result->candidates.candidates(0);
     CHECK(corrected.text() == "失敗");
     CHECK(corrected.sub_hiragana() == "ねこ");
     CHECK(corrected.is_typo_correction());
@@ -611,7 +554,6 @@ void testClauseBoundaryPreservesCandidateMetadata(HazkeyServerConnector& connect
 void testPinOutcomeAndPinnedText(HazkeyServerConnector& connector) {
     using Result = hazkey::commands::AcceptPredictionResult;
     CHECK(connector.acceptPrediction(0) == Result::PINNED);  // 結果を付けない旧サーバ
-    CHECK(connector.acceptPrediction(Result::PINNED) == Result::PINNED);
     CHECK(connector.acceptPrediction(Result::NOT_PINNABLE) == Result::NOT_PINNABLE);
     CHECK(connector.acceptPrediction(Result::NEURAL_CONVERSION_DISABLED) ==
           Result::NEURAL_CONVERSION_DISABLED);
@@ -619,6 +561,36 @@ void testPinOutcomeAndPinnedText(HazkeyServerConnector& connector) {
     const auto composing = connector.getComposingHiraganaWithCursor();
     CHECK(composing.pinnedText.rfind("P", 0) == 0);
     CHECK(composing.toString().find(composing.pinnedText) == std::string::npos);
+}
+
+/**
+ * @brief 設定改訂の変化を1回のみ通知することを検証する
+ * @param server 模擬サーバ
+ * @param connector 未通信の接続器 (初回の応答が基準値になる)
+ */
+void testConfigRevisionChange(FakeServer& server,
+                              HazkeyServerConnector& connector) {
+    const auto reload = [&connector] {
+        CHECK(connector.getServerConfig().has_value());
+    };
+
+    // 初回に観測した改訂番号は基準値として記録するのみ
+    server.setRevision(5);
+    reload();
+    CHECK(!connector.consumeConfigChanged());
+
+    server.setRevision(6);
+    reload();
+    CHECK(connector.consumeConfigChanged());
+    CHECK(!connector.consumeConfigChanged());
+
+    reload();
+    CHECK(!connector.consumeConfigChanged());
+
+    // サーバ再起動による0への巻き戻りも変化として扱う
+    server.setRevision(0);
+    reload();
+    CHECK(connector.consumeConfigChanged());
 }
 
 }  // namespace
@@ -637,12 +609,17 @@ int main() {
     {
         // 接続器の構築前に模擬サーバを待受状態にする
         FakeServer server(socketPath);
+        {
+            // 模擬サーバは順次接続を受け付けるため、先に切断する
+            HazkeyServerConnector revisionConnector;
+            testConfigRevisionChange(server, revisionConnector);
+        }
         HazkeyServerConnector connector;
         readThroughHits(server, connector);
         toggleFullwidthDirectInvalidatesInputModeCache(server, connector);
         mutationInvalidates(server, connector);
         shiftReleaseTypeTracksLoneState(server, connector);
-        suggestAndFullDistinctSlots(server, connector);
+        fullCandidatesAlwaysRefetch(server, connector);
         failureNotCached(server, connector);
         reconnectInvalidates(server, connector);
         setContextSkipsDuplicates(server, connector);

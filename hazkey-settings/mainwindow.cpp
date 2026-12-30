@@ -1,8 +1,8 @@
 /**
  * @file mainwindow.cpp
- * @brief MainWindowの設定編集、辞書、Zenzai管理実装を定義する
+ * @brief MainWindowの設定編集、辞書、Zenzai管理の実装を定義する
  *
- * ヘッダで宣言したMainWindow APIの実装と、この翻訳単位だけで使う辞書品詞およびdirty状態用の補助処理を配置する
+ * ヘッダで宣言したMainWindow APIの実装と、この翻訳単位のみで使用する辞書品詞・dirty状態用の補助処理を配置する
  */
 
 #include <qlabel.h>
@@ -35,8 +35,6 @@
 #include <QNetworkRequest>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QEventLoop>
-#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStandardPaths>
@@ -72,16 +70,10 @@
 
 namespace {
 
-class OverrideCursorGuard {
-   public:
-    OverrideCursorGuard() { QApplication::setOverrideCursor(Qt::WaitCursor); }
-    ~OverrideCursorGuard() { QApplication::restoreOverrideCursor(); }
-};
-
 /**
  * @brief 現在チェックされている系列/バリアントを返す
  * @param group 系列ごとのラジオボタンを束ねるボタングループ
- * @return チェック中の選択。未チェックならnullopt
+ * @return チェック中の選択 (未チェックならnullopt)
  */
 std::optional<ZenzaiDialogSelection> currentZenzaiDialogSelection(QButtonGroup* group) {
     if (!group || !group->checkedButton()) {
@@ -97,6 +89,7 @@ std::optional<ZenzaiDialogSelection> currentZenzaiDialogSelection(QButtonGroup* 
     return ZenzaiDialogSelection{familyIndex, row->variantIndex()};
 }
 
+/** @brief 系列選択のチェックをすべて解除する */
 void clearZenzaiDialogSelection(QButtonGroup* group) {
     if (!group || !group->checkedButton()) {
         return;
@@ -109,8 +102,8 @@ void clearZenzaiDialogSelection(QButtonGroup* group) {
 /**
  * @brief 品詞トークンを翻訳済みの表示名へ変換する
  * @param pos 正規化済みの品詞トークン
- * @return ユーザ辞書表と編集コンボボックスに表示する名前
- * @internal nounと未知値は固有名詞の表示へ対応付ける
+ * @return ユーザ辞書の表と編集コンボボックスに表示する名前
+ * @note nounと未知値は固有名詞の表示に対応付ける
  */
 QString posToDisplay(const QString& pos) {
     if (pos == QStringLiteral("person")) return QCoreApplication::translate("MainWindow", "人名");
@@ -120,22 +113,10 @@ QString posToDisplay(const QString& pos) {
 }
 
 /**
- * @section zenzai_download_catalog Zenzaiダウンロードカタログ
- * @brief モデル一覧は、zenzai_models.hの固定カタログを利用する
- * @internal ダウンロード前にユーザが選択し、SHA256を完了時に照合する
- */
-// GUIがダウンロードできるZenzai GGUFモデルのカタログ
-// 推奨モデルを先頭に並べ、ダウンロード前に選択ダイアログで任意のエントリを選択する。
-//
-// sha256はurlからダウンロードしたファイルのSHA256 (実バイトから計算した値であり、HuggingFace LFSのoidではない)
-// isLegacyGenは、インストール時に「更新」警告を表示すべき既知の旧世代モデルに設定する
-// 現行世代の非推奨バリアント (例: xsmall) は、推奨の既定値でなくても警告を表示しない
-
-/**
  * @brief 有効入力テーブルまたはキーマップ一覧を構造的JSON状態へ変換する
- * @param list 有効項目を順序付きで保持する一覧
- * @return 項目名と組み込みフラグから成るJSON配列
- * @internal uiStateKeyのdirty比較で区切り文字衝突を避けるために使用する
+ * @param list 有効な項目を順序付きで保持する一覧
+ * @return 項目名と組み込みフラグからなるJSON配列
+ * @note uiStateKeyのdirty比較で区切り文字の衝突を避けるために使用する
  */
 QJsonArray enabledListState(const QListWidget* list) {
     QJsonArray entries;
@@ -149,13 +130,13 @@ QJsonArray enabledListState(const QListWidget* list) {
     return entries;
 }
 
-/** @brief 警告表示の外枠に付けるobjectName (除去時の識別にも使う) */
+/** @brief 警告表示の外枠に付けるobjectName (除去時の識別にも使用する) */
 const QString kWarningBannerObjectName = QStringLiteral("hazkeyWarningBanner");
 
 /**
  * @brief 色の相対輝度を返す (WCAG 2の定義)
  * @param color 対象の色
- * @return 0 (黒) 〜 1 (白) の相対輝度
+ * @return 0〜1の相対輝度 (0は黒、1は白)
  */
 double relativeLuminance(const QColor& color) {
     const auto channel = [](double value) {
@@ -168,7 +149,7 @@ double relativeLuminance(const QColor& color) {
  * @brief 2色のコントラスト比を返す (WCAG 2の定義)
  * @param first 1つ目の色
  * @param second 2つ目の色
- * @return 1 〜 21 のコントラスト比
+ * @return 1〜21のコントラスト比
  */
 double contrastRatio(const QColor& first, const QColor& second) {
     const double a = relativeLuminance(first);
@@ -180,7 +161,7 @@ double contrastRatio(const QColor& first, const QColor& second) {
  * @brief 見つからない項目の文字色を、一覧の背景に合わせて返す
  * @param palette 一覧に適用されているパレット
  * @return 暗い赤と明るい赤のうち背景との差が大きい方
- * @note どちらも背景との差が4.5:1に届かないときは、テーマの文字色を返す
+ * @note どちらも背景との差が4.5:1に届かない場合は、テーマの文字色を返す
  */
 QColor notFoundItemColor(const QPalette& palette) {
     const QColor base = palette.color(QPalette::Base);
@@ -204,16 +185,16 @@ MainWindow::MainWindow(QWidget* parent)
     ui_->setupUi(this);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     // 確定取消・全角の直接入力・候補の固定の解除の各ホットキーは1つのキーの組み合わせのみを受け付ける
-    // (setMaximumSequenceLength は Qt 6.5 で追加されたため、それ未満では他のホットキー欄と同じ挙動になる)
+    // (setMaximumSequenceLengthはQt 6.5で追加されたため、それ未満では他のホットキー欄と同じ挙動になる)
     ui_->undoCommitHotkey->setMaximumSequenceLength(1);
     ui_->fullwidthDirectHotkey->setMaximumSequenceLength(1);
     ui_->unpinCandidateHotkey->setMaximumSequenceLength(1);
 #endif
 
-    // 入力テーブル設定のモード切替タブを均等幅にする
+    // 入力テーブル設定のモード切り替えタブを均等幅にする
     ui_->inputTableConfigModeTabWidget->tabBar()->setExpanding(true);
 
-    // 組版引用符はキーの割り当てが固定なので、項目ツールチップで対応を説明する
+    // 組版引用符はキーの割り当てが固定のため、項目ツールチップで対応を説明する
     ui_->quotationStyle->setItemData(
         1,
         tr("Fixed assignment: \" becomes ”, ' becomes ’, ` becomes ‘.\n"
@@ -254,7 +235,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     // 設定を読み込む
     if (!loadCurrentConfig()) {
-        // 設定読込に失敗した場合はUI要素を無効化する
+        // 設定の読み込みに失敗した場合はUI要素を無効化する
         setEnabled(false);
         QMessageBox::critical(
             this, tr("Configuration Error"),
@@ -274,13 +255,8 @@ QPushButton* MainWindow::applyButton() const {
     return ui_->dialogButtonBox->button(QDialogButtonBox::Apply);
 }
 
-// UIが現在表す通常設定を漏れなく表す正規キーを構築する
-// Profile由来の全コントロールと有効な入力テーブル/キーマップの順序付き状態を含む
-// 保存済み基準値との比較で未保存の編集有無を検出するために使用する
-//
-// 状態はコンパクトなJSON文書として直列化する
-// JSONの文字列エスケープにより構造的な符号化になるため、ユーザ入力の任意テキスト (プロファイルのテキスト欄やカスタムのテーブル/キーマップ名) が、
-// 場当たり的な区切り文字連結のようにフィールド間で衝突することはない
+// JSONの文字列エスケープにより構造的に符号化するため、
+// ユーザ入力の任意テキストがフィールド間で衝突しない
 QString MainWindow::uiStateKey() const {
     QJsonObject state;
 
@@ -344,9 +320,9 @@ QString MainWindow::uiStateKey() const {
     state.insert("fullwidthDirectHotkey", ui_->fullwidthDirectHotkey->keySequence().toString());
     state.insert("undoCommitHotkey", ui_->undoCommitHotkey->keySequence().toString());
     state.insert("zenzaiBackendDevice", ui_->zenzaiBackendDevice->currentData().toString());
-    // 有効な入力テーブルを順序付きで格納する (名前+組込フラグ)
+    // 有効な入力テーブルを順序付きで格納する (名前+組み込みフラグ)
     state.insert("enabledTables", enabledListState(ui_->enabledTableList));
-    // 有効なキーマップを順序付きで格納する (名前+組込フラグ)
+    // 有効なキーマップを順序付きで格納する (名前+組み込みフラグ)
     state.insert("enabledKeymaps", enabledListState(ui_->enabledKeymapList));
 
     return QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact));
@@ -371,7 +347,7 @@ void MainWindow::recomputeDirtyState() {
 
 void MainWindow::connectSignals() {
     // ダイアログボタンを接続する
-    // [OK]ボタンは、単一のclicked → onButtonClicked経路にのみ接続して、最大1回の保存だけが起きるようにする
+    // [OK]ボタンは単一のclicked→onButtonClicked経路にのみ接続し、保存を最大1回に抑える
     // QDialogButtonBox::acceptedシグナルは意図的にここでは接続しない
     connect(ui_->dialogButtonBox, &QDialogButtonBox::clicked, this, &MainWindow::onButtonClicked);
 
@@ -452,8 +428,8 @@ void MainWindow::connectSignals() {
     connect(ui_->userDictTable, &QTableWidget::itemSelectionChanged, this, &MainWindow::onUserDictSelectionChanged);
     connect(ui_->userDictTable, &QTableWidget::itemDoubleClicked, this, [this](QTableWidgetItem*) { onUserDictEdit(); });
 
-    // 通常設定の未保存編集を追跡し、UIが保存済み基準値と異なる間だけ[Apply]ボタンを有効化する
-    // プログラムによる流し込みは、recomputeDirtyState()内でisLoadingConfig_ により抑止される
+    // 通常設定の未保存編集を追跡し、UIが保存済み基準値と異なる間のみ[Apply]ボタンを有効化する
+    // プログラムによる流し込みは、recomputeDirtyState()内でisLoadingConfig_により抑止される
     connect(ui_->autoConvertion,
             QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { recomputeDirtyState(); });
@@ -599,8 +575,10 @@ void MainWindow::onButtonClicked(QAbstractButton* button) {
 
     switch (standardButton) {
         case QDialogButtonBox::Ok:
-            // 保存の完了を待つ間 (待機ダイアログの表示前を含む) にUIが編集された場合は、閉じずにその編集を残す
-            // saveCurrentConfig()は待機前の状態を基準値にするため、待機中の編集は未保存の変更として[Apply]に残る
+            // 保存の完了を待機する間 (待機ダイアログの表示前を含む) にUIが編集された場合は、
+            // 閉じずにその編集を残す
+            // saveCurrentConfig()は待機前の状態を基準値にするため、
+            // 待機中の編集は未保存の変更として[Apply]に残る
             if (saveCurrentConfig() && uiStateKey() == baselineKey_) {
                 close();
             }
@@ -656,8 +634,8 @@ void MainWindow::onUseUserDictToggled(bool enabled) {
 }
 
 void MainWindow::updateZenzaiAvailabilityUi() {
-    // AIタブ上の既存の警告ウィジェットを全て除去する
-    // (GPUフォールバック通知とモデル更新通知など複数のバナーが積み重なるため)
+    // AIタブ上の既存の警告ウィジェットをすべて除去する
+    // (GPUフォールバック通知とモデル更新通知等、複数のバナーが積み重なるため)
     while (ui_->aiTabScrollContentsLayout->count() > 1) {
         QLayoutItem* item = ui_->aiTabScrollContentsLayout->itemAt(1);
         QWidget* widget = item ? item->widget() : nullptr;
@@ -757,7 +735,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->zenzaiStyleLabel->setEnabled(true);
         ui_->zenzaiPreferenceLabel->setEnabled(true);
         ui_->useZenzaiCustomWeight->setEnabled(true);
-        // 上の分岐で無効化したパス欄を、onUseZenzaiCustomWeightToggled() と同じ規則で戻す
+        // 上の分岐で無効化したパス欄を、onUseZenzaiCustomWeightToggled()と同じ規則で戻す
         // (モデル管理ダイアログでダウンロードした後の更新でも、チェックボックスの状態に合わせる)
         const bool customWeightEnabled = ui_->useZenzaiCustomWeight->isChecked();
         ui_->zenzaiWeightPath->setEnabled(customWeightEnabled);
@@ -767,18 +745,18 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         ui_->manageZenzaiModels->setEnabled(true);
         ui_->manageZenzaiModels->setVisible(true);
 
-        // 条件付け非対応モデル (Jinen系等) では条件4項目だけを追加で無効化する
+        // 条件付け非対応モデル (Jinen系等) では話題・文体・好みの3項目のみを追加で無効化する
         updateConditioningUi();
 
         // 右文脈の対応可否と文脈変換の状態を反映する
         updateRightContextUi();
 
-        // チェックサム比較でモデルの更新要否を判定する
-        // インストール済みモデルが既知の旧世代エントリ (例: zenz-v3.1) と一致した場合のみユーザに通知する
-        // カスタムモデルや現行世代モデル (推奨モデルやxsmall等の正規バリアント含む) には何も表示しない
+        // インストール済みモデルが既知の旧世代エントリ (例: zenz-v3.1) と一致する場合は、
+        // 更新を案内するバナーを表示する
+        // カスタムモデルや現行世代モデル (推奨モデルやxsmall等の正規バリアントを含む) には表示しない
         QString modelPath = QString::fromStdString(currentConfig_.zenzai_model_path());
-        // 案内表示だけの判定なので、GUIスレッドでは内容を読まない
-        // 管理ディレクトリ内の旧世代モデルを、名前とサイズだけで識別する
+        // 案内のみの判定なので、GUIスレッドではファイル内容を読まない
+        // 管理ディレクトリ内の旧世代モデルを、名前とサイズのみで識別する
         // 任意パスのカスタム重みは未検証のカスタム扱いで、案内を出さない
         if (!modelPath.isEmpty() && isManagedLegacyGenerationModel(modelPath, availableZenzaiModels())) {
             QWidget* warningWidget = createWarningWidget(tr("The current model is not the latest version."),
@@ -788,8 +766,8 @@ void MainWindow::updateZenzaiAvailabilityUi() {
         }
     }
 
-    // GPUバックエンド安全確認 (分離プローブ) の結果、
-    // CPU専用にフォールバックした場合はユーザに通知する (ICDピン留めの案内を表示)
+    // GPUバックエンド安全確認 (分離プローブ) の結果、CPU専用にフォールバックした場合は、
+    // VK_DRIVER_FILESで単一のドライバーファイルを指定するよう案内する警告を表示する
     if (currentConfig_.zenzai_gpu_probe_fallback()) {
         QWidget* warningWidget = createWarningWidget(
             tr("<b>Warning:</b> GPU acceleration was disabled because the Vulkan driver check "
@@ -817,7 +795,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
 }
 
 void MainWindow::updateConditioningUi() {
-    // AIタブ全体が無効な場合は [updateZenzaiAvailabilityUi] が全項目を無効化済み
+    // AIタブ全体が無効な場合はupdateZenzaiAvailabilityUi()が全項目を無効化済み
     if (!ui_->enableZenzai->isEnabled()) {
         return;
     }
@@ -827,16 +805,17 @@ void MainWindow::updateConditioningUi() {
     bool supported = true;
 
     if (useCustomWeight) {
-        // カタログ外のカスタム重みは、ファイル名とGGUFのアーキテクチャから判定する
-        // (Nagamochiは、接尾辞の規則に当てはまらなくても条件付けに対応する)
+        // カタログ外のカスタム重みはファイル名とGGUFのアーキテクチャで判定する
+        // (Nagamochiは接尾辞の規則に当てはまらなくても条件付けに対応する)
         supported = zenzaiModelSupportsConditioning(customPath);
     }
     else {
         supported = zenzaiModelSupportsConditioning(ZenzaiModelManager::getActiveModelKey());
     }
 
-    // ユーザープロファイルは条件付け非対応モデル (jinen系) でも常に編集できる
-    // 非対応モデルではサーバ側でプロファイルを左文脈の先頭 (末尾25文字) に折り込むため、無効化する代わりにツールチップでその挙動を説明する
+    // ユーザープロファイルは条件付け非対応モデル (Jinen系) でも常に編集可能
+    // 非対応モデルではサーバ側でプロファイルを左文脈の先頭 (末尾25文字) に折り込むため、
+    // 無効化せずツールチップでその挙動を説明する
     ui_->zenzaiUserPlofile->setEnabled(true);
     ui_->zenzaiUserProfileLabel->setEnabled(true);
     const QString profileTip = supported
@@ -860,7 +839,7 @@ void MainWindow::updateConditioningUi() {
 }
 
 void MainWindow::updateRightContextUi() {
-    // AIタブ全体が無効な場合は [updateZenzaiAvailabilityUi] が全項目を無効化済み
+    // AIタブ全体が無効な場合はupdateZenzaiAvailabilityUi()が全項目を無効化済み
     if (!ui_->enableZenzai->isEnabled()) {
         return;
     }
@@ -868,12 +847,12 @@ void MainWindow::updateRightContextUi() {
     const QString customPath   = ui_->zenzaiWeightPath->text().trimmed();
     const bool useCustomWeight = ui_->useZenzaiCustomWeight->isChecked() && !customPath.isEmpty();
 
-    // カタログ外のカスタム重みはファイル名で推定する
+    // カタログ外のカスタム重みはGGUFのアーキテクチャとファイル名で推定する
     const bool supported = useCustomWeight
                                ? zenzaiModelSupportsRightContext(customPath)
                                : zenzaiModelSupportsRightContext(ZenzaiModelManager::getActiveModelKey());
 
-    // 右文脈はモデル対応かつ「文脈変換を使用」がONのときだけ有効
+    // 右文脈はモデル対応かつ「文脈変換を使用」がONの時のみ有効
     // チェック状態は変更しない
     const QString notSupportedReason = tr("Not supported by the active model.");
     const bool contextualOn = ui_->zenzaiContextualConversion->isChecked();
@@ -894,7 +873,7 @@ void MainWindow::updateRightContextUi() {
     ui_->zenzaiRightContext->setToolTip(rightContextTip);
     ui_->zenzaiRightContextLabel->setToolTip(rightContextTip);
 
-    // アラインメント区切りはモデルの厳格な対応判定だけで有効化する ("文脈変換を使用" には連動しない)
+    // アラインメント区切りはモデルの厳格な対応判定のみで有効化する (「文脈変換を使用」には連動しない)
     // チェック状態は変更しない
     const bool separatorSupported = useCustomWeight
                                         ? zenzaiModelSupportsAlignmentSeparator(customPath)
@@ -909,7 +888,7 @@ void MainWindow::updateRightContextUi() {
     ui_->zenzaiAlignmentSeparator->setToolTip(separatorTip);
     ui_->zenzaiAlignmentSeparatorLabel->setToolTip(separatorTip);
 
-    // 訂正履歴とユーザ辞書の語の履歴はNagamochiのみで働くため、他のモデルでは表示しない
+    // 訂正履歴とユーザ辞書の語の履歴はNagamochiのみで機能するため、他のモデルでは表示しない
     // チェック状態は変更しない
     const bool nagamochi = zenzaiModelIsNagamochi(
         useCustomWeight ? customPath : ZenzaiModelManager::getActiveModelKey());
@@ -926,7 +905,7 @@ void MainWindow::updateGpuKeepaliveUi() {
         currentConfig_.zenzai_model_available() &&
         !currentConfig_.zenzai_gpu_probe_fallback();
 
-    // 選択中のデバイスが最新の一覧にあるVulkanのGPUの時だけスリープ防止を有効にする
+    // 選択中のデバイスが最新の一覧にあるVulkanのGPUの時のみスリープ防止を有効にする
     const QString deviceName = ui_->zenzaiBackendDevice->currentData().toString();
     bool vulkanDeviceSelected = false;
     for (int i = 0; i < currentConfig_.available_zenzai_backend_devices_size();
@@ -949,7 +928,7 @@ void MainWindow::updateGpuKeepaliveUi() {
 }
 
 void MainWindow::updateCandidatePinHotkeysUi() {
-    // 候補の固定・解除はニューラル変換が有効な時のみ働く
+    // 候補の固定・解除はニューラル変換が有効かつチェックされている時のみ機能する
     // 無効表示でもキーの値は保持し、保存や未保存変更の判定には影響させない
     const bool available = ui_->enableZenzai->isEnabled() && ui_->enableZenzai->isChecked();
     ui_->acceptPredictionHotkey->setEnabled(available);
@@ -992,7 +971,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
         }
     }
 
-    // 設定からUIへの流し込みはプログラムの動作であり、シグナルハンドラがユーザの未保存編集として報告してはならない
+    // 設定のUIへの反映はプログラムによる変更であり、シグナルハンドラにユーザの未保存編集として報告させない
     setConfigLoading(true);
 
     updateZenzaiAvailabilityUi();
@@ -1035,7 +1014,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     ConfigDefs::KeypadInputMode::setToUi(ui_->keypadPassthrough,
                                          ui_->keypadWidth,
                                          currentProfile_->keypad_input_mode());
-    // チェック状態が変わらない場合はtoggledが発火しないため、有効状態を明示的に揃える
+    // チェック状態が変わらない場合はtoggledが呼び出されないため、有効状態を明示的に揃える
     ui_->keypadWidth->setEnabled(!ui_->keypadPassthrough->isChecked());
     ui_->keypadWidthLabel->setEnabled(!ui_->keypadPassthrough->isChecked());
 
@@ -1168,7 +1147,6 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
                  ConfigDefs::CheckboxDefaults::POSTAL_CODE_CONVERSION);
 
     // 誤字の訂正候補 (既定OFF) も[全て選択]/[全て解除]の対象に含まれる
-    // (onCheckAllConversion() / onUncheckAllConversion() を参照)
     const bool useTypoCorrection =
         currentProfile_->has_use_typo_correction()
             ? currentProfile_->use_typo_correction()
@@ -1198,7 +1176,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
 
     {
         // 学習データ削除ホットキー
-        // 空の場合はクライアント内蔵の既定値を使用する
+        // 空文字列の場合はクライアント内蔵の既定値を使用する
         const std::string storedDeleteHotkey = currentProfile_->delete_learning_hotkey();
         const QString fcitxStr = QString::fromStdString(
         storedDeleteHotkey.empty() ? "Control+D" : storedDeleteHotkey);
@@ -1207,7 +1185,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
 
     {
         // 候補の固定ホットキー
-        // 空の場合はクライアント内蔵の既定値を使用する
+        // 空文字列の場合はクライアント内蔵の既定値を使用する
         const std::string storedAcceptHotkey = currentProfile_->accept_prediction_hotkey();
         const QString fcitxAcceptStr = QString::fromStdString(storedAcceptHotkey.empty() ? "F5" : storedAcceptHotkey);
         ui_->acceptPredictionHotkey->setKeySequence(qKeySequenceFromFcitxKeyString(fcitxAcceptStr));
@@ -1216,7 +1194,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     {
         // 候補の固定の解除ホットキー
         // 他のホットキーと異なり、空文字列は無効を表すため既定値で置き換えない
-        // フィールドが無い場合 (旧サーバ) だけ、クライアントと同じ既定値を表示する
+        // フィールドが無い場合 (旧サーバ) のみ、クライアントと同じ既定値を表示する
         const QString fcitxUnpinStr =
             currentProfile_->has_unpin_candidate_hotkey()
                 ? QString::fromStdString(currentProfile_->unpin_candidate_hotkey())
@@ -1227,7 +1205,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
 
     {
         // ニューラル変換切替ホットキー
-        // 空の場合はクライアント内蔵の既定値を使用する
+        // 空文字列の場合はクライアント内蔵の既定値を使用する
         const std::string storedZenzaiToggleHotkey = currentProfile_->zenzai_toggle_hotkey();
         const QString fcitxZenzaiToggleStr = QString::fromStdString(storedZenzaiToggleHotkey.empty() ? "Control+Alt+Z"
                                                                                                      : storedZenzaiToggleHotkey);
@@ -1237,7 +1215,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     {
         // カナ種切替ホットキー
         // 他のホットキーと異なり、空文字列は無効を表すため既定値で置き換えない
-        // フィールドが無い場合 (旧サーバ) だけ、クライアントと同じ既定値を表示する
+        // フィールドが無い場合 (旧サーバ) のみ、クライアントと同じ既定値を表示する
         const QString fcitxKanaCycleStr =
             currentProfile_->has_kana_cycle_hotkey()
                 ? QString::fromStdString(currentProfile_->kana_cycle_hotkey())
@@ -1247,15 +1225,15 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
 
     {
         // 全角の直接入力ホットキー
-        // 空文字列は無効を表すため既定値で置き換えない
-        // フィールドが無い場合 (旧サーバ) も、クライアントと同じく無効として表示する
+        // 他のホットキーと異なり、空文字列は無効を表すため既定値で置き換えない
+        // フィールドが無い場合 (旧サーバ) もクライアントと同じく無効として表示する
         ui_->fullwidthDirectHotkey->setKeySequence(qKeySequenceFromFcitxKeyString(
             QString::fromStdString(currentProfile_->fullwidth_direct_hotkey())));
     }
 
     // 確定取消ホットキー
     // 他のホットキーと異なり、空文字列は無効を表すため既定値で置き換えない
-    // フィールドが無い場合 (旧サーバ) だけ、クライアントと同じ既定値を表示する
+    // フィールドが無い場合 (旧サーバ) のみ、クライアントと同じ既定値を表示する
     {
         const QString fcitxUndoCommitStr =
             currentProfile_->has_undo_commit_hotkey()
@@ -1297,7 +1275,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     setConfigLoading(false);
 
     // サーバからの新規取得で保存済み基準値を確立する
-    // Resetプレビュー (fetchConfig == false) では更新しないため、保存済み設定と異なる既定プレビューでもApplyが有効のままになる
+    // [Reset]のプレビュー (fetchConfig == false) では、[Apply]を有効のままにするため更新しない
     if (fetchConfig) {
         updateBaseline();
     }
@@ -1446,10 +1424,9 @@ bool MainWindow::saveCurrentConfig() {
 
     // サーバへ保存する
     try {
-        // 送信内容と基準値は待機前の状態で確定する
-        // 待機中にUIが編集されても、その編集を保存済みとして扱わないため
+        // 待機中のUIの編集を保存済みとして扱わないよう、送信内容と基準値は待機前に確定する
         const QString savedKey = uiStateKey();
-        // 送信したデバイス名を待機前に確定し、警告の解除判定に使う
+        // 送信したデバイス名を待機前に確定し、警告の解除判定に使用する
         const std::string savedDevice = currentProfile_->zenzai_backend_device_name();
         const auto call = runServerCallAsync(
             this, tr("Saving configuration..."),
@@ -1458,15 +1435,14 @@ bool MainWindow::saveCurrentConfig() {
                 return true;
             });
         if (!call.completed()) {
-            // Busy: 他のサーバ呼び出しの実行中 / Aborted: アプリケーション終了中
-            // いずれも保存していないため、基準値は変更しない
+            // 他のサーバ呼び出しの実行中 (Busy) と終了処理中 (Aborted) は保存していないため、
+            // 基準値を変更しない
             return false;
         }
-        // 成功した保存でのみ基準値を更新する
-        // 失敗時は基準値と[Apply]ボタンをそのままにしてユーザが再試行できるようにする
+        // 失敗時は[Apply]ボタンから再試行できるよう、基準値は保存に成功した場合のみ更新する
         baselineKey_ = savedKey;
         recomputeDirtyState();
-        // GPUを選び直して保存するとサーバは切替の通知を解除するため、[Apply]で画面を開いたままでも警告を消す
+        // GPUを選び直して保存するとサーバが切り替えの通知を解除するため、画面の警告も消す
         if (currentConfig_.zenzai_gpu_crash_fallback() && !savedDevice.empty() && savedDevice != "CPU") {
             currentConfig_.set_zenzai_gpu_crash_fallback(false);
             updateZenzaiAvailabilityUi();
@@ -1484,7 +1460,7 @@ bool MainWindow::saveCurrentConfig() {
 }
 
 void MainWindow::setupInputTableLists() {
-    // ダブルクリックで一覧間を移動できるようにする
+    // ダブルクリックで一覧間を移動する
     connect(ui_->enabledTableList, &QListWidget::itemDoubleClicked, this, &MainWindow::onDisableTable);
     connect(ui_->availableTableList, &QListWidget::itemDoubleClicked, this, &MainWindow::onEnableTable);
 
@@ -1497,12 +1473,10 @@ void MainWindow::loadInputTables() {
         return;
     }
 
-    // 既存の項目を消去する
     ui_->enabledTableList->clear();
     ui_->availableTableList->clear();
 
-    // 高速照合用の集合を作る
-    // 一意性には (名前, 組込フラグ) の組を使用する
+    // 高速照合用の集合を作成する
     QSet<QPair<QString, bool>> enabledTableKeys;
 
     // 有効なテーブルを読み込む
@@ -1712,7 +1686,7 @@ void MainWindow::updateTableButtonStates() {
     QListWidgetItem* enabledItem = ui_->enabledTableList->currentItem();
     QListWidgetItem* availableItem = ui_->availableTableList->currentItem();
 
-    // 選択と位置に応じてボタンの有効 / 無効を切り替える
+    // 選択と位置に応じてボタンの有効/無効を切り替える
     ui_->disableTable->setEnabled(enabledItem != nullptr);
     ui_->enableTable->setEnabled(availableItem != nullptr);
 
@@ -1728,7 +1702,7 @@ void MainWindow::updateTableButtonStates() {
 }
 
 void MainWindow::setupKeymapLists() {
-    // ダブルクリックで一覧間を移動できるようにする
+    // ダブルクリックで一覧間を移動する
     connect(ui_->enabledKeymapList, &QListWidget::itemDoubleClicked, this, &MainWindow::onDisableKeymap);
     connect(ui_->availableKeymapList, &QListWidget::itemDoubleClicked, this, &MainWindow::onEnableKeymap);
 
@@ -1741,11 +1715,10 @@ void MainWindow::loadKeymaps() {
         return;
     }
 
-    // 既存の項目を消去する
     ui_->enabledKeymapList->clear();
     ui_->availableKeymapList->clear();
 
-    // 高速照合用の集合を作る
+    // 高速照合用の集合を作成する
     QSet<QPair<QString, bool>> enabledKeymapKeys;
 
     // 有効なキーマップを読み込む
@@ -1791,7 +1764,7 @@ void MainWindow::loadKeymaps() {
         ui_->enabledKeymapList->addItem(item);
     }
 
-    // 利用可能なキーマップを読み込む(有効化済みを除く)
+    // 利用可能なキーマップを読み込む (有効化済みを除く)
     for (int i = 0; i < currentConfig_.available_keymaps_size(); ++i) {
         const auto& availableKeymap = currentConfig_.available_keymaps(i);
         QString keymapName = QString::fromStdString(availableKeymap.name());
@@ -1958,7 +1931,7 @@ void MainWindow::updateKeymapButtonStates() {
     QListWidgetItem* enabledItem = ui_->enabledKeymapList->currentItem();
     QListWidgetItem* availableItem = ui_->availableKeymapList->currentItem();
 
-    // 選択と位置に応じてボタンの有効 / 無効を切り替える
+    // 選択と位置に応じてボタンの有効/無効を切り替える
     ui_->disableKeymap->setEnabled(enabledItem != nullptr);
     ui_->enableKeymap->setEnabled(availableItem != nullptr);
 
@@ -1990,7 +1963,7 @@ void MainWindow::onSubmodeEntryChanged() {
 void MainWindow::onBasicInputStyleChanged() {
     if (isUpdatingFromAdvanced_) return;
 
-    // 入力形式に応じて他の選択肢の有効 / 無効を切り替える
+    // 入力形式に応じて他の選択肢の有効/無効を切り替える
     updateKanaModeControls(ui_->mainInputStyle->currentIndex() == 1);
 
     syncBasicToAdvanced();
@@ -2005,10 +1978,10 @@ void MainWindow::onBasicSettingChanged() {
 }
 
 void MainWindow::resetInputStyleToDefault() {
-    // コンボの順次変更で中間状態が何度もAdvancedへ同期されないよう、最後の1回だけ適用する
+    // コンボの順次変更で中間状態が何度もAdvancedへ同期されないよう、最後の1回のみ適用する
     isUpdatingFromAdvanced_ = true;
     ui_->mainInputStyle->setCurrentIndex(0);     // ローマ字
-    ui_->punctuationStyle->setCurrentIndex(0);   // 句点 + 読点
+    ui_->punctuationStyle->setCurrentIndex(0);   // 句点+読点
     ui_->numberStyle->setCurrentIndex(0);        // 全角
     ui_->commonSymbolStyle->setCurrentIndex(0);  // 全角
     ui_->quotationStyle->setCurrentIndex(0);     // 全角引用符
@@ -2025,24 +1998,24 @@ void MainWindow::resetInputStyleToDefault() {
     // 変更を適用する
     syncBasicToAdvanced();
 
-    // 明示的に再計算する
-    // コンボの選択位置が既に既定値でも、Basic→Advanced同期でテーブル / キーマップの順序付き状態が変わる可能性があるため、dirty状態を更新する
+    // コンボの選択が変化しなくても、同期でテーブル/キーマップの順序が変化する場合があるため、
+    // dirty状態を明示的に再計算する
     recomputeDirtyState();
 }
 
 void MainWindow::syncBasicToAdvanced() {
     if (!currentProfile_) return;
 
-    // Basicタブの選択から完全な置換計画を作り、可用性を先に検証する (トランザクショナル)
+    // 途中まで適用された状態を避けるため、置換計画を作成して可用性を先に検証する
     const BasicInputStylePlan plan = buildBasicInputStylePlan(currentBasicSelection(),
                                                               availableKeymapEntries(),
                                                               availableTableEntries());
     if (!plan.ok) {
-        // 必要な組み込みキーマップ / テーブルが欠ける間はプロファイルを一切変更しない
+        // 必要な組み込みキーマップ/テーブルが欠ける間はプロファイルを一切変更しない
         qWarning() << "Basic sync aborted: missing built-in keymaps" << plan.missingKeymaps
                    << "tables" << plan.missingTables;
 
-        // コンボの選択だけ残ると適用されたように誤解されるため、理由を明示して変更前の設定へ戻す
+        // コンボの選択のみ残ると適用されたように誤解されるため、理由を明示して変更前の設定へ戻す
         QStringList missing;
         missing << plan.missingKeymaps << plan.missingTables;
         QMessageBox::warning(this, tr("Input Style Not Applied"),
@@ -2050,9 +2023,8 @@ void MainWindow::syncBasicToAdvanced() {
                                 "the required built-in keymaps or tables (%1). The previous settings are kept.")
                                  .arg(missing.join(QStringLiteral(", "))));
 
-        // 読み取り専用の逆投影で表示を復元する
-        // syncAdvancedToBasic() は isUpdatingFromAdvanced_ で守られており、
-        // 復元中に設定される currentIndex は onBasicSettingChanged() を発火させないため、計画の再適用は起きない
+        // 逆投影で表示を復元する
+        // 復元中はisUpdatingFromAdvanced_が同期を抑止するため、計画は再適用されない
         syncAdvancedToBasic();
         return;
     }
@@ -2074,8 +2046,7 @@ void MainWindow::syncBasicToAdvanced() {
     }
     currentProfile_->set_submode_entry_point_chars(plan.submodeEntryPointChars.toStdString());
 
-    // 変更をUIに反映する
-    // 無限ループ防止のため一時的にフラグを立てる
+    // UIへの反映中に同期が繰り返されないよう、一時的にフラグを立てる
     isUpdatingFromAdvanced_ = true;
     ui_->submodeEntryPointChars->setText(QString::fromStdString(currentProfile_->submode_entry_point_chars()));
     isUpdatingFromAdvanced_ = false;
@@ -2085,7 +2056,7 @@ void MainWindow::syncBasicToAdvanced() {
     loadKeymaps();
 
     // 明示的なBasic編集でプロファイルは新形式へ書き換わったため、表示専用投影の印を消す
-    // かなモードの無効説明は updateKanaModeControls が管理しているので上書きしない
+    // かなモードの無効説明はupdateKanaModeControlsが管理しているため上書きしない
     if (ui_->mainInputStyle->currentIndex() != 1) {
         ui_->bracketStyle->setToolTip(QString());
     }
@@ -2117,7 +2088,7 @@ void MainWindow::syncAdvancedToBasic() {
         ui_->bracketStyle->setCurrentIndex(projection.selection.bracketStyle);
         ui_->spaceStyleLabel->setCurrentIndex(projection.selection.spaceStyle);
 
-        // 入力形式に応じて他の選択肢の有効 / 無効を切り替える
+        // 入力形式に応じて他の選択肢の有効/無効を切り替える
         updateKanaModeControls(projection.selection.isKanaMode());
 
         // 表示専用投影の印: 括弧コンボに実際の混在挙動と正規化のタイミングを説明する
@@ -2327,14 +2298,12 @@ void MainWindow::onClearLearningData() {
         return;
     }
 
-    // 確認ダイアログを表示する
     QMessageBox::StandardButton reply = QMessageBox::question(this, tr("Clear Input History"),
                                                               tr("Are you sure you want to clear all input history data? This action "
                                                                  "cannot be undone."),
                                                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
 
     if (reply == QMessageBox::Yes) {
-        // サーバコネクターで履歴を消去する
         const std::string profileId = currentProfile_->profile_id();
         const auto call = runServerCallAsync(
             this, tr("Clearing input history..."),
@@ -2454,14 +2423,13 @@ void MainWindow::refreshZenzaiDialogButtonStates() {
     const bool locked = currentDownload_ != nullptr || zenzaiDownloadPending_;
     const QString activeKey = ZenzaiModelManager::getActiveModelKey();
 
-    // ダイアログは固定の完全性スナップショットを持つ
+    // ダイアログは固定のダウンロード状況のスナップショットを持つ
     // ディスクI/Oはダイアログ構築時か、確定したディスク変更の直後にのみ行う
     const auto rows = zenzaiModelDialog_->findChildren<ZenzaiFamilyRow*>();
     for (ZenzaiFamilyRow* row : rows) {
         row->refreshState(locked, activeKey);
     }
 
-    // OKボタンとキャンセルボタン
     QDialogButtonBox* bb = zenzaiModelDialog_->findChild<QDialogButtonBox*>();
     if (bb) {
         if (bb->button(QDialogButtonBox::Ok)) {
@@ -2474,7 +2442,6 @@ void MainWindow::refreshZenzaiDialogButtonStates() {
         }
 
         if (bb->button(QDialogButtonBox::Cancel)) {
-            // キャンセル: ダウンロード実行中は無効
             bb->button(QDialogButtonBox::Cancel)->setEnabled(!locked);
         }
     }
@@ -2504,11 +2471,10 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 void MainWindow::onDownloadZenzaiModel() {
-    if (openingZenzaiModelDialog_) {
+    // 保存や読み込みの途中にモーダルの管理画面を開くと、外側の呼び出しが戻れず、画面内の[OK]がBusyになる
+    if (isServerCallInFlight()) {
         return;
     }
-
-    QScopedValueRollback<bool> openingGuard(openingZenzaiModelDialog_, true);
 
     const QVector<ZenzaiModelOption>& models = availableZenzaiModels();
     if (models.isEmpty()) {
@@ -2516,23 +2482,8 @@ void MainWindow::onDownloadZenzaiModel() {
         return;
     }
 
-    {
-        QProgressDialog waitDialog(tr("Checking downloaded neural conversion models..."), QString(), 0, 0, this);
-        waitDialog.setWindowModality(Qt::WindowModal);
-        waitDialog.setMinimumDuration(0);
-        waitDialog.setCancelButton(nullptr);
-        waitDialog.setAutoReset(false);
-        waitDialog.setAutoClose(false);
-
-        OverrideCursorGuard cursorGuard;
-        waitDialog.show();
-
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents | QEventLoop::ExcludeSocketNotifiers);
-
-        ZenzaiModelManager::migrateLegacyModel();
-        refreshZenzaiDownloadedSnapshot();
-        waitDialog.close();
-    }
+    ZenzaiModelManager::migrateLegacyModel();
+    refreshZenzaiDownloadedSnapshot();
 
     while (true) {
         QDialog dialog(this);
@@ -2547,7 +2498,7 @@ void MainWindow::onDownloadZenzaiModel() {
         QButtonGroup* group = new QButtonGroup(&dialog);
         group->setExclusive(true);
 
-        // モデルの行はスクロール領域へ並べ、行が増えてもダイアログの縦幅が画面を超えないようにする
+        // 行が増えてもダイアログが画面の高さを超えないよう、モデルの行はスクロール領域へ並べる
         QScrollArea* rowsScrollArea = new QScrollArea(&dialog);
         rowsScrollArea->setObjectName("zenzaiModelRowsScrollArea");
         rowsScrollArea->setWidgetResizable(true);
@@ -2563,7 +2514,7 @@ void MainWindow::onDownloadZenzaiModel() {
         int defaultFamilyIndex = -1;
 
         // 系列ごとに1行
-        // 複数バリアント系列 (jinen-v2) では量子化が選択でき、単一バリアント系列 (zenz) は従来通りの見た目になる
+        // 複数バリアントの系列 (jinen-v2) は量子化を選択でき、単一の系列 (zenz) は従来通りの表示になる
         for (int i = 0; i < families.size(); ++i) {
             const ZenzaiModelFamily& family = families[i];
             if (family.variants.isEmpty()) {
@@ -2575,8 +2526,8 @@ void MainWindow::onDownloadZenzaiModel() {
             rows.append(row);
             group->addButton(row->radioButton(), i);
 
-            // 有効なダウンロード済みバリアントがこの系列に属していればそれを、
-            // 無ければこの系列の先頭のダウンロード済みバリアントを事前選択する。
+            // この系列に有効なモデルのバリアントがあればそれを、
+            // 無ければ先頭のダウンロード済みバリアントを事前選択する
             int preselect = -1;
             for (int v = 0; v < family.variants.size(); ++v) {
                 if (!zenzaiDownloadedSnapshot_.contains(family.variants[v].key)) {
@@ -2623,7 +2574,7 @@ void MainWindow::onDownloadZenzaiModel() {
         buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
         buttons->button(QDialogButtonBox::Ok)->setText(tr("OK"));
 
-        // OKボタン: 選択行に束縛中のアーティファクトを有効化する
+        // [OK]: 選択行に束縛中のアーティファクトを有効化する
         bool applicationQuitting = false;
         connect(buttons->button(QDialogButtonBox::Ok), &QPushButton::clicked,
                 this, [this, group, rows, &dialog, &applicationQuitting]() {
@@ -2635,10 +2586,10 @@ void MainWindow::onDownloadZenzaiModel() {
                     const ZenzaiModelOption& chosen = rows[selectedIdx]->artifact();
 
                     // リンク作成の前に、モデルファイルのサイズとSHA256をカタログ値と再照合する
-                    // 巨大ファイルを読むため作業スレッドで行う (ラムダにはウィジェットを渡さない)
-                    // 検証からリンク作成・サーバ読込までの差し替えは防がない (同一UID前提の多層防御)
-                    // 待機ダイアログを即座に表示し、検証中にこのダイアログの[キャンセル]を押せないようにする
-                    // (猶予中にキャンセルされても、検証の完了後に有効化へ進んでしまうため)
+                    // 巨大なファイルを読むため、作業スレッドで行う (ラムダにはウィジェットを渡さない)
+                    // 検証からリンク作成・サーバ読み込みまでの差し替えは防がない (同一UID前提の多層防御)
+                    // 検証中にこのダイアログの[Cancel]を押させないため、待機ダイアログは即座に表示する
+                    // (猶予中にキャンセルされても、検証の完了後に有効化へ進んでしまう)
                     const auto verification = runServerCallAsync(
                         &dialog, tr("Verifying model file..."),
                         [model = chosen]() {
@@ -2682,7 +2633,7 @@ void MainWindow::onDownloadZenzaiModel() {
 
         connect(buttons->button(QDialogButtonBox::Cancel), &QPushButton::clicked,
                 this, [this, &dialog]() {
-                    // ダウンロード実行中は閉じるのを抑止する。
+                    // ダウンロード実行中は閉じない
                     if (currentDownload_) return;
                     dialog.reject();
                 });
@@ -2690,8 +2641,8 @@ void MainWindow::onDownloadZenzaiModel() {
         dialogLayout->addWidget(buttons);
         refreshZenzaiDialogButtonStates();
 
-        // 行が横に切れないよう、スクロール領域の幅は行の最小幅に縦スクロールバーの幅を加える
-        // 収まらない行は縦スクロールバーで表示する
+        // 行が横に切れないよう、最小幅は行の最小幅に縦スクロールバーの幅を加えた値にする
+        // 縦に収まらない行はスクロールして表示する
         rowsScrollArea->setMinimumWidth(rowsContainer->minimumSizeHint().width() +
                                         rowsScrollArea->verticalScrollBar()->sizeHint().width());
         dialog.resize(700, 700);
@@ -2700,14 +2651,14 @@ void MainWindow::onDownloadZenzaiModel() {
         zenzaiModelDialog_ = nullptr;
         rows.clear();
         if (applicationQuitting) {
-            // 終了中は、サーバ問い合わせやUI更新をせずに抜ける
+            // 終了中は、サーバへの問い合わせやUI更新をせずに抜ける
             zenzaiDownloadedSnapshot_.clear();
             return;
         }
 
-        // [OK]/[キャンセル]ボタンのいずれでもループを抜ける
-        // モデルを有効化した可能性があるため (削除はその場で反映済み)、Zenzaiランタイムのメタデータのみを更新する
-        // プロファイル由来ウィジェットと未保存の編集内容には触れず、更新に失敗しても警告表示はそのまま残す
+        // [OK]/[Cancel]のいずれでもループを抜ける
+        // モデルを有効化した可能性があるため (削除はその場で反映済み)、Zenzaiの実行時情報のみ更新する
+        // プロファイル由来のウィジェットと未保存の編集には触れず、更新に失敗した場合は警告表示を残す
         const auto runtimeCall = runServerCallAsync(
             this, tr("Loading configuration..."),
             [this]() { return server_.getConfig(); });
@@ -2744,8 +2695,8 @@ void MainWindow::beginZenzaiModelDownload(const QString& key) {
         return;
     }
 
-    // 旧形式カスタムモデルの確認と応答の確立が走る間は全コントロールをロックする
-    // currentDownload_は未設定のため、zenzaiDownloadPending_がロックを担う
+    // 旧形式カスタムモデルの確認から応答の確立までは、全コントロールをロックする
+    // この間はcurrentDownload_が未設定のため、zenzaiDownloadPending_がロックを担う
     zenzaiDownloadPending_ = true;
     refreshZenzaiDialogButtonStates();
 
@@ -2783,21 +2734,20 @@ void MainWindow::beginZenzaiModelDownload(const QString& key) {
         }
     }
 
-    // 選択を保持する
     currentDownloadUrl_ = selectedModel->url;
     currentDownloadExpectedSha256_ = selectedModel->sha256;
     currentDownloadExpectedBytes_ = selectedModel->expectedBytes;
     currentDownloadKey_ = selectedModel->key;
 
-    // ストリーミング状態を初期化する (一時ファイルと増分ハッシュは初回readyReadで遅延生成する)
+    // ストリーミング状態を初期化する (一時ファイルは初回のreadyReadで遅延生成する)
     downloadReceivedBytes_ = 0;
     downloadFileError_.clear();
 
-    // --- Major 3: 正しい初期化順序 ---
-    // 1. 応答を先に作り、イベント処理呼び出し(例: setValue)が再入する前に
-    //    currentDownload_を設定する。
-    //    停滞した転送は30秒で中断し (TimeoutError)、302応答は安全な範囲で追随し、
-    //    削除直後の再取得で古いkeep-alive接続に張り付かないよう取得前に破棄する。
+    // 初期化順序:
+    // 1. 応答を先に作成する (setValue()等がイベントを処理して再入する前にcurrentDownload_を設定する)
+    //    停滞した転送は30秒で中断する (TimeoutError)
+    //    リダイレクトは安全性が下がらない範囲で追随する
+    //    削除直後の再取得が古いkeep-alive接続に張り付かないよう、取得前に接続キャッシュを破棄する
     QUrl dlUrl(currentDownloadUrl_);
     QNetworkRequest request(dlUrl);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -2811,14 +2761,14 @@ void MainWindow::beginZenzaiModelDownload(const QString& key) {
     connect(currentDownload_, &QNetworkReply::finished, this, &MainWindow::onDownloadFinished);
     connect(currentDownload_, QOverload<QNetworkReply::NetworkError>::of(&QNetworkReply::errorOccurred), this, &MainWindow::onDownloadError);
 
-    // 応答がダイアログのロックを引き継いだため、pending番兵を解除する
+    // ロックはcurrentDownload_が引き継いだため、zenzaiDownloadPending_を解除する
     zenzaiDownloadPending_ = false;
 
-    // 2. 次に進捗ダイアログを構築する (親はMainWindow)
+    // 2. 進捗ダイアログを構築する (親はMainWindow)
     downloadProgressDialog_ = new QProgressDialog(tr("Downloading neural conversion model..."), tr("Cancel"), 0, 100, this);
     downloadProgressDialog_->setWindowModality(Qt::WindowModal);
     downloadProgressDialog_->setMinimumDuration(0);
-    // 検証完了前に進捗100で自動クローズ / リセットしないよう抑止する
+    // 検証の完了前に、進捗100で自動クローズ/リセットしないよう抑止する
     downloadProgressDialog_->setAutoClose(false);
     downloadProgressDialog_->setAutoReset(false);
     downloadProgressDialog_->resize(450, 200);
@@ -2828,13 +2778,13 @@ void MainWindow::beginZenzaiModelDownload(const QString& key) {
             currentDownload_->abort();
         }});
 
-    // 3. 表示 / setValueは最後に行う (イベントを回す可能性がある)
+    // 3. 表示とsetValue()は最後に行う (イベントを処理する可能性がある)
     downloadProgressDialog_->show();
     downloadProgressDialog_->setValue(0);
 }
 
 ZenzaiReloadOutcome MainWindow::reloadZenzaiModelAsync(QWidget* dialogParent) {
-    // 再読込はモデル読込を伴い長くかかるため、待機ダイアログは即座に表示する
+    // 再読み込みはモデルの読み込みを伴い時間がかかるため、待機ダイアログは即座に表示する
     const auto call = runServerCallAsync(
         dialogParent, tr("Loading neural conversion model..."),
         [this]() { return server_.reloadZenzaiModel(); }, 0);
@@ -2902,7 +2852,7 @@ void MainWindow::requestZenzaiModelDeletion(const QString& key, QDialog* dialog)
                         ? qobject_cast<ZenzaiFamilyRow*>(replacementButton->parentWidget())
                         : nullptr;
                     if (replacementRow) {
-                        // onDownloadFinishedと同じ順序で、束縛を更新してからチェックする
+                        // onDownloadFinished()と同じ順序で、束縛を更新してからチェックする
                         replacementRow->setVariantIndex(reconciled->variantIndex);
                         refreshZenzaiDialogButtonStates();
                         replacementButton->setChecked(true);
@@ -2922,7 +2872,7 @@ void MainWindow::requestZenzaiModelDeletion(const QString& key, QDialog* dialog)
 }
 
 void MainWindow::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal) {
-    // ガード: 古い応答からのシグナルを無視する
+    // 古い応答からのシグナルは無視する
     if (qobject_cast<QNetworkReply*>(sender()) != currentDownload_) return;
 
     if (currentDownload_ && downloadExceedsSizeLimit(bytesReceived, bytesTotal,
@@ -2934,7 +2884,7 @@ void MainWindow::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal) {
     if (!downloadProgressDialog_) return;
 
     if (bytesTotal <= 0) {
-        // 総量不明の間は不確定表示にし、受信量だけを示す (0%貼り付きを避ける)
+        // 総量が不明の間は不確定表示にして受信量のみ示す (0%のまま止まって見えるのを避ける)
         downloadProgressDialog_->setRange(0, 0);
         const double receivedMB = bytesReceived / 1024.0 / 1024.0;
         downloadProgressDialog_->setLabelText(
@@ -2942,25 +2892,24 @@ void MainWindow::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal) {
         return;
     }
 
-    // 総量が判明したら確定表示に戻す (不確定表示からの復帰を含む)
+    // 総量が判明したら、不確定表示から確定表示に戻す
     if (downloadProgressDialog_->minimum() == 0 && downloadProgressDialog_->maximum() == 0) {
         downloadProgressDialog_->setRange(0, 100);
     }
     int progress = static_cast<int>((bytesReceived * 100) / bytesTotal);
     downloadProgressDialog_->setValue(progress);
 
-    // ダウンロード量をMB表示する
     double receivedMB = bytesReceived / 1024.0 / 1024.0;
     double totalMB = bytesTotal / 1024.0 / 1024.0;
     downloadProgressDialog_->setLabelText(tr("Downloading neural conversion model... %1 MB / %2 MB").arg(receivedMB, 0, 'f', 2).arg(totalMB, 0, 'f', 2));
 }
 
 void MainWindow::onDownloadReadyRead() {
-    // ガード: 古い応答からのシグナルを無視する
+    // 古い応答からのシグナルは無視する
     QNetworkReply* reply = qobject_cast<QNetworkReply*>(sender());
     if (reply != currentDownload_ || !currentDownload_) return;
 
-    // 遅延生成: 初回断片で保存先の検証と一時ファイルの作成を行う
+    // 初回の断片で、保存先の検証と一時ファイルの作成を行う (遅延生成)
     if (downloadTempFd_ < 0 && !ensureDownloadStream()) {
         currentDownload_->abort();
         return;
@@ -3004,7 +2953,7 @@ bool MainWindow::ensureDownloadStream() {
     if (downloadTempFd_ >= 0) return true;
     if (currentDownloadKey_.isEmpty()) return false;
 
-    // 保存先が自UID所有の実ディレクトリでなければ、ダウンロードを中止する (group/other書込権限は外す)
+    // 保存先が自UID所有の実ディレクトリでなければ、ダウンロードを中止する (group/other書き込み権限は外す)
     QString detail;
     downloadDirectoryFd_ = openVerifiedModelDirectory(ZenzaiModelManager::getModelsDir(), &detail);
     if (downloadDirectoryFd_ < 0) {
@@ -3012,7 +2961,8 @@ bool MainWindow::ensureDownloadStream() {
         return false;
     }
 
-    // 0600の新規ファイルとして作成する。古い一時ファイルやリンクは、リンク自体を外す
+    // 0600の新規ファイルとして作成する
+    // 同名の古いファイルやリンクは、それ自体を削除する (リンク先には触れない)
     downloadTempName_ = QFileInfo(ZenzaiModelManager::getModelPath(currentDownloadKey_)).fileName() +
                         QStringLiteral(".tmp");
     downloadTempFd_ = createPrivateTemporaryFile(downloadDirectoryFd_, downloadTempName_, &detail);
@@ -3037,7 +2987,7 @@ void MainWindow::closeDownloadStream() {
 }
 
 void MainWindow::discardPartialDownload() {
-    // 検証済みディレクトリの記述子経由で一時ファイル名だけを外す (パス名を再解決しない)
+    // 検証済みディレクトリの記述子を経由して一時ファイルのみ削除する (パス名を再解決しない)
     if (downloadDirectoryFd_ >= 0 && !downloadTempName_.isEmpty()) {
         ::unlinkat(downloadDirectoryFd_, QFile::encodeName(downloadTempName_).constData(), 0);
     }
@@ -3047,12 +2997,12 @@ void MainWindow::discardPartialDownload() {
 }
 
 void MainWindow::onDownloadFinished() {
-    // ガード: 古い応答からのシグナルを無視する
+    // 古い応答からのシグナルは無視する
     if (qobject_cast<QNetworkReply*>(sender()) != currentDownload_) return;
 
     if (!currentDownload_) return;
 
-    // ヘルパー: ダウンロード単位の状態を消去し、ダイアログのボタン状態を戻す
+    // ダウンロード単位の状態を消去し、ダイアログのボタン状態を戻す
     auto clearAndRefresh = [this]() {
         currentDownloadUrl_.clear();
         currentDownloadExpectedSha256_.clear();
@@ -3062,22 +3012,20 @@ void MainWindow::onDownloadFinished() {
         refreshZenzaiDialogButtonStates();
     };
 
-    // 進捗ダイアログを閉じる
     if (downloadProgressDialog_) {
         downloadProgressDialog_->deleteLater();
         downloadProgressDialog_ = nullptr;
     }
 
-    // ネットワークエラーを確認する (onDownloadErrorで報告済み)
+    // ネットワークエラーの報告と状態の消去はonDownloadError()が担う
     if (currentDownload_->error() != QNetworkReply::NoError) {
         discardPartialDownload();
         currentDownload_->deleteLater();
         currentDownload_ = nullptr;
-        // onDownloadError側でclearAndRefresh相当の処理を呼んだため、ここでは戻るだけ
         return;
     }
 
-    // 応答に残る未読分を回収する (readyRead未発火の末尾断片があり得る)
+    // 応答に残る未読分を回収する (readyReadが未発行の末尾の断片があり得る)
     if (!ensureDownloadStream()) {
         const QString saveError = downloadFileError_;
         discardPartialDownload();
@@ -3101,7 +3049,7 @@ void MainWindow::onDownloadFinished() {
     currentDownload_->deleteLater();
     currentDownload_ = nullptr;
 
-    // 書出し失敗は検証前に保存エラーとして扱う
+    // 書き出しの失敗は、検証の前に保存エラーとして扱う
     if (!downloadFileError_.isEmpty()) {
         const QString saveError = downloadFileError_;
         discardPartialDownload();
@@ -3120,8 +3068,8 @@ void MainWindow::onDownloadFinished() {
         return;
     }
 
-    // 受信時の増分ハッシュは使わない。確定の直前に、書き出した同じ記述子の実バイト列から
-    // サイズとSHA256を再計算して検証する
+    // 受信時の増分ハッシュは使用しない
+    // 確定の直前に、書き出した記述子の実バイト列からサイズとSHA256を計算して検証する
     const QString finalName = QFileInfo(ZenzaiModelManager::getModelPath(downloadedModel->key)).fileName();
     const StreamedModelFinalization finalization = finalizeStreamedModelDownload(
         downloadDirectoryFd_, downloadTempName_, finalName, downloadTempFd_,
@@ -3156,17 +3104,16 @@ void MainWindow::onDownloadFinished() {
         return;
     }
 
-    // --- 成功経路 ---
-    // 状態消去の前にダウンロードしたキーを保存する
+    // 成功経路
+    // 状態を消去する前に、ダウンロードしたキーを控える
     const QString downloadedKey = downloadedModel->key;
     refreshZenzaiDownloadedSnapshot();
     clearAndRefresh();
-    // currentDownload_は既にnull (上記応答破棄後に設定済み)
 
-    // 開いているダイアログがまだあればその場で更新する
+    // 管理ダイアログがまだ開いていれば、その場で更新する
     if (zenzaiModelDialog_) {
-        // 各行を今回ダウンロードした量子化に束縛し直して選択する
-        // [OK]ボタン押下でダウンロード直後のものが確実に有効化されるようにする
+        // ダウンロードしたモデルを[OK]で確実に有効化できるよう、
+        // 該当する行を今回の量子化に束縛し直して選択する
         const auto rows = zenzaiModelDialog_->findChildren<ZenzaiFamilyRow*>();
         for (ZenzaiFamilyRow* row : rows) {
             bool rebound = false;
@@ -3183,21 +3130,20 @@ void MainWindow::onDownloadFinished() {
             if (!rebound) {
                 continue;
             }
-            // 先に更新してラジオを有効化・再ラベル化してからチェックする
-            // refreshStateはチェック状態自体を変えない
+            // 先に更新してラジオの有効化とラベルを反映してからチェックする
+            // refreshState()はチェック状態を変えない
             refreshZenzaiDialogButtonStates();
             row->radioButton()->setChecked(true);
         }
 
-        // 全ボタンの状態(Download/Delete/OK/Cancel)をディスク状態から更新する
-        // currentDownload_はnullptrのため、更新処理は適切なボタンを有効化する
+        // currentDownload_はnullptrのためロックは解除され、ディスクの状態に応じて
+        // ボタン ([Download]/[Delete]/[OK]/[Cancel]) が有効になる
         refreshZenzaiDialogButtonStates();
 
-        // Minor 2: ダイアログが存続中は状況に応じた完了メッセージを表示する
+        // 完了の案内は、管理ダイアログの有無で変える
         QMessageBox::information(zenzaiDialogParent(), tr("Download Complete"), tr("The downloaded model is now selected. Click OK to activate it."));
     }
     else {
-        // Minor 2: ダイアログは既に閉じられている
         QMessageBox::information(
             this, tr("Download Complete"),
             tr("Neural conversion model has been downloaded successfully.\n"
@@ -3206,7 +3152,7 @@ void MainWindow::onDownloadFinished() {
 }
 
 void MainWindow::onDownloadError(QNetworkReply::NetworkError error) {
-    // ガード: 古い応答からのシグナルを無視する
+    // 古い応答からのシグナルは無視する
     if (qobject_cast<QNetworkReply*>(sender()) != currentDownload_) return;
 
     // 先に進捗ダイアログを閉じる
@@ -3221,12 +3167,11 @@ void MainWindow::onDownloadError(QNetworkReply::NetworkError error) {
     currentDownload_->deleteLater();
     currentDownload_ = nullptr;
 
-    // 書出し失敗で中断した場合は取消扱いにせず保存エラーとして報告する
+    // 書き出しの失敗で中断した場合は、取り消し扱いにせず保存エラーとして報告する
     const QString fileError = downloadFileError_;
     const QString retryKey = currentDownloadKey_;
     discardPartialDownload();
 
-    // ダウンロード単位の選択状態を消去する
     currentDownloadUrl_.clear();
     currentDownloadExpectedSha256_.clear();
     currentDownloadExpectedBytes_ = 0;
@@ -3242,7 +3187,7 @@ void MainWindow::onDownloadError(QNetworkReply::NetworkError error) {
         return;
     }
 
-    // 停滞中断は再試行を選択できる (保存済みキーで取得をやり直す)
+    // 停滞で中断した場合は再試行を選択できる (控えたキーで取得し直す)
     if (error == QNetworkReply::TimeoutError) {
         QMessageBox::StandardButton reply = QMessageBox::question(
             zenzaiDialogParent(), tr("Download Error"),
@@ -3272,8 +3217,8 @@ void MainWindow::onResetConfiguration() {
         return;
     }
 
-    // 接続競合を避けるため永続セッションを使用する
-    // セッションの開始から終了までを1つの作業スレッド呼び出しにまとめる
+    // 接続の競合を避けるため、永続セッションを使用する
+    // 開始から終了までを1回の作業スレッド呼び出しにまとめる
     struct DefaultProfileFetch {
         bool connected = false;
         std::optional<hazkey::config::CurrentConfig> config;
@@ -3285,7 +3230,7 @@ void MainWindow::onResetConfiguration() {
             if (!fetch.connected) {
                 return fetch;
             }
-            // 既定設定はApplyかOKで保存するまでプレビュー扱いである
+            // 既定設定は、[Apply]か[OK]で保存するまでプレビュー扱い
             // endSession()は、取得中に例外が出ても必ず実行する
             try {
                 fetch.config = server_.getDefaultProfileInSession();
@@ -3321,8 +3266,8 @@ void MainWindow::onResetConfiguration() {
         return;
     }
 
-    // 現在設定のランタイムメタ情報を引き継ぐ
-    // 既定プロファイル応答はプレビュー用のプロファイルのみをあえて含む
+    // 既定プロファイルの応答は意図的にプレビュー用のプロファイルのみを含むため、
+    // 現在の設定の実行時情報は引き継ぐ
     *currentConfig_.mutable_profiles() = configOpt->profiles();
     currentProfile_ = currentConfig_.mutable_profiles(0);
     if (!currentProfile_) {
@@ -3331,7 +3276,7 @@ void MainWindow::onResetConfiguration() {
         return;
     }
 
-    // 全UI部品を再読込する (設定は取得済みのため取得を省く)
+    // 全UI部品を再読み込みする (設定は取得済みのため取得を省く)
     if (!loadCurrentConfig(false)) {
         QMessageBox::critical(this, tr("Configuration Error"),
                               tr("Failed to update UI."));
@@ -3347,9 +3292,8 @@ QWidget* MainWindow::createWarningWidget(const QString& message,
                                          BannerKind kind,
                                          const QString& buttonText,
                                          std::function<void()> buttonCallback) {
-    // 背景と文字色はテーマに任せ、左端の線と薄い色味だけで種類を示す
-    // スタイルはバナー自身だけに当て、子のラベルとボタンはテーマ本来の描画にする
-    // 線と色味は飾りで、本文とボタンの読みやすさはテーマの色で保つ
+    // 読みやすさを保つため背景と文字色はテーマに任せ、左端の線と薄い色味のみで種類を示す
+    // スタイルはバナー自身にのみ適用し、子のラベルとボタンはテーマ本来の描画にする
     const QColor accent = kind == BannerKind::Info ? QColor(0x29, 0x80, 0xb9) : QColor(0xd3, 0x54, 0x00);
     QFrame* warningWidget = new QFrame();
     warningWidget->setObjectName(kWarningBannerObjectName);
@@ -3378,7 +3322,7 @@ QWidget* MainWindow::createWarningWidget(const QString& message,
 QString MainWindow::userDictFilePath() {
     QString xdg = qEnvironmentVariable("XDG_CONFIG_HOME");
     QString base;
-    // XDG Base Directory仕様に従い、絶対パスでない値は無効として既定位置を使う (サーバと同じ規則)
+    // XDG Base Directory仕様に従い、絶対パスでない値は無効として既定位置を使用する (サーバと同じ規則)
     if (xdg.startsWith(QLatin1Char('/'))) {
         base = xdg + "/hazkey-community";
     }
@@ -3386,7 +3330,7 @@ QString MainWindow::userDictFilePath() {
         base = QDir::homePath() + "/.config/hazkey-community";
     }
 
-    // GUIが先に作る場合も、umaskに依らず所有者のみアクセス可能な0700で作成する
+    // GUIが先に作成する場合も、umaskに依らず所有者のみアクセス可能な0700にする
     QDir().mkpath(QFileInfo(base).absolutePath());
     const QByteArray encodedBase = QFile::encodeName(base);
     if (::mkdir(encodedBase.constData(), S_IRWXU) != 0 && errno != EEXIST) {
@@ -3424,7 +3368,7 @@ void MainWindow::loadUserDictFromDisk() {
     QTextStream in(&file);
     in.setEncoding(QStringConverter::Utf8);
     while (!in.atEnd()) {
-        // 単独の'\r'もサーバと同じく行区切りとして扱う ([splitUserDictionaryRecords])
+        // サーバと同じく、単独の'\r'も行区切りとして扱う (splitUserDictionaryRecords())
         const QStringList records = splitUserDictionaryRecords(in.readLine());
         for (const QString& line : records) {
             if (line.startsWith('#')) continue;
@@ -3488,7 +3432,7 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     form->addRow(tr("Comment"), commentEdit);
     form->addRow(tr("Part of Speech"), posCombo);
 
-    // 完全一致は読み全体が一致したときだけ先頭に出す指定で、既定はOFF
+    // 完全一致は、読み全体が一致した時のみ先頭に出す指定 (既定OFF)
     auto* exactCheck = new QCheckBox(tr("Exact match"), &dialog);
     exactCheck->setChecked(entry.exactMatch);
     exactCheck->setToolTip(
@@ -3496,8 +3440,9 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
            "It is not shown for a longer reading or for predictions."));
     form->addRow(QString(), exactCheck);
 
-    // 活用情報ラベルは、品詞が[動詞]選択時のみ表示する (意図的に汎用文言にしている)
-    // これは、かな末尾判定ロジック (hazkey-server/Sources/hazkey-server/VerbConjugator.swiftにある) の重複を避けるため
+    // 活用情報ラベルは、品詞が[動詞]の場合のみ表示する
+    // かな末尾の判定ロジック (hazkey-server/Sources/hazkey-server/VerbConjugator.swift) の
+    // 重複を避けるため、文言は意図的に汎用にしている
     auto* conjugationInfoLabel = new QLabel(&dialog);
     conjugationInfoLabel->setWordWrap(true);
     // 補足文はテーマの淡色の文字色で表示する
@@ -3507,7 +3452,7 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     form->addRow(QString(), conjugationInfoLabel);
     auto updateConjugationInfo = [conjugationInfoLabel, posCombo, exactCheck]() {
         if (posCombo->currentData().toString() == QStringLiteral("verb")) {
-            // 完全一致の動詞は活用形を作らないため、説明を差し替える
+            // 完全一致の動詞は活用形を作成しないため、説明を差し替える
             conjugationInfoLabel->setText(
                 exactCheck->isChecked()
                     ? QCoreApplication::translate("MainWindow",
@@ -3544,7 +3489,7 @@ bool MainWindow::editUserDictEntryDialog(UserDictEntry& entry, const QString& ti
     }
     const QString comment = commentEdit->text();
     // タブ・LF・CRはTSVの列や行をずらすため、読み・表記・コメントのいずれにも許さない
-    // サーバは単独のCRも行区切りとして扱うので、CRも検査する ([isValidUserDictEntry] と同じ規則)
+    // サーバは単独のCRも行区切りとして扱うため、CRも検査する (isValidUserDictEntry()と同じ規則)
     if (reading.contains('\t') || word.contains('\t') ||
         comment.contains('\t') || reading.contains('\n') ||
         word.contains('\n') || comment.contains('\n') ||
@@ -3623,7 +3568,7 @@ void MainWindow::onUserDictImport() {
     QTextStream in(&file);
     in.setEncoding(QStringConverter::Utf8);
     while (!in.atEnd()) {
-        // 単独の'\r'もサーバと同じく行区切りとして扱う ([splitUserDictionaryRecords])
+        // サーバと同じく、単独の'\r'も行区切りとして扱う (splitUserDictionaryRecords())
         const QStringList records = splitUserDictionaryRecords(in.readLine());
         for (const QString& line : records) {
             if (line.startsWith('#')) continue;

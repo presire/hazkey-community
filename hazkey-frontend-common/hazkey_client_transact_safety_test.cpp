@@ -6,16 +6,8 @@
  * 実接続器とプロセス内模擬ソケットと検査用接続子だけを使い実サーバは起動しない
  */
 
-// CPU競合時の通信タイムアウト、再接続、強制再起動の安全性を検証する
-//
-// 検証Aは読取タイムアウト後にソケットを破棄して、遅れて届いた応答を次の新規接続で解釈しないことを確認する
-// 検証Bは1度も成功していない接続では、4回目の接続試行で強制再起動して、成功直後は競合待機時間内で抑止し、時間経過後に再開することを確認する
-// 検証Cは再接続しない保存が、サーバの停止後に接続もサーバ起動も試みないことを確認する
-// 検証Dは要求長と要求本体の書込失敗のそれぞれで、再接続しない送信が接続し直さないことを確認する
-// 検証Eは再接続しない保存でも、接続中なら保存要求を送ることを確認する
-//
-// 隔離したXDG_RUNTIME_DIRにプロセス内AF_UNIX模擬サーバを作り、テスト専用フックを使用する
-// 実際のhazkey-community-serverを起動せず、既定の10秒読取待機も使用しない
+// 隔離したXDG_RUNTIME_DIRのプロセス内AF_UNIX模擬サーバとテスト専用フックを使用し、
+// 実際のhazkey-community-serverの起動と既定の10秒読取待機は使わない
 
 #include <arpa/inet.h>
 #include <signal.h>
@@ -236,9 +228,6 @@ class DelayableFakeServer {
      * @brief 指定接続の応答遅延を設定する
      *
      * 受付順の接続番号ごとに遅延時間を持たせて、未設定の接続は即時応答のままにする
-     *
-     * 受付順の接続番号ごとに応答前の遅延時間を設定する
-     * 未設定の接続には直ちに応答する
      */
     void setResponseDelayMs(int connIndex, int delayMs) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -561,7 +550,7 @@ void forceRestartWindowGatesRecentSuccess() {
 }
 
 /**
- * @brief 再接続しない保存がサーバ停止後にサーバを起動しないことを検証する
+ * @brief 再接続しない保存が接続中は送信し、サーバ停止後は起動を要求しないことを検証する
  *
  * Fcitx終了時の保存はセッション終了のSIGTERM後に呼ばれ得るため、切断を検出しても接続とサーバ起動を試みてはならない
  * 同じ切断状態で通常の保存は起動を要求することも確かめて、起動フックによる観測が有効であることを保証する
@@ -580,11 +569,14 @@ void saveWithoutReconnectNeverStartsServer() {
 
     std::unique_ptr<HazkeyServerConnector> connector;
     {
-        // 接続済みの状態を作ってから模擬サーバを破棄して、サーバが先に停止した終了時の状況を再現する
+        // 接続中の保存は送り、その後に模擬サーバを破棄してサーバが先に停止した終了時の状況を再現する
         DelayableFakeServer server(socketPath);
         connector = std::make_unique<HazkeyServerConnector>();
-        const auto response = connector->transact(makeCandidatesRequest());
-        CHECK(response.has_value());
+        connector->saveLearningData(/*tryConnect=*/false);
+        CHECK(server.receivedPayloads() ==
+              std::vector<hazkey::RequestEnvelope::PayloadCase>{
+                  hazkey::RequestEnvelope::kSaveLearningData});
+        CHECK(server.connectionCount() == 1);
     }
 
     // 書込失敗と読取失敗のどちらで切断を検出しても、2回目は未接続の経路を通る
@@ -690,44 +682,6 @@ void writeFailureBranchesHonorTryConnect() {
 }
 
 /**
- * @brief 再接続しない保存でも、接続中なら保存要求を送ることを検証する
- *
- * 再接続しない指定は未接続時の接続とサーバ起動だけを止めて、接続中の保存は止めないことを確認する
- */
-void saveWithoutReconnectStillSendsOnLiveConnection() {
-    char directoryTemplate[] = "/tmp/hazkey-transact-safety-test-E-XXXXXX";
-    char* directory = mkdtemp(directoryTemplate);
-    CHECK(directory != nullptr);
-    const std::string root(directory);
-    const std::string socketPath = root + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-    CHECK(setenv("XDG_RUNTIME_DIR", root.c_str(), 1) == 0);
-    HazkeyServerConnector::setTestReadTimeoutSeconds(1);
-
-    std::vector<SpawnCall> calls;
-    HazkeyServerConnector::setTestStartServerHook([&calls](bool force) { calls.push_back({force}); });
-
-    {
-        DelayableFakeServer server(socketPath);
-        auto connector = std::make_unique<HazkeyServerConnector>();
-
-        connector->saveLearningData(/*tryConnect=*/false);
-
-        const auto payloads = server.receivedPayloads();
-        CHECK(payloads.size() == 1u);
-        CHECK(payloads.front() == hazkey::RequestEnvelope::kSaveLearningData);
-        CHECK(server.connectionCount() == 1);
-        connector.reset();
-    }
-    CHECK(calls.empty());
-
-    HazkeyServerConnector::clearTestHooks();
-    std::filesystem::remove_all(root);
-    std::cout << "[PASS] save without reconnect still sends the save request "
-                 "on a live connection"
-              << std::endl;
-}
-
-/**
  * @brief 確定要求は確定文字列を照合した成功時だけ結果を返すことを検証する
  *
  * 成功した全確定・stale候補として拒否された要求・確定文字列が空の応答・応答が失われた要求を別々の接続で発生させ、結果の有無を確認する
@@ -752,8 +706,8 @@ void commitCompositionReturnsResultOnlyWhenEchoMatches() {
         okResp.mutable_commit_composition_result()->set_is_full_commit(true);
         okResp.mutable_commit_composition_result()->set_committed_text("漢字");
         server.setCustomResponse(1, okResp);
-        // 接続2は古い候補として明示的に拒否する
-        hazkey::ResponseEnvelope rejectedResp;
+        // 接続2は確定文字列が一致していても、状態が失敗なら拒否として扱う
+        hazkey::ResponseEnvelope rejectedResp = okResp;
         rejectedResp.set_status(hazkey::FAILED);
         rejectedResp.set_error_message("Candidates are stale");
         server.setCustomResponse(2, rejectedResp);
@@ -801,11 +755,6 @@ void commitCompositionReturnsResultOnlyWhenEchoMatches() {
 }  // namespace
 
 /**
- * @brief 通信安全の全検証を順に実行する
- *
- * 遅延応答破棄と成功歴なしの強制再起動と成功直後の抑止再開を呼び出して、成功を報告する
- */
-/**
  * @brief 性能証跡の出力先を差し替えて1回だけ要求を送る
  * @param root 一時ランタイムディレクトリ
  * @param evidencePath 性能証跡の出力先
@@ -835,20 +784,20 @@ void testUnsafePerfEvidenceTargets(const std::string& root) {
         std::ofstream target(targetPath);
         target << "sentinel\n";
     }
-    assert(symlink(targetPath.c_str(), symlinkPath.c_str()) == 0);
+    CHECK(symlink(targetPath.c_str(), symlinkPath.c_str()) == 0);
     sendEvidenceProbe(root, symlinkPath);
     {
         std::ifstream target(targetPath);
         const std::string contents((std::istreambuf_iterator<char>(target)),
                                    {});
-        assert(contents == "sentinel\n");
+        CHECK(contents == "sentinel\n");
     }
-    assert(std::filesystem::is_symlink(symlinkPath));
+    CHECK(std::filesystem::is_symlink(symlinkPath));
 
     // 読み手のいないFIFOは通常のopenで停止するため、期限を置いて完了を確かめる
-    assert(mkfifo(fifoPath.c_str(), 0600) == 0);
+    CHECK(mkfifo(fifoPath.c_str(), 0600) == 0);
     const pid_t child = fork();
-    assert(child >= 0);
+    CHECK(child >= 0);
     if (child == 0) {
         alarm(5);
         sendEvidenceProbe(root, fifoPath);
@@ -859,12 +808,13 @@ void testUnsafePerfEvidenceTargets(const std::string& root) {
     do {
         waited = waitpid(child, &status, 0);
     } while (waited < 0 && errno == EINTR);
-    assert(waited == child);
-    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    assert(std::filesystem::is_fifo(fifoPath));
+    CHECK(waited == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(std::filesystem::is_fifo(fifoPath));
     std::cout << "[PASS] unsafe perf evidence targets\n";
 }
 
+/** @brief 通信安全の全検証を順に実行する */
 int main() {
     // 検証Aではクライアントが閉じたソケットへ書き込むため、SIGPIPEを無視してEPIPEとして扱う
     signal(SIGPIPE, SIG_IGN);
@@ -876,12 +826,11 @@ int main() {
     forceRestartWindowGatesRecentSuccess();
     saveWithoutReconnectNeverStartsServer();
     writeFailureBranchesHonorTryConnect();
-    saveWithoutReconnectStillSendsOnLiveConnection();
     commitCompositionReturnsResultOnlyWhenEchoMatches();
 
     char evidenceTemplate[] = "/tmp/hazkey-perf-evidence-XXXXXX";
     char* evidenceDir = mkdtemp(evidenceTemplate);
-    assert(evidenceDir != nullptr);
+    CHECK(evidenceDir != nullptr);
     testUnsafePerfEvidenceTargets(evidenceDir);
     std::filesystem::remove_all(evidenceDir);
 

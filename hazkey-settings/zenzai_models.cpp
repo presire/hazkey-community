@@ -2,7 +2,7 @@
  * @file zenzai_models.cpp
  * @brief Zenzaiモデルカタログとローカル管理処理の実装
  *
- * 固定カタログのメタデータを提供して、XDGのデータディレクトリ配下で管理対象モデルとアクティブモデル用シンボリックリンクを操作する
+ * 固定カタログのメタデータを提供し、XDGのデータディレクトリ配下で管理対象モデルとアクティブモデル用シンボリックリンクを操作する
  */
 
 #include "zenzai_models.h"
@@ -25,89 +25,7 @@
 #include <unistd.h>
 
 namespace {
-// NOTE:
-// 以下はGUIスレッド専用を前提とした単一スレッドキャッシュである
-// スナップショット取得 (downloadedModelKeys/isModelDownloaded/calculateSHA256) と
-// 管理対象ファイルへの書き込み (ダウンロード完了・移行・削除) は全てGUIスレッドで走るため、ロックは不要
-// 他スレッドから呼ぶ場合は別途同期を導入すること
-struct Sha256CacheEntry {
-    qint64 size = -1;
-    QDateTime lastModified;
-    QString sha256;
-};
-
-QHash<QString, Sha256CacheEntry>& sha256Cache() {
-    static QHash<QString, Sha256CacheEntry> cache;
-    return cache;
-}
-
-int& sha256ComputeCounter() {
-    static int count = 0;
-    return count;
-}
-
-QString sha256CacheKey(const QString& filePath) {
-    return QFileInfo(filePath).absoluteFilePath();
-}
-
-void invalidateCachedSHA256(const QString& filePath) {
-    sha256Cache().remove(sha256CacheKey(filePath));
-}
-
-QString computeSHA256Uncached(const QString& filePath) {
-    ++sha256ComputeCounter();
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return QString();
-    }
-
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (!hash.addData(&file)) {
-        file.close();
-        return QString();
-    }
-
-    file.close();
-    return QString(hash.result().toHex());
-}
-
-// statで検証済みのSHA256を返す ヒット時はファイルを読み直さない
-QString cachedSHA256(const QString& filePath) {
-    const QFileInfo before(filePath);
-    const QString key = before.absoluteFilePath();
-    auto& cache = sha256Cache();
-    if (!before.exists() || !before.isFile()) {
-        cache.remove(key);
-        return QString();
-    }
-    const auto it = cache.constFind(key);
-    if (it != cache.constEnd() && !it->sha256.isEmpty()
-        && it->size == before.size()
-        && it->lastModified == before.lastModified()) {
-        return it->sha256;
-    }
-    const QString sha = computeSHA256Uncached(filePath);
-    if (sha.isEmpty()) {
-        // 読み取り失敗はキャッシュしない (後続リトライで再計算させる)
-        return sha;
-    }
-    // ハッシュ中に外部から書き換えられた場合はキャッシュしない
-    const QFileInfo after(filePath);
-    if (!after.exists() || !after.isFile()
-        || after.size() != before.size()
-        || after.lastModified() != before.lastModified()) {
-        cache.remove(key);
-        return sha;
-    }
-    Sha256CacheEntry entry;
-    entry.size = after.size();
-    entry.lastModified = after.lastModified();
-    entry.sha256 = sha;
-    cache.insert(key, entry);
-    return sha;
-}
-
-// GGUF v2/v3のヘッダだけを読んで general.architecture を取り出すための定数
+// GGUF v2/v3のヘッダのみを読んでgeneral.architectureを取り出すための定数
 // 仕様 (gguf.md) の可変長値・配列は、残量で上限を確認しながら読み飛ばす
 constexpr qint64 kGgufHeaderReadLimitBytes = 1024 * 1024;
 constexpr quint64 kGgufMaxKeyValueCount = 64;
@@ -115,7 +33,10 @@ constexpr quint64 kGgufMaxKeyLengthBytes = 256;
 constexpr quint64 kGgufMaxStringValueBytes = 256;
 constexpr int kGgufMaxArrayDepth = 4;
 
-/** @brief GGUFの値型 (gguf_type) */
+/**
+ * @enum GgufValueType
+ * @brief GGUFの値型 (gguf_type)
+ */
 enum GgufValueType : quint32 {
     kGgufUint8 = 0,
     kGgufInt8 = 1,
@@ -132,14 +53,21 @@ enum GgufValueType : quint32 {
     kGgufFloat64 = 12,
 };
 
-/** @brief 範囲外アクセスを検出するリトルエンディアン読み取りカーソル */
+/**
+ * @class GgufHeaderReader
+ * @brief 範囲外アクセスを検出するリトルエンディアン読み取りカーソル
+ */
 class GgufHeaderReader {
 public:
+    /** @brief 読み取るデータを参照で保持する */
     explicit GgufHeaderReader(const QByteArray& data) : data_(data) {}
 
+    /** @brief 読み取りに失敗していないか */
     bool ok() const { return ok_; }
+    /** @brief 未読の残りバイト数 */
     qint64 remaining() const { return static_cast<qint64>(data_.size()) - position_; }
 
+    /** @brief 32ビット値を読み取る */
     bool readU32(quint32& value) {
         if (!ensure(4)) {
             return false;
@@ -149,6 +77,7 @@ public:
         return true;
     }
 
+    /** @brief 64ビット値を読み取る */
     bool readU64(quint64& value) {
         if (!ensure(8)) {
             return false;
@@ -158,6 +87,7 @@ public:
         return true;
     }
 
+    /** @brief 指定長のバイト列を読み取る */
     bool readBytes(qint64 length, const char*& out) {
         if (!ensure(length)) {
             return false;
@@ -168,6 +98,7 @@ public:
     }
 
 private:
+    /** @brief 指定長を読めるか確認し、超える場合は失敗状態にする */
     bool ensure(qint64 length) {
         if (!ok_ || length < 0 || remaining() < length) {
             ok_ = false;
@@ -176,12 +107,12 @@ private:
         return true;
     }
 
-    const QByteArray& data_;
-    qint64 position_ = 0;
-    bool ok_ = true;
+    const QByteArray& data_;  ///< 読み取り対象のデータ
+    qint64 position_ = 0;     ///< 次に読む位置
+    bool ok_ = true;          ///< 読み取りに失敗していないか
 };
 
-/** @brief 固定長の値型のバイト数 可変長 (STRING/ARRAY) と未知の型は0 */
+/** @brief 固定長の値型のバイト数 (可変長と未知の型は0) */
 qint64 ggufFixedValueSize(quint32 type) {
     switch (type) {
     case kGgufUint8:
@@ -204,7 +135,7 @@ qint64 ggufFixedValueSize(quint32 type) {
     }
 }
 
-/** @brief 値を読み飛ばす (配列は深さ上限つきで再帰する) */
+/** @brief 値を読み飛ばす (配列は深さ上限付きで再帰する) */
 bool skipGgufValue(GgufHeaderReader& reader, quint32 type, int depth) {
     const char* ignored = nullptr;
     const qint64 fixedSize = ggufFixedValueSize(type);
@@ -243,7 +174,7 @@ bool skipGgufValue(GgufHeaderReader& reader, quint32 type, int depth) {
     return true;
 }
 
-/** @brief 読み込んだヘッダから general.architecture を探す 不正な形式は空文字列 */
+/** @brief 読み込んだヘッダからgeneral.architectureを探す (不正な形式は空文字列) */
 QString parseGgufArchitecture(const QByteArray& header) {
     GgufHeaderReader reader(header);
     const char* magic = nullptr;
@@ -259,7 +190,8 @@ QString parseGgufArchitecture(const QByteArray& header) {
     if (!reader.readU64(tensorCount) || !reader.readU64(keyValueCount)) {
         return QString();
     }
-    // サーバ (ZenzaiModelCapabilities.ggufArchitecture(modelURL:)) と同じく、先頭から上限件数までだけを走査する
+    // サーバ (ZenzaiModelCapabilities.ggufArchitecture(modelURL:)) と同じく、
+    // 先頭から上限件数までのみを走査する
     const quint64 scanCount = std::min(keyValueCount, kGgufMaxKeyValueCount);
     for (quint64 i = 0; i < scanCount; ++i) {
         quint64 keyLength = 0;
@@ -290,7 +222,7 @@ QString parseGgufArchitecture(const QByteArray& header) {
     return QString();
 }
 
-/** @brief 通常ファイルだけを非ブロッキングで開いて先頭1[MiB]を読む 読めない場合はfalse */
+/** @brief 通常ファイルのみを非ブロッキングで開いて先頭1[MiB]を読む (読めない場合はfalse) */
 bool readGgufArchitectureHeader(const QString& canonicalPath, QString& architecture) {
     const QByteArray pathBytes = QFile::encodeName(canonicalPath);
     const int fd = ::open(pathBytes.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -330,12 +262,17 @@ bool readGgufArchitectureHeader(const QString& canonicalPath, QString& architect
     return true;
 }
 
+/**
+ * @struct GgufArchitectureCacheEntry
+ * @brief GGUFアーキテクチャ読み取り結果のキャッシュ1件分
+ */
 struct GgufArchitectureCacheEntry {
-    qint64 size = -1;
-    QDateTime lastModified;
-    QString architecture;
+    qint64 size = -1;        ///< 読み取り時のファイルサイズ
+    QDateTime lastModified;  ///< 読み取り時の更新時刻
+    QString architecture;    ///< 読み取ったアーキテクチャ名
 };
 
+/** @brief GGUFアーキテクチャのキャッシュを返す */
 QHash<QString, GgufArchitectureCacheEntry>& ggufArchitectureCache() {
     static QHash<QString, GgufArchitectureCacheEntry> cache;
     return cache;
@@ -346,14 +283,9 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
     /**
      * @brief アプリケーションが提供する固定モデル系列カタログ
      *
-     * @details 各エントリのURL、SHA256、表示サイズ、推奨フラグ、旧世代フラグ、期待バイト数はアプリケーションデータ契約の一部であり、実行時には変更されない
-     *          先頭4件は単一バリアントのzenz系列であり、
-     *          順に推奨の現行small、zenz-v3.5-xsmall、小容量のxsmall、旧世代smallが並ぶ
-     *          続く2件はjinen-v2 small/xsmall系列 (各4量子化バリアント)、末尾1件はNagamochi v1 Stage 2系列 (1バリアント) である
-     *          全バリアントのexpectedBytesは実測値である (zenz系列はHugging Faceが返すx-linked-sizeで、同時に返るx-linked-etagがここに固定したSHA256と一致することを確認済み)
-     *          このためダウンロードは全て正確なサイズ検証と上限判定の対象となり、未知サイズ用の上限 (kUnknownSizeModelDownloadLimitBytes) はカタログ外のオプションに対する安全網にとどまる
-     *          zenz-v3.5-xsmallを除くzenz系列の帰属フィールド (author/sourceUrl/licenseName/licenseUrl) は空のままで、
-     *          zenz-v3.5-xsmall系列、jinen系列、Nagamochi系列は作成者・配布元・ライセンスの情報を保持する
+     * @details 内容は実行時に変化しない
+     *          expectedBytesは全て実測値で、ダウンロードのサイズ検証と上限判定に使用する
+     *          帰属表示 (作成者・配布元・ライセンス) は、zenz-v3.5-xsmall以外のzenz系列では空にする
      */
     static const QVector<ZenzaiModelFamily> families = {
         /** @brief 推奨される現行small系列 (単一バリアント、約74[MB]) */
@@ -380,10 +312,10 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
                     73871936,
                 },
             },
-            QString(), // 作成者 (帰属表示なしのため空)
-            QString(), // 配布元URL (帰属表示なしのため空)
-            QString(), // ライセンス名 (帰属表示なしのため空)
-            QString(), // ライセンスURL (帰属表示なしのため空)
+            QString(), // 作成者 (帰属表示なし)
+            QString(), // 配布元URL (帰属表示なし)
+            QString(), // ライセンス名 (帰属表示なし)
+            QString(), // ライセンスURL (帰属表示なし)
             true,      // 条件付け対応
             true,      // 右文脈対応
             true,      // アラインメント区切り対応
@@ -447,10 +379,10 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
                     20970304,
                 },
             },
-            QString(), // 作成者 (帰属表示なしのため空)
-            QString(), // 配布元URL (帰属表示なしのため空)
-            QString(), // ライセンス名 (帰属表示なしのため空)
-            QString(), // ライセンスURL (帰属表示なしのため空)
+            QString(), // 作成者 (帰属表示なし)
+            QString(), // 配布元URL (帰属表示なし)
+            QString(), // ライセンス名 (帰属表示なし)
+            QString(), // ライセンスURL (帰属表示なし)
             true,      // 条件付け対応
             true,      // 右文脈対応
             true,      // アラインメント区切り対応
@@ -556,8 +488,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             QStringLiteral("https://huggingface.co/togatogah/jinen-v2-small.gguf"),
             QStringLiteral("CC-BY-SA-4.0"),
             QStringLiteral("https://creativecommons.org/licenses/by-sa/4.0/"),
-            // jinen-v2系は条件トークンによる条件付けを持たない
-            false,
+            false,     // jinen-v2系は条件トークンを持たない
         },
         /** @brief jinen-v2 xsmall系列 (4量子化バリアント) */
         {
@@ -635,8 +566,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
             QStringLiteral("https://huggingface.co/togatogah/jinen-v2-xsmall.gguf"),
             QStringLiteral("CC-BY-SA-4.0"),
             QStringLiteral("https://creativecommons.org/licenses/by-sa/4.0/"),
-            // jinen-v2系は条件トークンによる条件付けを持たない
-            false,
+            false,     // jinen-v2系は条件トークンを持たない
         },
         /** @brief Nagamochi v1 Stage 2系列 (RWKV-7、単一バリアント、約79[MB]) */
         {
@@ -682,10 +612,7 @@ const QVector<ZenzaiModelFamily>& availableZenzaiModelFamilies() {
 
 const QVector<ZenzaiModelOption>& availableZenzaiModels() {
     /**
-     * @brief 系列カタログを平坦化したアーティファクト一覧
-     *
-     * @details availableZenzaiModelFamilies()の各系列のvariantsを順に連結したもので、従来の呼び出し側 (mainwindow.cpp等) との互換性を保つ
-     *          先頭4件はzenz系列の単一バリアントである
+     * @brief 各系列のvariantsを順に連結したアーティファクト一覧
      */
     static const QVector<ZenzaiModelOption> options = []() {
         QVector<ZenzaiModelOption> flat;
@@ -760,8 +687,7 @@ QString ggufArchitecture(const QString& filePath) {
 }
 
 namespace {
-// GGUFのアーキテクチャがrwkv7 (Nagamochi) かを判定する
-// 値をパスとして読めない場合は、管理ディレクトリのモデルキーとして読む (カタログから外したモデルが有効な場合)
+/** @brief アーキテクチャがrwkv7 (Nagamochi) かを判定する (読めない値はモデルキーとして扱う) */
 bool hasRwkv7Architecture(const QString& modelKeyOrPath) {
     QString architecture = ggufArchitecture(modelKeyOrPath);
     if (architecture.isEmpty() && !modelKeyOrPath.isEmpty()) {
@@ -787,13 +713,12 @@ bool zenzaiModelSupportsConditioning(const QString& modelKey) {
     if (hasRwkv7Architecture(modelKey)) {
         return true;
     }
-    // それ以外はファイル名で推定して、不明な場合は有効側に倒す
+    // それ以外はファイル名で推定し、不明な場合は有効側に倒す
     return !isJinenModelPath(modelKey);
 }
 
 namespace {
-// ファイル名から"zenz-v<major>.<minor>"を拾う共通推定 (マイナー部省略時は0扱い、右文脈とアラインメント区切りで共有)
-// 拡張子 (.gguf) を除いた小文字名の部分一致で判定して、マッチしなければfalseを返す
+/** @brief ファイル名から"zenz-v<major>.<minor>"を推定する (省略時のマイナー部は0) */
 bool zenzVersionFromModelName(const QString& modelKeyOrPath, int& major, int& minor) {
     QString fileName = QFileInfo(modelKeyOrPath).fileName();
     if (fileName.isEmpty()) {
@@ -815,7 +740,7 @@ bool zenzVersionFromModelName(const QString& modelKeyOrPath, int& major, int& mi
     return true;
 }
 
-// 世代番号から v3.2 以降かどうかを判定する (右文脈・アラインメント区切り共通の閾値)
+/** @brief 世代番号がv3.2以降かを判定する (右文脈・アラインメント区切り共通の閾値) */
 bool zenzVersionIsV32OrNewer(int major, int minor) {
     return major > 3 || (major == 3 && minor >= 2);
 }
@@ -866,7 +791,7 @@ bool zenzaiModelSupportsAlignmentSeparator(const QString& modelKeyOrPath) {
 
 QString ZenzaiModelManager::getZenzaiDir() {
     QString dataHome = qEnvironmentVariable("XDG_DATA_HOME");
-    // XDG Base Directory仕様に従い、絶対パスでない値は無効として既定位置を使う (サーバと同じ規則)
+    // XDG Base Directory仕様に従い、絶対パスでない値は無効として既定位置を使用する (サーバと同じ規則)
     if (!dataHome.startsWith(QLatin1Char('/'))) {
         dataHome = QDir::homePath() + "/.local/share";
     }
@@ -887,13 +812,7 @@ QString ZenzaiModelManager::getModelPath(const QString& key) {
 
 bool isManagedLegacyGenerationModel(const QString& path,
                                     const QVector<ZenzaiModelOption>& catalog) {
-    // 用途は「最新ではありません」という案内表示だけで、機能の有効化には関与しない
-    // そのため内容の検証 (SHA256) はGUIスレッドでは行わず、管理ディレクトリ内の
-    // カタログ名ファイルをメタデータ (名前とサイズ) だけで識別する
-    // 任意パスのカスタム重みは常に対象外 (未検証のカスタム扱い) で、1バイトも読まない
-    // トレードオフ:
-    //   管理ディレクトリ内で旧世代と同名かつ同サイズに差し替えられたファイルにも案内が出る
-    //   影響は案内の文言だけである
+    // GUIスレッドで呼び出すため、ファイルの内容は読まず名前とサイズのみで識別する
     const QFileInfo info(path);
     const QString canonical = info.canonicalFilePath();
     if (canonical.isEmpty() || !QFileInfo(canonical).isFile()) {
@@ -918,23 +837,26 @@ bool isManagedLegacyGenerationModel(const QString& path,
 }
 
 QString ZenzaiModelManager::calculateSHA256(const QString& filePath) {
-    return cachedSHA256(filePath);
-}
+    // FIFO等を開くと停止するため、通常ファイルのみを読む
+    if (!QFileInfo(filePath).isFile()) {
+        return QString();
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QString();
+    }
 
-int ZenzaiModelManager::sha256ActualComputeCount() {
-    return sha256ComputeCounter();
-}
-
-void ZenzaiModelManager::resetSha256ActualComputeCount() {
-    sha256ComputeCounter() = 0;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file)) {
+        return QString();
+    }
+    return QString(hash.result().toHex());
 }
 
 bool ZenzaiModelManager::isModelDownloaded(const ZenzaiModelOption& model) {
-    QString path = getModelPath(model.key);
-    if (!QFile::exists(path)) {
-        return false;
-    }
-    return calculateSHA256(path).compare(model.sha256, Qt::CaseInsensitive) == 0;
+    const QFileInfo info(getModelPath(model.key));
+    return info.isFile()
+        && (model.expectedBytes <= 0 || info.size() == model.expectedBytes);
 }
 
 QSet<QString> ZenzaiModelManager::downloadedModelKeys(
@@ -961,7 +883,7 @@ bool ZenzaiModelManager::activateModel(const QString& key) {
 
     QString link = getSymlinkPath();
     QFileInfo info(link);
-    // 存在しないリンク先を指す切れたシンボリックリンクも扱うため、isSymLink()で判定する
+    // リンク切れも扱うため、exists()より先にisSymLink()で判定する
     if (info.isSymLink()) {
         if (!QFile::remove(link)) {
             return false;
@@ -977,7 +899,6 @@ bool ZenzaiModelManager::activateModel(const QString& key) {
 
 bool ZenzaiModelManager::verifyModelFileIntegrity(const ZenzaiModelOption& model,
                                                   QString* errorMessage) {
-    // 作業スレッドから呼ばれるため、GUIスレッド専用のSHA256キャッシュには一切触れない
     const auto fail = [errorMessage](const QString& message) {
         if (errorMessage) {
             *errorMessage = message;
@@ -986,7 +907,7 @@ bool ZenzaiModelManager::verifyModelFileIntegrity(const ZenzaiModelOption& model
     };
 
     const QByteArray path = QFile::encodeName(getModelPath(model.key));
-    // O_NONBLOCK: 書き手のいないFIFOへ差し替えられても open() で停止させず、下の通常ファイル検査で拒否する
+    // FIFOへ差し替えられてもopen()で停止しないよう、O_NONBLOCKを指定して下の通常ファイル検査で拒否する
     const int fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         return fail(QStringLiteral("Failed to open model file: %1")
@@ -1020,32 +941,26 @@ bool ZenzaiModelManager::verifyModelFileIntegrity(const ZenzaiModelOption& model
 bool ZenzaiModelManager::deactivateModel() {
     QString link = getSymlinkPath();
     QFileInfo info(link);
-    // 存在しないリンク先を指す切れたシンボリックリンクも扱うため、isSymLink()で判定する
+    // リンク切れも扱うため、exists()より先にisSymLink()で判定する
     if (info.isSymLink()) {
         return QFile::remove(link);
     }
-    // 通常ファイルの場合はカスタムモデルの誤削除を避けるため手を付けない
-    // deactivateModelは管理対象シンボリックリンク専用である
+    // 通常ファイルはカスタムモデルの可能性があるため削除しない
     return !info.exists();
 }
 
 bool ZenzaiModelManager::deleteModel(const QString& key) {
     QString path = getModelPath(key);
-    // 先に切れた管理対象リンクを掃除しておく (対象が既に無い場合の孤立リンクも残さない)
+    // getActiveModelKey()は、管理ディレクトリ内を指すリンク切れも削除する
     const bool wasActive = getActiveModelKey() == key;
     if (!QFile::exists(path)) {
-        invalidateCachedSHA256(path);
         return false;
     }
 
     const bool removed = QFile::remove(path);
-    if (removed) {
-        invalidateCachedSHA256(path);
-        // 有効化中のモデルを消した場合は、切れたシンボリックリンクを残さず外す
-        // (ファイル削除に失敗したときは有効化状態を保つため、削除成功後に外す)
-        if (wasActive) {
-            deactivateModel();
-        }
+    // 削除に失敗した場合は有効化状態を保つため、リンクは削除の成功後に外す
+    if (removed && wasActive) {
+        deactivateModel();
     }
     return removed;
 }
@@ -1062,56 +977,49 @@ void ZenzaiModelManager::migrateLegacyModel(
         return;
     }
 
-    // 通常ファイルの場合のみ対象とし、カタログ内の既知モデルと照合する
+    // サイズがどのモデルにも合わないファイルは、SHA256を計算しない
+    const qint64 size = info.size();
+    if (std::none_of(models.cbegin(), models.cend(), [size](const ZenzaiModelOption& m) {
+            return m.expectedBytes <= 0 || m.expectedBytes == size;
+        })) {
+        return;
+    }
+
+    // 通常ファイルをカタログ内の既知モデルと照合する
     QString sha = calculateSHA256(legacyPath);
     if (sha.isEmpty()) return;
 
     for (const auto& m : models) {
         if (m.sha256.compare(sha, Qt::CaseInsensitive) == 0) {
-            // 一致あり
             // models/へ移動してシンボリックリンク化する
             QDir().mkpath(getModelsDir());
             QString newPath = getModelPath(m.key);
             if (QFile::exists(newPath)) {
-                // models/側に同名ファイルあり
-                // 移動先のSHA256も一致する場合のみ旧ファイルを削除する
-                QString existingSha = calculateSHA256(newPath);
-                if (existingSha.compare(m.sha256, Qt::CaseInsensitive) == 0) {
+                // 同名のファイルが既にある場合は、サイズとSHA256が一致する時のみ旧ファイルを削除する
+                if (QFileInfo(newPath).size() == size &&
+                    calculateSHA256(newPath).compare(m.sha256, Qt::CaseInsensitive) == 0) {
                     if (QFile::remove(legacyPath)) {
-                        invalidateCachedSHA256(legacyPath);
                         activateModel(m.key);
                     }
                 } else {
-                    // 移動先の管理対象ファイルが破損・不一致の場合
-                    // 旧形式のzenzai.ggufは残したまま何もせず戻る
+                    // 移動先が破損・不一致の場合は、旧形式のzenzai.ggufを残す
                     return;
                 }
             } else {
                 if (QFile::rename(legacyPath, newPath)) {
-                    invalidateCachedSHA256(legacyPath);
-                    // 移動後の実測statと既知のSHAでキャッシュを更新して、直後の再ハッシュを避ける
-                    const QFileInfo movedInfo(newPath);
-                    if (movedInfo.exists() && movedInfo.isFile()) {
-                        Sha256CacheEntry entry;
-                        entry.size = movedInfo.size();
-                        entry.lastModified = movedInfo.lastModified();
-                        entry.sha256 = sha;
-                        sha256Cache().insert(sha256CacheKey(newPath), entry);
-                    }
                     activateModel(m.key);
                 }
             }
             return;
         }
     }
-    // 一致なしの場合は手を付けない
-    // (不明なカスタムファイルはGUIでの明示的な確認なく削除・上書きしない方針のため)
+    // 不明なカスタムファイルは、GUIでの確認なしに削除・上書きしない
 }
 
 QString ZenzaiModelManager::getActiveModelKey() {
     QString link = getSymlinkPath();
     QFileInfo info(link);
-    // exists()はリンク先を辿るため、切れたリンクを見落とさないようisSymLink()で判定する
+    // exists()はリンク先を辿りリンク切れを見落とすため、isSymLink()で判定する
     if (!info.isSymLink()) {
         return QString();
     }
@@ -1119,8 +1027,8 @@ QString ZenzaiModelManager::getActiveModelKey() {
     QString target = info.symLinkTarget();
     QFileInfo targetInfo(target);
     if (!targetInfo.exists()) {
-        // リンク先が無い切れたリンクは「有効なモデル無し」として扱う
-        // 管理対象ディレクトリ内を指すものだけ、安全に掃除する (外部のカスタムパスは触らない)
+        // リンク切れは「有効なモデル無し」として扱う
+        // 管理ディレクトリ内を指すもののみ削除する (外部のカスタムパスは残す)
         if (QDir::cleanPath(targetInfo.absolutePath()) ==
             QDir::cleanPath(getModelsDir())) {
             QFile::remove(link);

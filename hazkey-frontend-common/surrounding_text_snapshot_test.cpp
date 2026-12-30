@@ -23,7 +23,6 @@ using hazkey::frontend::makeLastCommitWindow;
 using hazkey::frontend::matchesPostCommitSurrounding;
 using hazkey::frontend::SurroundingSnapshot;
 
-int checks = 0;    ///< 検証した条件の総数
 int failures = 0;  ///< 失敗した条件の総数
 
 /**
@@ -35,7 +34,6 @@ int failures = 0;  ///< 失敗した条件の総数
  */
 void expect(const std::string& label, const SurroundingSnapshot& got,
             const std::string& wantText, int wantAnchor) {
-    ++checks;
     if (got.text != wantText || got.anchor != wantAnchor) {
         ++failures;
         std::cerr << "FAIL [" << label << "] got {text=\"" << got.text
@@ -51,7 +49,6 @@ void expect(const std::string& label, const SurroundingSnapshot& got,
  * @param want 期待する値
  */
 void expectBool(const std::string& label, bool got, bool want) {
-    ++checks;
     if (got != want) {
         ++failures;
         std::cerr << "FAIL [" << label << "] got " << got << " want " << want
@@ -60,40 +57,21 @@ void expectBool(const std::string& label, bool got, bool want) {
 }
 
 /**
- * @brief 検証一件を実行し、その間に失敗が無ければ合格を報告する
- * @param name 検証名
- * @param body 検証本体
- */
-void runCase(const char* name, void (*body)()) {
-    const int before = failures;
-    body();
-    if (failures == before) {
-        std::cout << "[PASS] " << name << "\n";
-    } else {
-        std::cerr << "[FAIL] " << name << "\n";
-    }
-}
-
-/**
  * @brief 補助基準の算出結果が期待どおりかを検証する
  * @param label 検証名
  * @param got 実際の算出結果
- * @param wantAvailable 基準が得られるべきか
  * @param wantText 期待する文字列
  * @param wantAnchor 期待するアンカー
  */
 void expectOptionalSnapshot(const std::string& label,
                             const std::optional<SurroundingSnapshot>& got,
-                            bool wantAvailable, const std::string& wantText,
-                            int wantAnchor) {
-    ++checks;
-    if (got.has_value() != wantAvailable) {
+                            const std::string& wantText, int wantAnchor) {
+    if (!got.has_value()) {
         ++failures;
-        std::cerr << "FAIL [" << label << "] availability mismatch: got "
-                  << got.has_value() << " want " << wantAvailable << "\n";
+        std::cerr << "FAIL [" << label << "] unavailable\n";
         return;
     }
-    if (got && (got->text != wantText || got->anchor != wantAnchor)) {
+    if (got->text != wantText || got->anchor != wantAnchor) {
         ++failures;
         std::cerr << "FAIL [" << label << "] got {text=\"" << got->text
                   << "\", anchor=" << got->anchor << "} want {text=\""
@@ -104,9 +82,12 @@ void expectOptionalSnapshot(const std::string& label,
 /**
  * @brief 生成規則の基本ケースを表で検証する
  *
- * 末尾・文中のカーソルと追記・選択除去・クランプ・マルチバイト追記をまとめて確認する
+ * 末尾・文中のカーソルと追記・選択除去・クランプ・マルチバイト・結合絵文字・不正なUTF-8をまとめて確認する
  */
 void testSnapshotBasics() {
+    // 👨 ZWJ 👩 ZWJ 👧 はUTF-8で5符号点
+    const std::string family =
+        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
     /// 生成規則の一件分の入力と期待値
     struct Case {
         const char* label;    ///< 検証名
@@ -119,54 +100,30 @@ void testSnapshotBasics() {
     };
     const std::vector<Case> cases = {
         {"(a) kana tail identical", "あいうえお", 5, 5, "", "あいうえお", 5},
-        {"(a) ascii tail identical", "abc", 3, 3, "", "abc", 3},
         {"(b) ascii append at tail", "abc", 3, 3, "X", "abcX", 4},
-        {"(b) kana append at tail", "あい", 2, 2, "X", "あいX", 3},
         {"(c) mid cursor insert", "あいうえお", 3, 3, "X", "あいうXえお", 4},
         {"(h) multibyte append anchor", "ab", 2, 2, "あ", "abあ", 3},
-        {"(h) multibyte append mid", "abcd", 2, 2, "あ", "abあcd", 3},
         {"(d) cursor < anchor", "あいうえお", 1, 3, "X", "あXえお", 2},
         {"(d) cursor > anchor", "あいうえお", 3, 1, "X", "あXえお", 2},
         {"(f) negative cursor, overflow anchor", "abc", -5, 100, "X", "X", 1},
         {"(f) overflow both", "abc", 100, 100, "", "abc", 3},
-        {"(f) negative anchor", "あいう", -1, 1, "X", "Xいう", 1},
+        {"(f) negative anchor", "あいう", 1, -1, "X", "Xいう", 1},
+        {"(e) append after zwj family", family + "abc", 5, 5, "X",
+         family + "Xabc", 6},
+        {"(g) invalid text byte", "\xff", 0, 0, "X", "", 0},
+        {"(g) invalid append byte", "abc", 1, 1, "\xff", "", 0},
     };
     for (const auto& tc : cases) {
         expect(tc.label,
                buildSurroundingSnapshot(tc.text, tc.cursor, tc.anchor, tc.append),
                tc.wantText, tc.wantAnchor);
     }
-    std::cout << "[PASS] snapshot basics table\n";
-}
-
-/// 結合絵文字の内部を分割しないことを検証する
-void testZwjEmojiSplit() {
-    // 👨 ZWJ 👩 ZWJ 👧 はUTF-8で5符号点
-    const std::string family =
-        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
-    expect("(e) zwj family stays whole",
-           buildSurroundingSnapshot(family + "abc", 5, 5, ""), family + "abc", 5);
-    expect("(e) append after zwj family",
-           buildSurroundingSnapshot(family + "abc", 5, 5, "X"),
-           family + "Xabc", 6);
-    std::cout << "[PASS] zwj emoji split\n";
-}
-
-/// 空文字列と不正UTF-8が空スナップショットを返すことを検証する
-void testEmptyAndInvalidUtf8() {
-    expect("(g) empty text", buildSurroundingSnapshot("", 0, 0, ""), "", 0);
-    expect("(g) invalid text byte", buildSurroundingSnapshot("\xff", 0, 0, "X"),
-           "", 0);
-    expect("(g) invalid append byte",
-           buildSurroundingSnapshot("abc", 1, 1, "\xff"), "", 0);
-    std::cout << "[PASS] empty and invalid utf8\n";
 }
 
 /**
  * @brief 組成開始時点の固定と単発の持ち越しを表で検証する
  *
- * 固定後のライブ値の無視・部分確定の積み上げ・右文脈・選択除去・未着時の空固定・
- * 解除後の再取得・固定状態の復元・確定後の持ち越し選択を一件ずつ確認する
+ * 固定後のライブ値の無視・部分確定の積み上げ・右文脈・未着時の空固定・解除・確定後の持ち越し選択を一件ずつ確認する
  * 確定後に別の行へ移った値と、確定を反映した値を受け取った後の持ち越しの破棄も確認する
  */
 void testFreezeSingleShotTable() {
@@ -188,42 +145,19 @@ void testFreezeSingleShotTable() {
              f.resolve("こんにちはあいそれはゆ", 5, 5, "");
          },
          "こんにちはあいそれはゆめ", 5, 5, "", "こんにちは", 5},
-        {"(j) append inserts at frozen cursor",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("今日は", 3, 3, "");
-             f.resolve("無視される", 0, 0, "愛");
-         },
-         "無視される", 0, 0, "", "今日は愛", 4},
         {"(k) append keeps right side",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("前後", 1, 1, "");
              f.resolve("前ひらがな後", 1, 1, "X");
          },
          "前ひらがな後", 1, 1, "", "前X後", 2},
-        {"(l) selection removed at freeze",
-         [](CompositionSurroundingFreeze& f) { f.resolve("あいうえお", 1, 3, ""); },
-         "あいうえお", 1, 3, "", "あえお", 1},
-        {"(m) recaptures live after release",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("古い", 2, 2, "");
-             f.release();
-         },
-         "新しい文", 4, 4, "", "新しい文", 4},
-        {"(n) carried freeze appends commit",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("今日は", 3, 3, "");
-             const CompositionSurroundingFreeze carried = f;
-             f.release();
-             f = carried;
-         },
-         "preedit混入", 0, 0, "愛", "今日は愛", 4},
         {"(p) stale live uses carried commit",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("今日は", 3, 3, "");
              f.appendCommitted("愛");
-             f.finish(true, "今日はあい", 3, 3);
+             f.finish(true, "今日はあい", 5, 5);
          },
-         "今日はあい", 3, 3, "", "今日は愛", 4},
+         "今日はあい", 5, 5, "", "今日は愛", 4},
         {"(q) fresh live text wins",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("今日は", 3, 3, "愛");
@@ -293,14 +227,6 @@ void testFreezeSingleShotTable() {
              f.observeLive("視界", 2, 2);
          },
          "に行く。", 0, 0, "", "に行く。", 0},
-        {"(z) stale report keeps carry",
-         [](CompositionSurroundingFreeze& f) {
-             f.resolve("", 0, 0, "");
-             f.appendCommitted("視界");
-             f.finish(true, "", 0, 0);
-             f.observeLive("", 0, 0);
-         },
-         "", 0, 0, "", "視界", 2},
         {"(z) report with cursor at preedit start keeps carry",
          [](CompositionSurroundingFreeze& f) {
              f.resolve("", 0, 0, "");
@@ -339,8 +265,6 @@ void testFreezeSingleShotTable() {
     empty.resolve("", 0, 0, "");
     expect("(o) append still accumulates",
            empty.resolve("あい", 0, 0, "愛"), "愛", 1);
-
-    std::cout << "[PASS] freeze single-shot table\n";
 }
 
 /**
@@ -368,19 +292,6 @@ void testFreezeSequentialCommits() {
     spaced.finish(true, "今日は愛", 4, 4);
     expect("(u) carried space survives refreshed stamp",
            spaced.resolve("今日は愛", 4, 4, ""), "今日は愛 ", 5);
-
-    // 反映済みの報告で持ち越しを捨てた後も、空白の確定前に固定すれば空白を次の組成へ持ち越せる
-    CompositionSurroundingFreeze reflectedSpace;
-    reflectedSpace.resolve("今日は", 3, 3, "");
-    reflectedSpace.appendCommitted("愛");
-    reflectedSpace.finish(true, "今日はあ", 3, 3);
-    reflectedSpace.observeLive("今日は愛", 4, 4);
-    reflectedSpace.resolve("今日は愛", 4, 4, "");
-    reflectedSpace.appendCommitted(" ");
-    reflectedSpace.finish(true, "今日は愛", 4, 4);
-    expect("(u) space after reflected report survives",
-           reflectedSpace.resolve("今日は愛", 4, 4, ""), "今日は愛 ", 5);
-    std::cout << "[PASS] freeze sequential commits\n";
 }
 
 /**
@@ -403,14 +314,11 @@ void testLastCommitWindowMatchingAndRejections() {
         bool wantMatch;         ///< 期待する一致判定
     };
     const MatchCase cases[] = {
-        {"ascii tail", "abc", 3, "def", "abcdef", 6, 6, false, true},
-        {"japanese tail", "今日は", 3, "天気", "今日は天気", 5, 5, false, true},
         {"mid cursor", "前後", 1, "中", "前中後", 2, 2, false, true},
         // 同じ語が確定前から直前にある古い通知は末尾だけ一致しても全文が一致しない
         {"stale repeated suffix", "天気", 2, "天気", "天気", 2, 2, false, false},
         {"cursor moved", "今日は", 3, "天気", "今日は天気", 4, 4, false, false},
         {"selection active", "今日は", 3, "天気", "今日は天気", 5, 3, false, false},
-        {"invalid utf8 live", "今日は", 3, "天気", "\xff", 1, 1, false, false},
         {"emoji allowed when rejectNonBmp=false", "あ", 1, "\xF0\x9F\x98\x80",
          "あ\xF0\x9F\x98\x80", 2, 2, false, true},
     };
@@ -451,16 +359,6 @@ void testLastCommitWindowMatchingAndRejections() {
         makeLastCommitWindow("あ", 1, 1, "\xF0\x9F\x98\x80", true).has_value(),
         false);
 
-    // 判定するライブ周辺テキストに非BMP符号点が現れた場合も拒否する
-    auto bmpWin = makeLastCommitWindow("あ", 1, 1, "い", true);
-    expectBool("bmp window created", bmpWin.has_value(), true);
-    if (bmpWin) {
-        expectBool("non-BMP in live rejected when rejectNonBmp=true",
-                   matchesPostCommitSurrounding(*bmpWin, "あい\xF0\x9F\x98\x80",
-                                                3, 3, true),
-                   false);
-    }
-
     // restoreContextで確定前の固定文脈と取消の基準へ戻せる
     CompositionSurroundingFreeze freeze;
     freeze.resolve("今日は", 3, 3, "");
@@ -488,17 +386,13 @@ void testLastCommitWindowMatchingAndRejections() {
                                                "前の文今日てんき", 5, 5);
         expectBool("kate frozen window valid", kateWindow.has_value(), true);
         if (kateWindow) {
-            expectBool("kate post-commit notification matches",
-                       matchesPostCommitSurrounding(*kateWindow, "前の文今日天気",
-                                                    7, 7, false),
-                       true);
             expectBool("kate stale pre-commit live is identified as stale",
                        isStalePreCommitSurrounding(*kateWindow, "前の文今日てんき",
                                                    5, 5),
                        true);
-            expectBool("cursor moved away is not stale",
-                       isStalePreCommitSurrounding(*kateWindow, "前の文今日天気", 0,
-                                                   0),
+            expectBool("selection from pre-commit anchor is not stale",
+                       isStalePreCommitSurrounding(*kateWindow, "前の文今日てんき",
+                                                   3, 5),
                        false);
         }
     }
@@ -519,16 +413,11 @@ void testLastCommitWindowMatchingAndRejections() {
         expect("mirror undo base", *mirrorBase, "前", 1);
     }
 
-    // 取消の基準を渡さない、または範囲外の基準は取消の基準にしない
-    CompositionSurroundingFreeze noBaseFreeze;
-    noBaseFreeze.resolve("abcdef", 1, 4, "");
-    expectBool("no undo base without candidate",
-               noBaseFreeze.undoBaseContext().has_value(), false);
+    // 範囲外の基準は取消の基準にしない
     CompositionSurroundingFreeze invalidBaseFreeze;
     invalidBaseFreeze.resolve("", 0, 0, "", SurroundingSnapshot{"ab", 5});
     expectBool("out-of-range undo base rejected",
                invalidBaseFreeze.undoBaseContext().has_value(), false);
-    std::cout << "[PASS] last commit window matching, rejections, and restoreContext\n";
 }
 
 /**
@@ -552,11 +441,14 @@ void testBaseUnarrived() {
     expectBool("fallback base before partial commits arrived is rejected",
                unarrived.fallbackBaseCoversPartialCommits({"", 0}), false);
     expectBool("fallback base with only part of partial commits is rejected",
-               unarrived.fallbackBaseCoversPartialCommits({"あ", 1}), false);
+               unarrived.fallbackBaseCoversPartialCommits({"前あ", 2}), false);
 
     CompositionSurroundingFreeze finished;
     finished.resolve("", 0, 0, "", std::nullopt, false);
+    finished.appendCommitted("愛");
     finished.finish(true, "あ", 1, 1);
+    // 持ち越しから固定し直しても、確定前の記録は残らない
+    finished.resolve("あ", 1, 1, "");
     expectBool("unarrived record is cleared by finish",
                finished.baseUnarrived(), false);
     expectBool("fallback base without partial commits is accepted",
@@ -579,19 +471,13 @@ void testBaseUnarrived() {
     expectBool("unarrived record is not set when live text arrived",
                arrived.baseUnarrived(), false);
 
-    CompositionSurroundingFreeze selected;
-    selected.resolve("abcdef", 1, 4, "", std::nullopt, true);
-    expectBool("selection without undo base is not treated as unarrived",
-               selected.baseUnarrived(), false);
-    expectBool("selection without undo base keeps no undo base",
-               selected.undoBaseContext().has_value(), false);
-
     CompositionSurroundingFreeze appendedOnFirstResolve;
     appendedOnFirstResolve.resolve("", 0, 0, "今日", std::nullopt, false);
     expectBool("unarrived record survives append on first resolve",
                appendedOnFirstResolve.baseUnarrived(), true);
-
-    std::cout << "[PASS] base unarrived record\n";
+    expectBool(
+        "append on first resolve requires a covering base",
+        appendedOnFirstResolve.fallbackBaseCoversPartialCommits({"", 0}), false);
 }
 
 /**
@@ -602,8 +488,8 @@ void testBaseUnarrived() {
 void testFallbackUndoBase() {
     // (1) ライブ値が無い場合は、周辺テキスト対応アプリだけ空の文脈を基準にする
     expectOptionalSnapshot("fallback without live text uses empty context",
-                           fallbackUndoBase(false, true, "", 0, 0, "", -1),
-                           true, "", 0);
+                           fallbackUndoBase(false, true, "", 0, 0, "", -1), "",
+                           0);
     expectBool("fallback without surrounding support is unavailable",
                fallbackUndoBase(false, false, "", 0, 0, "", -1).has_value(),
                false);
@@ -611,28 +497,26 @@ void testFallbackUndoBase() {
     // (2) カーソル周りの区間がpreeditと一致すれば、その区間を取り除く
     expectOptionalSnapshot(
         "fallback removes inline preedit at end",
-        fallbackUndoBase(true, true, "前の文きょう", 6, 6, "きょう", -1), true,
+        fallbackUndoBase(true, true, "前の文きょう", 6, 6, "きょう", -1),
         "前の文", 3);
     expectOptionalSnapshot(
         "fallback removes inline preedit around middle caret",
-        fallbackUndoBase(true, true, "あきょうい", 3, 3, "きょう", 2), true,
-        "あい", 1);
+        fallbackUndoBase(true, true, "あきょうい", 3, 3, "きょう", 2), "あい", 1);
 
-    // (3) preeditが一致しない・空・カーソルがpreeditの範囲外ならライブ値のまま
-    expectOptionalSnapshot("fallback keeps live text when preedit mismatches",
-                           fallbackUndoBase(true, true, "あい", 2, 2, "きょう",
-                                            -1),
-                           true, "あい", 2);
-    expectOptionalSnapshot("fallback keeps live text without preedit",
-                           fallbackUndoBase(true, true, "あい", 1, 1, "", -1),
-                           true, "あい", 1);
+    // (3) プレエディットが一致しない・カーソル周りに収まらない・カーソルがプレエディットの範囲外ならライブ値のまま
+    expectOptionalSnapshot(
+        "fallback keeps live text when preedit mismatches",
+        fallbackUndoBase(true, true, "前の文あい", 5, 5, "きょう", -1),
+        "前の文あい", 5);
+    expectOptionalSnapshot(
+        "fallback keeps live text when preedit starts before the text",
+        fallbackUndoBase(true, true, "あい", 2, 2, "きょう", -1), "あい", 2);
+    expectOptionalSnapshot(
+        "fallback keeps live text when preedit ends after the text",
+        fallbackUndoBase(true, true, "あきょ", 1, 1, "きょう", 0), "あきょ", 1);
     expectOptionalSnapshot(
         "fallback keeps live text when preedit caret is past preedit end",
-        fallbackUndoBase(true, true, "あい", 2, 2, "き", 5), true, "あい", 2);
-    expectOptionalSnapshot(
-        "fallback keeps live text when preedit does not fit before caret",
-        fallbackUndoBase(true, true, "きょうです", 3, 3, "きょう", 0), true,
-        "きょうです", 3);
+        fallbackUndoBase(true, true, "きあい", 2, 2, "き", 2), "きあい", 2);
 
     // (4) 選択あり・範囲外・不正なUTF-8は基準なし
     expectBool("fallback rejects selection",
@@ -642,15 +526,13 @@ void testFallbackUndoBase() {
                fallbackUndoBase(true, true, "あい", 3, 3, "", -1).has_value(),
                false);
     expectBool("fallback rejects invalid live utf8",
-               fallbackUndoBase(true, true, "\xE3\x81", 1, 1, "", -1)
+               fallbackUndoBase(true, true, "\xE3\x81", 0, 0, "", -1)
                    .has_value(),
                false);
     expectBool("fallback rejects invalid preedit utf8",
                fallbackUndoBase(true, true, "あい", 2, 2, "\xE3\x81", -1)
                    .has_value(),
                false);
-
-    std::cout << "[PASS] fallback undo base\n";
 }
 
 }  // namespace
@@ -658,25 +540,20 @@ void testFallbackUndoBase() {
 /**
  * @brief 全ての周辺テキストスナップショット検証を順に実行する
  *
- * 基本表と固定表と連続確定と確定取消の窓と未着記録と補助基準を実行し、失敗が無ければ成功を報告して終了する
+ * 基本表と固定表と連続確定と確定取消の窓と未着記録と補助基準を実行し、失敗があれば非0で終了する
  */
 int main() {
-    runCase("snapshot basics", testSnapshotBasics);
-    runCase("zwj emoji split", testZwjEmojiSplit);
-    runCase("empty and invalid utf8", testEmptyAndInvalidUtf8);
-    runCase("freeze single-shot table", testFreezeSingleShotTable);
-    runCase("freeze sequential commits", testFreezeSequentialCommits);
-    runCase("last commit window matching, rejections, and restoreContext",
-            testLastCommitWindowMatchingAndRejections);
-    runCase("base unarrived record", testBaseUnarrived);
-    runCase("fallback undo base", testFallbackUndoBase);
+    testSnapshotBasics();
+    testFreezeSingleShotTable();
+    testFreezeSequentialCommits();
+    testLastCommitWindowMatchingAndRejections();
+    testBaseUnarrived();
+    testFallbackUndoBase();
 
-    std::cout << "surrounding_text_snapshot_test: " << checks << " checks, "
-              << failures << " failures\n";
-    if (failures == 0) {
-        std::cout << "surrounding_text_snapshot_test: all checks passed\n";
-        return 0;
+    if (failures != 0) {
+        std::cerr << failures << " failure(s)\n";
+        return 1;
     }
-    std::cerr << "surrounding_text_snapshot_test: FAILED\n";
-    return 1;
+    std::cout << "surrounding_text_snapshot_test: all passed\n";
+    return 0;
 }

@@ -92,12 +92,6 @@ class SerialTaskExecutor {
     bool onWorkerThread() const;
 
     /**
-     * @brief 未実行タスクの数を返す
-     * @return キューで待機中のタスク数
-     */
-    size_t pendingCount() const;
-
-    /**
      * @brief 現在実行可能な投入済みタスクが終わるまで待つ
      *
      * 期限前の遅延タスクは待たない

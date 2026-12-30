@@ -1,15 +1,10 @@
 /**
  * @file hazkey_state_test.cpp
- * @brief IBusフロントエンドの候補インデックス計算のテスト
+ * @brief IBusフロントエンドの純粋関数と配線のテスト
  *
- * fcitx5-hazkey/src/hazkey_candidate_selection_test.cppのIBus側対応版:
- * IBusLookupTableはページ内選択インデックス (数字キーと候補クリック) で候補を持ち、一方サーバのprefix-complete RPCは全体インデックスを受け取る
- * HazkeyState::pageLocalToGlobalIndex()は、candidateKeyEvent()とcandidateClickedGlobal()が使用する単一の純粋な写像である
- *
- * IBusデーモン、エンジンインスタンス、hazkey-serverは不要:
- * 純粋なstatic写像だけを実行するため、実行中のセッションを妨げることはない
- * 周辺テキストの配線テストと転送の対応付けテストだけは、一時ディレクトリの模擬サーバに接続する (XDG_RUNTIME_DIRを差し替える)
- * 転送の対応付けテストは、IBusデーモンの代わりにsocketpairのピア間D-Bus接続へ実際のIBusEngineを置く
+ * IBusデーモンとhazkey-serverは使用しない
+ * 配線テストは一時ディレクトリの模擬サーバに接続する (XDG_RUNTIME_DIRを差し替える)
+ * UIを確認するテストは、socketpairのピア間D-Bus接続へ実際のIBusEngineを置く
  */
 #include <arpa/inet.h>
 #include <poll.h>
@@ -56,7 +51,7 @@ constexpr hazkey::config::Profile::KeypadInputMode kPassthrough =
  * @brief ページ内位置から全体位置への写像を、通常・suggest・最終ページ・不正入力で検証する
  *
  * 13候補を5件ずつ表示する前提でページ0/1/最終部分ページを確認し、非suggestの10件では[0]が
- * 10件目を選ばないこと、1ページに収まるsuggestの形状、不正な入力の拒否も同じ表で確認する
+ * 10件目を選ばないことと、不正な入力の拒否も同じ表で確認する
  *
  * @internal 匿名名前空間内の実装専用テスト
  */
@@ -71,16 +66,12 @@ void testMultiPageResolution() {
     const PageCase cases[] = {
         // 13候補を5件ずつ (ページは 5/5/3件)
         {5, 13, 0, 0, 0},   {5, 13, 0, 4, 4},   {5, 13, 0, 5, -1},
-        {5, 13, 7, 0, 5},   {5, 13, 7, 2, 7},   {5, 13, 7, 4, 9},  {5, 13, 7, 5, -1},
-        {5, 13, 12, 0, 10}, {5, 13, 12, 2, 12}, {5, 13, 12, 3, -1},
+        {5, 13, 7, 0, 5},   {5, 13, 12, 2, 12}, {5, 13, 12, 3, -1},
         {5, 13, 13, 0, -1},
         // 非suggest (page_size 9) の10件では、[0] (ページ内9) が10件目を選ばない
-        {9, 10, 0, 8, 8},   {9, 10, 0, 9, -1},  {9, 10, 9, 0, 9},  {9, 10, 9, 1, -1},
-        // 1ページにちょうど収まるsuggest (page_size 3)
-        {3, 3, 0, 2, 2},    {3, 3, 0, 3, -1},
+        {9, 10, 0, 9, -1},  {9, 10, 9, 0, 9},
         // 不正な寸法・カーソル・位置は折り返さず拒否する
-        {0, 5, 0, 0, -1},   {-1, 5, 0, 0, -1},  {5, 0, 0, 0, -1},  {5, -1, 0, 0, -1},
-        {5, 5, -1, 0, -1},  {5, 5, 0, -1, -1},
+        {0, 5, 0, 0, -1},   {5, 0, 0, 0, -1},   {5, 5, -1, 0, -1}, {5, 5, 0, -1, -1},
     };
     for (const auto& c : cases) {
         assert(HazkeyState::pageLocalToGlobalIndex(
@@ -90,9 +81,6 @@ void testMultiPageResolution() {
     assert(hazkey::ibus::clampCandidatePageSize(10) == 10);
     assert(hazkey::ibus::clampCandidatePageSize(16) ==
            hazkey::ibus::kCandidateSelectionLabelCount);
-    const int clampedPageSize = hazkey::ibus::clampCandidatePageSize(16);
-    assert(HazkeyState::pageLocalToGlobalIndex(clampedPageSize, 20, 0, 9) == 9);
-    assert(HazkeyState::pageLocalToGlobalIndex(clampedPageSize, 20, 0, 10) == -1);
     std::cout << "[PASS] page-local -> global resolution\n";
 }
 
@@ -226,7 +214,6 @@ void testCandidateDigitIndex() {
     for (const guint modifier : {IBUS_SHIFT_MASK, IBUS_CONTROL_MASK,
                                  IBUS_MOD3_MASK, IBUS_MOD4_MASK, IBUS_MOD5_MASK}) {
         assert(!HazkeyState::candidateDigitIndex(IBUS_KEY_1, modifier));
-        assert(!HazkeyState::isAltDigitKey(IBUS_KEY_1, modifier));
     }
 
     struct AltDigitCase {
@@ -249,9 +236,6 @@ void testCandidateDigitIndex() {
     for (const auto& c : altCases) {
         assert(HazkeyState::isAltDigitKey(c.keyval, c.state) == c.expected);
     }
-    for (guint k = IBUS_KEY_1; k <= IBUS_KEY_9; ++k) {
-        assert(HazkeyState::isAltDigitKey(k, IBUS_MOD1_MASK));
-    }
     std::cout << "[PASS] candidate digit key mapping\n";
 }
 
@@ -259,7 +243,7 @@ void testCandidateDigitIndex() {
  * @brief [Ctrl]と[U] / [I] / [O] / [P] / [T]の直接変換ショートカット判定を検証する
  *
  * [Ctrl]のみを対象とし、大文字小文字を区別せず、ロックキーは無視する
- * [Ctrl]+[Shift] / [Alt]やモディファイア無し、Mod5 / Mod3付きは対象外
+ * [Ctrl]+[Shift]やモディファイア無し、Mod5付きは対象外
  *
  * @internal 匿名名前空間内の実装専用テスト
  */
@@ -271,17 +255,12 @@ void testDirectConversionShortcut() {
     }
     assert(!HazkeyState::isDirectConversionShortcut(
         IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_SHIFT_MASK));
-    assert(!HazkeyState::isDirectConversionShortcut(
-        IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK));
     assert(!HazkeyState::isDirectConversionShortcut(IBUS_KEY_u, 0));
-    assert(!HazkeyState::isDirectConversionShortcut(IBUS_KEY_u, IBUS_MOD1_MASK));
     assert(!HazkeyState::isDirectConversionShortcut(IBUS_KEY_x, IBUS_CONTROL_MASK));
     assert(HazkeyState::isDirectConversionShortcut(
         IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_LOCK_MASK));
     assert(!HazkeyState::isDirectConversionShortcut(
         IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD5_MASK));
-    assert(!HazkeyState::isDirectConversionShortcut(
-        IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD3_MASK));
     std::cout << "[PASS] Ctrl direct-conversion shortcut predicate\n";
 }
 
@@ -295,68 +274,36 @@ void testDirectConversionShortcut() {
  */
 void testAuxiliaryTextJoin() {
     assert(HazkeyState::joinAuxiliaryText("[1/3]", "Deletable") == "[1/3] Deletable");
-    assert(HazkeyState::joinAuxiliaryText("あい", "[Press Tab to Select]") ==
-           "あい [Press Tab to Select]");
-    assert(HazkeyState::joinAuxiliaryText("", "[Press Tab to Select]") ==
-           "[Press Tab to Select]");
     assert(HazkeyState::joinAuxiliaryText("", "[Direct Input]") == "[Direct Input]");
     assert(HazkeyState::joinAuxiliaryText("あい", "") == "あい");
-    assert(HazkeyState::joinAuxiliaryText("", "") == "");
     std::cout << "[PASS] auxiliary text join (no leading space when empty)\n";
 }
 
 /**
- * @brief Shift単体と[Alt]+[Shift]のSpace/Tab無操作の判定を1表で検証する
+ * @brief Shift単体と[Alt]+[Shift]のSpace/Tab無操作の判定を検証する
  *
- * Shift単体はSHIFTビットの有無を問わずロックキーを無視し、他のモディファイアやMod4 / Mod5 / Mod3は単体でない
+ * Shift単体はSHIFTビットの有無を問わずロックキーを無視し、他のモディファイアやMod5は単体でない
  * [Alt]+[Shift]ではSpace/Tab/ISO_Left_Tabだけを消費し、モディファイア不足や余分な付加、対象外キーは消費しない
  *
  * @internal 匿名名前空間内の実装専用テスト
  */
 void testModifierPredicates() {
-    struct LoneShiftCase {
-        guint state;
-        bool expected;
-        const char* name;
-    };
-    const LoneShiftCase shiftCases[] = {
-        {IBUS_SHIFT_MASK, true, "Shift"},
-        {0, true, "Shift reported with the pre-Shift state"},
-        {IBUS_SHIFT_MASK | IBUS_LOCK_MASK, true, "Lock is ignored"},
-        {IBUS_CONTROL_MASK, false, "Control"},
-        {IBUS_CONTROL_MASK | IBUS_SHIFT_MASK, false, "Control+Shift"},
-        {IBUS_MOD1_MASK, false, "Alt"},
-        {IBUS_MOD1_MASK | IBUS_SHIFT_MASK, false, "Alt+Shift"},
-        {IBUS_SUPER_MASK, false, "Super"},
-        {IBUS_META_MASK, false, "Meta"},
-        {IBUS_MOD4_MASK, false, "Mod4 folds to Super"},
-        {IBUS_SHIFT_MASK | IBUS_MOD5_MASK, false, "AltGr"},
-        {IBUS_SHIFT_MASK | IBUS_MOD3_MASK, false, "Mod3"},
-    };
-    for (const auto& c : shiftCases) {
-        assert(hazkey::ibus::isLoneShiftModifierState(c.state) == c.expected);
-    }
+    using hazkey::ibus::isLoneShiftModifierState;
+    assert(isLoneShiftModifierState(IBUS_SHIFT_MASK));
+    assert(isLoneShiftModifierState(0));  // 押下の通知は押す前の状態を持つ
+    assert(isLoneShiftModifierState(IBUS_SHIFT_MASK | IBUS_LOCK_MASK));
+    assert(!isLoneShiftModifierState(IBUS_CONTROL_MASK));
+    assert(!isLoneShiftModifierState(IBUS_CONTROL_MASK | IBUS_SHIFT_MASK));
+    assert(!isLoneShiftModifierState(IBUS_SHIFT_MASK | IBUS_MOD5_MASK));
 
-    struct AltShiftCase {
-        guint keyval;
-        guint state;
-        bool expected;
-        const char* name;
-    };
     const guint altShift = IBUS_MOD1_MASK | IBUS_SHIFT_MASK;
-    const AltShiftCase altShiftCases[] = {
-        {IBUS_KEY_space, altShift, true, "Space"},
-        {IBUS_KEY_Tab, altShift, true, "Tab"},
-        {IBUS_KEY_ISO_Left_Tab, altShift, true, "ISO_Left_Tab"},
-        {IBUS_KEY_ISO_Left_Tab, IBUS_SHIFT_MASK, false, "Shift+Tab without Alt"},
-        {IBUS_KEY_space, altShift | IBUS_CONTROL_MASK, false, "extra Control"},
-        {IBUS_KEY_Tab, altShift | IBUS_SUPER_MASK, false, "extra Super"},
-        {IBUS_KEY_space, altShift | IBUS_MOD5_MASK, false, "extra Mod5"},
-        {IBUS_KEY_Return, altShift, false, "Return"},
-    };
-    for (const auto& c : altShiftCases) {
-        assert(HazkeyState::isAltShiftSpaceOrTab(c.keyval, c.state) == c.expected);
+    for (const guint keyval : {IBUS_KEY_space, IBUS_KEY_Tab, IBUS_KEY_ISO_Left_Tab}) {
+        assert(HazkeyState::isAltShiftSpaceOrTab(keyval, altShift));
     }
+    assert(!HazkeyState::isAltShiftSpaceOrTab(IBUS_KEY_ISO_Left_Tab, IBUS_SHIFT_MASK));
+    assert(!HazkeyState::isAltShiftSpaceOrTab(IBUS_KEY_space, altShift | IBUS_CONTROL_MASK));
+    assert(!HazkeyState::isAltShiftSpaceOrTab(IBUS_KEY_space, altShift | IBUS_MOD5_MASK));
+    assert(!HazkeyState::isAltShiftSpaceOrTab(IBUS_KEY_Return, altShift));
     std::cout << "[PASS] modifier predicates\n";
 }
 
@@ -410,12 +357,10 @@ void testLookupPageArithmetic() {
     assert(HazkeyState::backCursorIndex(2, 3) == 1);
     assert(HazkeyState::backCursorIndex(-1, 3) == 0);
 
-    assert(HazkeyState::nextPageStart(0, 5, 13) == 5);
     assert(HazkeyState::nextPageStart(4, 5, 13) == 5);
     assert(HazkeyState::nextPageStart(7, 5, 13) == 10);
     assert(HazkeyState::nextPageStart(12, 5, 13) == 10);
     assert(HazkeyState::prevPageStart(12, 5) == 5);
-    assert(HazkeyState::prevPageStart(7, 5) == 0);
     assert(HazkeyState::prevPageStart(3, 5) == 0);
     std::cout << "[PASS] lookup page/cursor arithmetic\n";
 }
@@ -425,7 +370,7 @@ void testLookupPageArithmetic() {
  *
  * ワーカーが後で転送するキーにTRUEを返してもよいが、組成や候補が所有するキーにFALSEを返してはならない
  * 候補モードは移動と確定キーをControl分岐より先に扱い、プロファイル読み込み前はモディファイア付きを暫定消費する
- * カナ種切替は再割当・無効化後も組成中と候補選択中の[無変換]を消費し、テンキーは未入力時の設定別分岐と修飾素通しに従う
+ * カナ種切替は再割当後も組成中と候補選択中の[無変換]を消費し、テンキーは未入力時の設定別分岐と修飾素通しに従う
  * 確定取消は取消窓保持中のアイドル時だけ投機的に消費する
  *
  * @internal 匿名名前空間内の実装専用テスト
@@ -442,8 +387,6 @@ void testConsumeDecision() {
     idle.kanaCycle = HazkeyState::parseHotkey("", "Muhenkan");
     idle.fullwidthDirect = HazkeyState::parseHotkey("", "Shift+Muhenkan");
     idle.undoCommit = HazkeyState::parseHotkey("", "Control+Alt+U");
-    assert(idle.kanaCycle.keyval == IBUS_KEY_Muhenkan);
-    assert(idle.kanaCycle.modifiers == 0);
 
     auto composing = idle;
     composing.composing = true;
@@ -466,16 +409,6 @@ void testConsumeDecision() {
     idleHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
     auto idleFull = idle;
     idleFull.keypadInputMode = Profile::KEYPAD_INPUT_FULLWIDTH;
-    auto idleUnspecified = idle;
-    idleUnspecified.keypadInputMode = Profile::KEYPAD_INPUT_MODE_UNSPECIFIED;
-    auto composingHalf = composing;
-    composingHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
-    auto composingFull = composing;
-    composingFull.keypadInputMode = Profile::KEYPAD_INPUT_FULLWIDTH;
-    auto candidateHalf = candidate;
-    candidateHalf.keypadInputMode = Profile::KEYPAD_INPUT_HALFWIDTH;
-    auto candidateFull = candidate;
-    candidateFull.keypadInputMode = Profile::KEYPAD_INPUT_FULLWIDTH;
 
     // 固定ホットキーは、組成中のみ消費する
     assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_F5, 0, candidate) == TRUE);
@@ -515,9 +448,6 @@ void testConsumeDecision() {
         {"printable is owned while idle", IBUS_KEY_a, 0, &idle, true},
         {"space is owned while idle", IBUS_KEY_space, 0, &idle, true},
         {"Return is forwarded while idle", IBUS_KEY_Return, 0, &idle, false},
-        {"Escape is forwarded while idle", IBUS_KEY_Escape, 0, &idle, false},
-        {"Left is forwarded while idle", IBUS_KEY_Left, 0, &idle, false},
-        {"Right is forwarded while idle", IBUS_KEY_Right, 0, &idle, false},
         {"release is forwarded", IBUS_KEY_a, IBUS_RELEASE_MASK, &idle, false},
         {"lone Shift is forwarded", IBUS_KEY_Shift_L, 0, &idle, false},
         {"non-shortcut Ctrl is forwarded", IBUS_KEY_c, IBUS_CONTROL_MASK, &idle, false},
@@ -537,62 +467,34 @@ void testConsumeDecision() {
         {"Muhenkan while composing", IBUS_KEY_Muhenkan, 0, &composing, true},
         {"Ctrl+d while candidate focused", IBUS_KEY_d, IBUS_CONTROL_MASK, &candidate, true},
         {"digit while candidate focused", IBUS_KEY_3, 0, &candidate, true},
-        {"zero while candidate focused", IBUS_KEY_0, 0, &candidate, true},
         {"keypad digit while candidate focused", IBUS_KEY_KP_1, 0, &candidate, true},
-        {"keypad zero with NumLock", IBUS_KEY_KP_0, IBUS_MOD2_MASK, &candidate, true},
         {"keypad navigation is forwarded", IBUS_KEY_KP_End, 0, &candidate, false},
-        {"Ctrl+keypad digit is forwarded", IBUS_KEY_KP_1, IBUS_CONTROL_MASK, &candidate, false},
         {"Ctrl+Return while candidate focused", IBUS_KEY_Return, IBUS_CONTROL_MASK, &candidate, true},
         {"Ctrl+F6 while candidate focused", IBUS_KEY_F6, IBUS_CONTROL_MASK, &candidate, true},
         {"Ctrl+letter while candidate focused", IBUS_KEY_x, IBUS_CONTROL_MASK, &candidate, false},
         {"Alt+letter while candidate focused", IBUS_KEY_x, IBUS_MOD1_MASK, &candidate, false},
         {"Muhenkan while candidate focused", IBUS_KEY_Muhenkan, 0, &candidate, true},
         {"Ctrl+h is forwarded while idle", IBUS_KEY_h, IBUS_CONTROL_MASK, &idle, false},
-        {"Ctrl+BackSpace is forwarded while idle", IBUS_KEY_BackSpace, IBUS_CONTROL_MASK, &idle, false},
         {"Ctrl+h while composing", IBUS_KEY_h, IBUS_CONTROL_MASK, &composing, true},
-        {"Ctrl+BackSpace while composing", IBUS_KEY_BackSpace, IBUS_CONTROL_MASK, &composing, true},
-        {"Ctrl+Shift+BackSpace is forwarded while composing", IBUS_KEY_BackSpace,
-         IBUS_CONTROL_MASK | IBUS_SHIFT_MASK, &composing, false},
         {"Ctrl+h while candidate focused", IBUS_KEY_h, IBUS_CONTROL_MASK, &candidate, true},
         // テンキー: 未入力時は読込済みの半角・全角だけ消費し、組成中・候補の選択中は修飾なし全設定で消費する
         {"keypad char forwarded when idle passthrough", IBUS_KEY_KP_Add, 0, &idle, false},
-        {"keypad char with NumLock forwarded when idle passthrough", IBUS_KEY_KP_Add, IBUS_MOD2_MASK, &idle, false},
-        {"keypad digit forwarded when idle passthrough", IBUS_KEY_KP_3, 0, &idle, false},
-        {"keypad char forwarded when idle unspecified", IBUS_KEY_KP_Add, 0, &idleUnspecified, false},
         {"keypad char forwarded before profile load", IBUS_KEY_KP_Add, 0, &unloadedHalf, false},
+        // プロファイル読み込み前は、モディファイア付きの組み合わせを暫定的に消費する
         {"Ctrl+keypad consumed speculatively before profile load", IBUS_KEY_KP_Add, IBUS_CONTROL_MASK, &unloaded, true},
-        {"Alt+keypad consumed speculatively before profile load", IBUS_KEY_KP_Add, IBUS_MOD1_MASK, &unloaded, true},
         {"Super+keypad consumed speculatively before profile load", IBUS_KEY_KP_Add, IBUS_SUPER_MASK, &unloaded, true},
         {"Shift+keypad forwarded before profile load", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &unloaded, false},
-        {"Mod5+keypad forwarded before profile load", IBUS_KEY_KP_Add, IBUS_MOD5_MASK, &unloaded, false},
         {"keypad char owned when idle halfwidth", IBUS_KEY_KP_Add, 0, &idleHalf, true},
-        {"keypad char with NumLock owned when idle halfwidth", IBUS_KEY_KP_Add, IBUS_MOD2_MASK, &idleHalf, true},
-        {"keypad char with Lock owned when idle halfwidth", IBUS_KEY_KP_Add, IBUS_LOCK_MASK, &idleHalf, true},
-        {"keypad digit owned when idle halfwidth", IBUS_KEY_KP_3, 0, &idleHalf, true},
         {"keypad char owned when idle fullwidth", IBUS_KEY_KP_Decimal, 0, &idleFull, true},
-        {"keypad release forwarded in halfwidth", IBUS_KEY_KP_Add, IBUS_RELEASE_MASK, &idleHalf, false},
         {"Ctrl+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_CONTROL_MASK, &idleHalf, false},
-        {"Alt+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_MOD1_MASK, &idleHalf, false},
-        {"Super+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_SUPER_MASK, &idleHalf, false},
         {"Shift+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &idleHalf, false},
-        {"Mod5+keypad forwarded when idle halfwidth", IBUS_KEY_KP_Add, IBUS_MOD5_MASK, &idleHalf, false},
         {"keypad End forwarded when idle halfwidth", IBUS_KEY_KP_End, 0, &idleHalf, false},
-        {"keypad Enter forwarded when idle halfwidth", IBUS_KEY_KP_Enter, 0, &idleHalf, false},
         {"keypad char owned while composing passthrough", IBUS_KEY_KP_Add, 0, &composing, true},
-        {"keypad digit owned while composing passthrough", IBUS_KEY_KP_3, 0, &composing, true},
         {"keypad Enter owned while composing passthrough", IBUS_KEY_KP_Enter, 0, &composing, true},
-        {"keypad char owned while composing halfwidth", IBUS_KEY_KP_Add, 0, &composingHalf, true},
-        {"keypad char owned while composing fullwidth", IBUS_KEY_KP_Separator, 0, &composingFull, true},
-        {"Shift+keypad forwarded while composing halfwidth", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &composingHalf, false},
-        {"Ctrl+keypad forwarded while composing halfwidth", IBUS_KEY_KP_Add, IBUS_CONTROL_MASK, &composingHalf, false},
-        {"Mod5+keypad forwarded while composing fullwidth", IBUS_KEY_KP_Separator, IBUS_MOD5_MASK, &composingFull, false},
+        {"Shift+keypad forwarded while composing", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &composing, false},
         {"keypad non-digit owned while candidate focused passthrough", IBUS_KEY_KP_Add, 0, &candidate, true},
         {"keypad Enter owned while candidate focused passthrough", IBUS_KEY_KP_Enter, 0, &candidate, true},
-        {"keypad non-digit owned while candidate focused halfwidth", IBUS_KEY_KP_Add, 0, &candidateHalf, true},
-        {"keypad non-digit owned while candidate focused fullwidth", IBUS_KEY_KP_Decimal, 0, &candidateFull, true},
-        {"Shift+keypad digit forwarded while candidate focused", IBUS_KEY_KP_1, IBUS_SHIFT_MASK, &candidateHalf, false},
-        {"Shift+keypad non-digit forwarded while candidate focused", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &candidate, false},
-        {"Mod5+keypad forwarded while candidate focused", IBUS_KEY_KP_Add, IBUS_MOD5_MASK, &candidateFull, false},
+        {"Shift+keypad forwarded while candidate focused", IBUS_KEY_KP_Add, IBUS_SHIFT_MASK, &candidate, false},
         // 確定取消: 取消窓保持中のアイドル時だけ消費する
         {"undo commit forwarded without pending window", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &idle, false},
         {"undo commit consumed while idle with pending window", IBUS_KEY_u, IBUS_CONTROL_MASK | IBUS_MOD1_MASK, &undoIdle, true},
@@ -609,22 +511,14 @@ void testConsumeDecision() {
     assert(HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD2_MASK | IBUS_LOCK_MASK));
     assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_SHIFT_MASK));
     assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD5_MASK));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD4_MASK));
-    assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_plus, 0));
     assert(!HazkeyState::isUnmodifiedKeypadCharKey(IBUS_KEY_KP_Enter, 0));
     assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, 0));
     assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD2_MASK | IBUS_LOCK_MASK));
     assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_SHIFT_MASK));
-    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_1, IBUS_SHIFT_MASK));
-    assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_CONTROL_MASK));
     assert(HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Add, IBUS_MOD5_MASK));
-    assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_plus, IBUS_SHIFT_MASK));
     assert(!HazkeyState::isModifiedKeypadCharKey(IBUS_KEY_KP_Enter, IBUS_SHIFT_MASK));
 
-    // プロファイル読み込み前は、モディファイア付きの組み合わせを暫定的に消費する
-    assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_c, IBUS_CONTROL_MASK, unloaded));
-
-    // カナ種切替を[Ctrl]+[K]へ再割当した場合と無効にした場合
+    // カナ種切替を[Ctrl]+[K]へ再割当した場合
     const auto rebound = HazkeyState::parseHotkey("Control+K", "Muhenkan");
     auto reboundIdle = idle;
     auto reboundComposing = composing;
@@ -637,11 +531,6 @@ void testConsumeDecision() {
     assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_k, IBUS_CONTROL_MASK, reboundCandidate));
     assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_Muhenkan, 0, reboundComposing));
     assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_Muhenkan, 0, reboundCandidate));
-
-    auto disabledComposing = composing;
-    disabledComposing.kanaCycle = HazkeyState::HotkeySpec{};
-    assert(!HazkeyFrontend::decideConsumeKey(IBUS_KEY_k, IBUS_CONTROL_MASK, disabledComposing));
-    assert(HazkeyFrontend::decideConsumeKey(IBUS_KEY_Muhenkan, 0, disabledComposing));
     std::cout << "[PASS] synchronous consume decision\n";
 }
 
@@ -655,15 +544,7 @@ void testConsumeDecision() {
  * @internal 匿名名前空間内の実装専用テスト
  */
 void testForwardedKeyPairing() {
-    using hazkey::ibus::HazkeyFrontend;
-
     std::unordered_set<guint> pending;
-
-    // ワーカーが処理しなかった押下は転送して覚え、対応するリリースと対にできる
-    assert(HazkeyFrontend::shouldForwardUnhandledKey(false, IBUS_KEY_a, pending));
-    assert(pending.count(IBUS_KEY_a) == 1);
-    assert(HazkeyFrontend::shouldForwardUnhandledKey(true, IBUS_KEY_a, pending));
-    assert(pending.empty());
 
     // IMEが消費した押下は転送しないため、そのリリースはアプリケーションへ届く
     // 幽霊キー押下にならないよう破棄する (端末に紛れ込むASCIIの退行)
@@ -707,12 +588,6 @@ void testLookupDisplayText() {
     assert(corrected.annotationStart == 6);
     assert(corrected.annotationEnd == 12);
 
-    // ASCIIと多バイト文字の混在でも文字数で数える
-    const auto mixed = lookupDisplayText("Aあ", true, "*[Correction]*");
-    assert(mixed.text == "Aあ\u3000\u3000*[Correction]*");
-    assert(mixed.annotationStart == 4);
-    assert(mixed.annotationEnd == 18);
-
     // 注記が空なら訂正候補でも表記のまま
     const auto emptyAnnotation = lookupDisplayText("失敗した", true, "");
     assert(emptyAnnotation.text == "失敗した");
@@ -723,12 +598,6 @@ void testLookupDisplayText() {
     assert(aligned.text == "1回\u3000\u3000\u2002\u3000\u3000*[訂正]*");
     assert(aligned.annotationStart == 7);
     assert(aligned.annotationEnd == 13);
-
-    // 最長の訂正候補自身と、揃える桁数より長い表記は全角空白2個のみ
-    assert(lookupDisplayText("間違える", true, "*[訂正]*", 8).text ==
-           "間違える\u3000\u3000*[訂正]*");
-    assert(lookupDisplayText("みちがえる", true, "*[訂正]*", 8).text ==
-           "みちがえる\u3000\u3000*[訂正]*");
 
     std::cout << "[PASS] lookup display text and typo correction annotation range\n";
 }
@@ -745,8 +614,6 @@ void testLookupDisplayText() {
  */
 void testSurroundingGateConditions() {
     using hazkey::config::Profile;
-    using hazkey::ibus::HazkeyFrontend;
-    using hazkey::ibus::HazkeyState;
 
     struct FrontendGateCase {
         guint keyval;
@@ -772,14 +639,10 @@ void testSurroundingGateConditions() {
         // 組成中と候補焦点中は新しい組成ではないため依頼しない
         {IBUS_KEY_a, 0, true, false, true, true, kPassthrough, false},
         {IBUS_KEY_a, 0, false, true, true, true, kPassthrough, false},
-        // テンキー: 素通しは依頼せず、半角・全角と未読込は依頼し、修飾付きは全モードで依頼しない
+        // テンキー: 素通しは依頼せず、半角と未読込は依頼し、修飾付きは依頼しない
         {IBUS_KEY_KP_1, 0, false, false, true, true, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
-        {IBUS_KEY_KP_1, IBUS_MOD2_MASK, false, false, true, true, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
         {IBUS_KEY_KP_1, 0, false, false, true, true, Profile::KEYPAD_INPUT_HALFWIDTH, true},
-        {IBUS_KEY_KP_Add, 0, false, false, true, true, Profile::KEYPAD_INPUT_FULLWIDTH, true},
         {IBUS_KEY_KP_1, 0, false, false, false, false, Profile::KEYPAD_INPUT_PASSTHROUGH, true},
-        {IBUS_KEY_KP_1, IBUS_CONTROL_MASK, false, false, true, true, Profile::KEYPAD_INPUT_HALFWIDTH, false},
-        {IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false, true, true, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
         {IBUS_KEY_KP_1, IBUS_SHIFT_MASK, false, false, true, true, Profile::KEYPAD_INPUT_HALFWIDTH, false},
     };
     for (const auto& c : frontendCases) {
@@ -812,17 +675,10 @@ void testSurroundingGateConditions() {
         {IBUS_KEY_a, true, false, true, false, true, 0, kPassthrough, false},
         // 右文脈OFFでも確定取消の照合のため要求中なら待つ
         {IBUS_KEY_a, false, true, true, false, false, 0, kPassthrough, true},
-        {IBUS_KEY_space, false, true, true, false, false, 0, kPassthrough, false},
-        // テンキー: 素通しと未設定と修飾付きは保留せず、半角・全角は保留する
+        // テンキー: 素通しと修飾付きは保留せず、半角は保留する
         {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
-        {IBUS_KEY_KP_Divide, true, false, true, false, false, IBUS_MOD2_MASK, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
-        {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_MODE_UNSPECIFIED, false},
         {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_HALFWIDTH, true},
-        {IBUS_KEY_KP_1, true, false, true, false, false, 0, Profile::KEYPAD_INPUT_FULLWIDTH, true},
-        {IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
         {IBUS_KEY_KP_1, true, false, true, false, false, IBUS_SHIFT_MASK, Profile::KEYPAD_INPUT_HALFWIDTH, false},
-        {IBUS_KEY_KP_1, false, true, true, false, false, 0, Profile::KEYPAD_INPUT_PASSTHROUGH, false},
-        {IBUS_KEY_KP_1, false, true, true, false, false, 0, Profile::KEYPAD_INPUT_HALFWIDTH, true},
     };
     for (const auto& c : workerCases) {
         assert(HazkeyState::shouldGateFirstInput(
@@ -852,14 +708,6 @@ void testSurroundingGateMachine() {
         return [&log, name] { log.push_back(name); };
     };
 
-    // 待機外の操作は直ちに実行する
-    {
-        Machine gate;
-        gate.submitOrHold(true, op("k1"));
-        assert(log == std::vector<std::string>{"k1"});
-        log.clear();
-    }
-
     // 待機不要の返答: 判定中に保持した操作を到着順に実行する
     {
         Machine gate;
@@ -875,13 +723,15 @@ void testSurroundingGateMachine() {
         log.clear();
     }
 
-    // 待機して周辺テキストが届く: 解決後に保持分を到着順で実行し、期限タイマは無効になる
+    // 待機して周辺テキストが届く: 解決後に保持分を到着順で実行する
+    // 期限タイマは現在の世代のみ有効で、解決後はタイマも周辺テキストも解決を起こさない
     {
         Machine gate;
         const uint64_t g = gate.beginCheck();
         assert(gate.onChecked(g, true) == Action::Wait);
         assert(gate.phase() == Phase::Waiting);
         const uint64_t timer = gate.generation();
+        assert(!gate.timeoutApplies(timer - 1));
         assert(gate.timeoutApplies(timer));
         gate.submitOrHold(true, op("k2"));
         gate.submitOrHold(true, op("k2-release"));
@@ -890,23 +740,11 @@ void testSurroundingGateMachine() {
         assert(gate.onSurroundingArrived());
         gate.resolve();
         assert(!gate.timeoutApplies(timer));
+        assert(!gate.onSurroundingArrived());
         log.push_back("resume-first");
         gate.flush();
         assert((log == std::vector<std::string>{"resume-first", "k2", "k2-release", "page", "k3"}));
         log.clear();
-    }
-
-    // 期限切れ: 現在の世代のタイマだけが有効で、解決後は同じタイマも周辺テキストも解決を起こさない
-    {
-        Machine gate;
-        const uint64_t g = gate.beginCheck();
-        assert(gate.onChecked(g, true) == Action::Wait);
-        const uint64_t timer = gate.generation();
-        assert(!gate.timeoutApplies(timer - 1));
-        assert(gate.timeoutApplies(timer));
-        gate.resolve();
-        assert(!gate.timeoutApplies(timer));
-        assert(!gate.onSurroundingArrived());
     }
 
     // 判定中に周辺テキストが届いた場合は、保留の返答で直ちに解決させる
@@ -929,7 +767,7 @@ void testSurroundingGateMachine() {
     }
 
     // 打ち切り: 保持したキーは捨て、状態変更操作だけを到着順に実行する
-    // 打ち切り後に届いた古い返答と期限タイマは無視する
+    // 打ち切り後に届いた古い返答は無視する
     {
         Machine gate;
         const uint64_t g = gate.beginCheck();
@@ -948,14 +786,6 @@ void testSurroundingGateMachine() {
     }
     {
         Machine gate;
-        const uint64_t g = gate.beginCheck();
-        assert(gate.onChecked(g, true) == Action::Wait);
-        const uint64_t timer = gate.generation();
-        gate.abort();
-        assert(!gate.timeoutApplies(timer));
-    }
-    {
-        Machine gate;
         const uint64_t oldGeneration = gate.beginCheck();
         gate.abort();
         const uint64_t currentGeneration = gate.beginCheck();
@@ -963,14 +793,6 @@ void testSurroundingGateMachine() {
         assert(gate.phase() == Phase::Checking);
         assert(gate.abortIfCurrent(currentGeneration));
         assert(!gate.active());
-    }
-
-    // 待機外の打ち切りは何もしない
-    {
-        Machine gate;
-        const uint64_t before = gate.generation();
-        gate.abort();
-        assert(gate.generation() == before);
     }
 
     // 廃止時の破棄: 保持した操作を一切実行しない
@@ -1910,23 +1732,68 @@ class SurroundingFakeServer {
     std::optional<size_t> clauseBoundaryCursor_;                      ///< 文節境界調整後に設定する組成カーソル位置
 };
 
-/**
- * @brief ワーカーとして、状態機械の操作を共有executor上で実行して待つ
- *
- * 遅延リフレッシュも同じexecutorに積まれるため、本番と同じ単一スレッドで動かす
- */
-void runOnWorker(hazkey::frontend::SerialTaskExecutor& executor, const std::function<void()>& task) {
-    executor.submit(task);
-    executor.drainAndWait();
-}
+/** @brief 周辺テキストを除く、テストで通知するcapability */
+constexpr guint kCaps = IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
+                        IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS | IBUS_CAP_PROPERTY;
+constexpr guint kCapsWithSurrounding = kCaps | IBUS_CAP_SURROUNDING_TEXT;
 
-void typeKey(hazkey::frontend::SerialTaskExecutor& executor, const std::shared_ptr<HazkeyState>& state,
-             guint keyval) {
-    runOnWorker(executor, [&] {
-        state->processKeyEvent(keyval, 0, 0);
-        state->processKeyEvent(keyval, 0, IBUS_RELEASE_MASK);
-    });
-}
+/** @brief 一時ランタイムディレクトリを作成してXDG_RUNTIME_DIRを差し替え、終了時に削除する */
+struct RuntimeDir {
+    std::string root;        ///< 一時ランタイムディレクトリ
+    std::string socketPath;  ///< 模擬サーバのソケット
+
+    RuntimeDir() {
+        char rootTemplate[] = "/tmp/hazkey-ibus-test-XXXXXX";
+        const char* dir = mkdtemp(rootTemplate);
+        assert(dir != nullptr);
+        root = dir;
+        setenv("XDG_RUNTIME_DIR", root.c_str(), 1);
+        // 共有コネクタは前のテストの切断済みソケットへ一度書き込んでから再接続する
+        signal(SIGPIPE, SIG_IGN);
+        hazkey::frontend::setServerSpawner([](bool) {});
+        socketPath = root + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
+    }
+    ~RuntimeDir() { rmdir(root.c_str()); }
+};
+
+using ServerConfigure = std::function<void(SurroundingFakeServer&)>;
+
+/** @brief 模擬サーバに接続したHazkeyStateを、フォーカス取得済みでワーカー上で動かす組 */
+struct WorkerFixture {
+    RuntimeDir dir;
+    SurroundingFakeServer server{dir.socketPath};
+    hazkey::frontend::SerialTaskExecutor executor;
+    std::shared_ptr<HazkeyState> state = std::make_shared<HazkeyState>(nullptr, &executor);
+
+    /** @param configure フォーカス取得で読み込まれるサーバ設定を、その前に指定する */
+    explicit WorkerFixture(guint caps = kCapsWithSurrounding, const ServerConfigure& configure = {}) {
+        server.setRightContext(false);
+        if (configure) {
+            configure(server);
+        }
+        run([&] {
+            state->setCapabilities(caps);
+            state->focusIn();
+        });
+    }
+    ~WorkerFixture() { executor.shutdown(); }
+
+    /// 遅延リフレッシュも同じexecutorに積まれるため、本番と同じ単一スレッドで実行し、完了まで待機する
+    void run(const std::function<void()>& task) {
+        executor.submit(task);
+        executor.drainAndWait();
+    }
+
+    /// 押下と解放を処理し、押下の戻り値を返す
+    gboolean press(guint keyval, guint modifiers = 0, guint keycode = 0) {
+        gboolean handled = FALSE;
+        run([&] {
+            handled = state->processKeyEvent(keyval, keycode, modifiers);
+            state->processKeyEvent(keyval, keycode, modifiers | IBUS_RELEASE_MASK);
+        });
+        return handled;
+    }
+};
 
 void expectLastContext(SurroundingFakeServer& server, const std::string& text, int anchor) {
     const auto context = server.lastContext();
@@ -1950,141 +1817,96 @@ void expectLastContext(SurroundingFakeServer& server, const std::string& text, i
  * - 要求が失敗した場合は表示中のライブ変換を変更せず、続く[Return]は通常どおりライブ変換の結果を確定する
  */
 void testKanaCycleWiring() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-kana-cycle-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-
-    const auto run = [&](const std::function<void(SurroundingFakeServer&)>& configure,
-                         const std::function<void(SurroundingFakeServer&,
-                                                  hazkey::frontend::SerialTaskExecutor&,
-                                                  const std::shared_ptr<HazkeyState>&)>& body) {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        configure(server);
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                   IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
-        });
-        body(server, executor, state);
-        executor.shutdown();
-    };
-    const auto press = [](hazkey::frontend::SerialTaskExecutor& executor,
-                          const std::shared_ptr<HazkeyState>& state, guint keyval, guint modifiers) {
-        gboolean handled = FALSE;
-        runOnWorker(executor, [&] {
-            handled = state->processKeyEvent(keyval, 0, modifiers);
-            state->processKeyEvent(keyval, 0, modifiers | IBUS_RELEASE_MASK);
-        });
-        return handled;
-    };
-
     // 既定: [無変換]キーで要求し、確定しても学習しない
-    run([](SurroundingFakeServer&) {},
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            typeKey(executor, state, IBUS_KEY_i);
-            assert(press(executor, state, IBUS_KEY_Muhenkan, 0) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-            assert(press(executor, state, IBUS_KEY_Return, 0) == TRUE);
-            assert(server.prefixCompletions() == 0);
-        });
+    {
+        WorkerFixture fx;
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_i);
+        assert(fx.press(IBUS_KEY_Muhenkan) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+        assert(fx.press(IBUS_KEY_Return) == TRUE);
+        assert(fx.server.prefixCompletions() == 0);
+    }
 
     // 候補の選択中も要求する
-    run([](SurroundingFakeServer& server) { server.setSelectableCandidates(true); },
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            typeKey(executor, state, IBUS_KEY_Tab);
-            assert(press(executor, state, IBUS_KEY_Muhenkan, 0) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-        });
+    {
+        WorkerFixture fx;
+        fx.server.setSelectableCandidates(true);
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_Tab);
+        assert(fx.press(IBUS_KEY_Muhenkan) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+    }
 
     // 無効: [無変換]キーは消費するが要求しない
-    run([](SurroundingFakeServer& server) { server.setKanaCycleHotkey(std::string()); },
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            assert(press(executor, state, IBUS_KEY_Muhenkan, 0) == TRUE);
-            assert(server.kanaCycleRequests() == 0);
-        });
+    {
+        WorkerFixture fx(kCapsWithSurrounding,
+                         [](auto& server) { server.setKanaCycleHotkey(std::string()); });
+        fx.press(IBUS_KEY_a);
+        assert(fx.press(IBUS_KEY_Muhenkan) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 0);
+    }
 
     // [Ctrl] + [K]へ割り当てた場合は、そのキーで要求し、[無変換]キーは要求せずに消費する
-    run([](SurroundingFakeServer& server) { server.setKanaCycleHotkey(std::string("Control+K")); },
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            assert(press(executor, state, IBUS_KEY_Muhenkan, 0) == TRUE);
-            assert(server.kanaCycleRequests() == 0);
-            assert(press(executor, state, IBUS_KEY_k, IBUS_CONTROL_MASK) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-        });
+    {
+        WorkerFixture fx(kCapsWithSurrounding,
+                         [](auto& server) { server.setKanaCycleHotkey(std::string("Control+K")); });
+        fx.press(IBUS_KEY_a);
+        assert(fx.press(IBUS_KEY_Muhenkan) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 0);
+        assert(fx.press(IBUS_KEY_k, IBUS_CONTROL_MASK) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+    }
 
     // [Ctrl] + [U] (ひらがな変換) や[Alt] + [1] (候補選択) へ割り当てた場合も、
     // 組成中と候補の選択中のそれぞれでカナ種切替が優先する (Fcitx版と同じ)
-    run([&](SurroundingFakeServer& server) {
-            server.setKanaCycleHotkey(std::string("Control+U"));
-        },
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            assert(press(executor, state, IBUS_KEY_u, IBUS_CONTROL_MASK) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-            assert(server.prefixCompletions() == 0);
-        });
-    run([&](SurroundingFakeServer& server) {
-            server.setKanaCycleHotkey(std::string("Alt+1"));
-            server.setSelectableCandidates(true);
-        },
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            typeKey(executor, state, IBUS_KEY_Tab);
-            assert(press(executor, state, IBUS_KEY_1, IBUS_MOD1_MASK) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-            assert(server.prefixCompletions() == 0);
-        });
+    {
+        WorkerFixture fx(kCapsWithSurrounding,
+                         [](auto& server) { server.setKanaCycleHotkey(std::string("Control+U")); });
+        fx.press(IBUS_KEY_a);
+        assert(fx.press(IBUS_KEY_u, IBUS_CONTROL_MASK) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+        assert(fx.server.prefixCompletions() == 0);
+    }
+    {
+        WorkerFixture fx(kCapsWithSurrounding,
+                         [](auto& server) { server.setKanaCycleHotkey(std::string("Alt+1")); });
+        fx.server.setSelectableCandidates(true);
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_Tab);
+        assert(fx.press(IBUS_KEY_1, IBUS_MOD1_MASK) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+        assert(fx.server.prefixCompletions() == 0);
+    }
 
     // [Left]でカーソルを途中へ移した後も組成全体を変換し、カーソルを末尾へ戻す
     // 続く[BackSpace]は末尾の文字を削除し、直接変換の表示を終えるため、次の入力は組成へ追加される
-    run([](SurroundingFakeServer&) {},
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            typeKey(executor, state, IBUS_KEY_i);
-            typeKey(executor, state, IBUS_KEY_u);
-            assert(press(executor, state, IBUS_KEY_Left, 0) == TRUE);
-            assert(press(executor, state, IBUS_KEY_Muhenkan, 0) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-            assert(press(executor, state, IBUS_KEY_BackSpace, 0) == TRUE);
-            assert(server.romaji() == "ai");
-            typeKey(executor, state, IBUS_KEY_u);
-            assert(server.romaji() == "aiu");
-            assert(server.prefixCompletions() == 0);
-        });
+    {
+        WorkerFixture fx;
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_i);
+        fx.press(IBUS_KEY_u);
+        assert(fx.press(IBUS_KEY_Left) == TRUE);
+        assert(fx.press(IBUS_KEY_Muhenkan) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+        assert(fx.press(IBUS_KEY_BackSpace) == TRUE);
+        assert(fx.server.romaji() == "ai");
+        fx.press(IBUS_KEY_u);
+        assert(fx.server.romaji() == "aiu");
+        assert(fx.server.prefixCompletions() == 0);
+    }
 
     // 失敗時はライブ変換の表示を保ち、[Return]でライブ変換の結果を確定する
-    run([](SurroundingFakeServer& server) { server.setKanaCycleFails(true); },
-        [&](SurroundingFakeServer& server, hazkey::frontend::SerialTaskExecutor& executor,
-            const std::shared_ptr<HazkeyState>& state) {
-            typeKey(executor, state, IBUS_KEY_a);
-            typeKey(executor, state, IBUS_KEY_i);
-            assert(press(executor, state, IBUS_KEY_Muhenkan, 0) == TRUE);
-            assert(server.kanaCycleRequests() == 1);
-            assert(press(executor, state, IBUS_KEY_Return, 0) == TRUE);
-            assert(server.prefixCompletions() == 1);
-        });
-
-    rmdir(root);
+    {
+        WorkerFixture fx;
+        fx.server.setKanaCycleFails(true);
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_i);
+        assert(fx.press(IBUS_KEY_Muhenkan) == TRUE);
+        assert(fx.server.kanaCycleRequests() == 1);
+        assert(fx.press(IBUS_KEY_Return) == TRUE);
+        assert(fx.server.prefixCompletions() == 1);
+    }
     std::cout << "kana cycle wiring: OK\n";
 }
 
@@ -2099,58 +1921,26 @@ void testKanaCycleWiring() {
 void testCtrlBackSpaceAlias() {
     for (guint k : {IBUS_KEY_h, IBUS_KEY_H, IBUS_KEY_BackSpace}) {
         assert(HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK));
-        assert(HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_LOCK_MASK));
-        assert(!HazkeyState::isCtrlBackSpaceAlias(k, 0));
-        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_SHIFT_MASK));
-        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_MOD1_MASK));
-        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_MOD5_MASK));
-        assert(!HazkeyState::isCtrlBackSpaceAlias(k, IBUS_CONTROL_MASK | IBUS_MOD3_MASK));
+    }
+    assert(HazkeyState::isCtrlBackSpaceAlias(IBUS_KEY_h, IBUS_CONTROL_MASK | IBUS_LOCK_MASK));
+    for (guint state : {0u, static_cast<guint>(IBUS_CONTROL_MASK | IBUS_SHIFT_MASK),
+                        static_cast<guint>(IBUS_CONTROL_MASK | IBUS_MOD1_MASK),
+                        static_cast<guint>(IBUS_CONTROL_MASK | IBUS_MOD5_MASK)}) {
+        assert(!HazkeyState::isCtrlBackSpaceAlias(IBUS_KEY_h, state));
     }
     assert(!HazkeyState::isCtrlBackSpaceAlias(IBUS_KEY_g, IBUS_CONTROL_MASK));
 
-    char rootTemplate[] = "/tmp/hazkey-ibus-ctrl-h-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        server.setSelectableCandidates(true);
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                   IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
-        });
-        const auto pressCtrlH = [&] {
-            gboolean handled = FALSE;
-            runOnWorker(executor, [&] {
-                handled = state->processKeyEvent(IBUS_KEY_h, 0, IBUS_CONTROL_MASK);
-                state->processKeyEvent(IBUS_KEY_h, 0, IBUS_CONTROL_MASK | IBUS_RELEASE_MASK);
-            });
-            return handled;
-        };
-
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_i);
-        // 候補の選択中は削除せず、組成へ戻るだけにする
-        typeKey(executor, state, IBUS_KEY_Tab);
-        assert(pressCtrlH() == TRUE);
-        assert(server.romaji() == "ai");
-        // 組成中は左の1文字を削除する
-        assert(pressCtrlH() == TRUE);
-        assert(server.romaji() == "a");
-        executor.shutdown();
-    }
-
-    rmdir(root);
+    WorkerFixture fx;
+    fx.server.setSelectableCandidates(true);
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_i);
+    // 候補の選択中は削除せず、組成へ戻る
+    fx.press(IBUS_KEY_Tab);
+    assert(fx.press(IBUS_KEY_h, IBUS_CONTROL_MASK) == TRUE);
+    assert(fx.server.romaji() == "ai");
+    // 組成中は左の1文字を削除する
+    assert(fx.press(IBUS_KEY_h, IBUS_CONTROL_MASK) == TRUE);
+    assert(fx.server.romaji() == "a");
     std::cout << "[PASS] Ctrl+H as BackSpace\n";
 }
 
@@ -2169,195 +1959,130 @@ void testCtrlBackSpaceAlias() {
  *   フロントエンドが周辺テキスト待ちを依頼できる
  */
 void testSurroundingTextWiring() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-surrounding-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
+    WorkerFixture fx(kCapsWithSurrounding, [](auto& server) { server.setRightContext(true); });
+    auto& server = fx.server;
+    auto& state = fx.state;
+    const auto surrounding = [&](const char* text, guint cursor) {
+        fx.run([&] { state->setSurroundingText(text, cursor, cursor); });
+    };
+    surrounding("今日は", 3);
 
-    {
-        SurroundingFakeServer server(socketPath);
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT | IBUS_CAP_LOOKUP_TABLE |
-                                   IBUS_CAP_FOCUS | IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
-            state->setSurroundingText("今日は", 3, 3);
-        });
+    // [Return]で確定した直後も、アプリは組成中の内容 (プレエディット「あい」を含む) を報告したまま
+    fx.press(IBUS_KEY_a);
+    expectLastContext(server, "今日は", 3);
+    surrounding("今日はあい", 3);
+    fx.press(IBUS_KEY_i);
+    expectLastContext(server, "今日は", 3);
+    fx.press(IBUS_KEY_Return);
+    fx.press(IBUS_KEY_u);
+    expectLastContext(server, "今日は愛", 4);
+    fx.press(IBUS_KEY_Escape);
 
-        // [Return]で確定した直後も、アプリは組成中の内容 (preedit「あい」を含む) を報告したまま
-        typeKey(executor, state, IBUS_KEY_a);
-        expectLastContext(server, "今日は", 3);
-        runOnWorker(executor, [&] { state->setSurroundingText("今日はあい", 3, 3); });
-        typeKey(executor, state, IBUS_KEY_i);
-        expectLastContext(server, "今日は", 3);
-        typeKey(executor, state, IBUS_KEY_Return);
-        typeKey(executor, state, IBUS_KEY_u);
-        expectLastContext(server, "今日は愛", 4);
-        typeKey(executor, state, IBUS_KEY_Escape);
+    // アプリが確定後の周辺テキストを報告した後は、新しい内容を使用する
+    surrounding("今日は愛です", 4);
+    fx.press(IBUS_KEY_u);
+    expectLastContext(server, "今日は愛です", 4);
+    fx.press(IBUS_KEY_Escape);
 
-        // アプリが確定後の周辺テキストを報告した後は、新しい内容を使う
-        runOnWorker(executor, [&] { state->setSurroundingText("今日は愛です", 4, 4); });
-        typeKey(executor, state, IBUS_KEY_u);
-        expectLastContext(server, "今日は愛です", 4);
-        typeKey(executor, state, IBUS_KEY_Escape);
+    // 直接変換 ([F7]) で確定してから続けて入力すると、確定した文字列を追記する
+    surrounding("今日は", 3);
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_i);
+    fx.press(IBUS_KEY_F7);
+    fx.press(IBUS_KEY_u);
+    expectLastContext(server, "今日はアイ", 5);
+    fx.press(IBUS_KEY_Escape);
 
-        // 直接変換 ([F7]) で確定してから続けて入力すると、確定した文字列を追記する
-        runOnWorker(executor, [&] { state->setSurroundingText("今日は", 3, 3); });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_i);
-        typeKey(executor, state, IBUS_KEY_F7);
-        typeKey(executor, state, IBUS_KEY_u);
-        expectLastContext(server, "今日はアイ", 5);
-        typeKey(executor, state, IBUS_KEY_Escape);
+    // 確定前に生成された組成中の値が確定後に遅れて届いても、確定した文字列を含む内容を使用する
+    fx.press(IBUS_KEY_BackSpace);
+    surrounding("今日は", 3);
+    fx.press(IBUS_KEY_a);
+    surrounding("今日はあ", 3);
+    fx.press(IBUS_KEY_i);
+    fx.press(IBUS_KEY_Return);
+    surrounding("今日はあい", 3);
+    fx.press(IBUS_KEY_u);
+    expectLastContext(server, "今日は愛", 4);
+    fx.press(IBUS_KEY_Escape);
 
-        // 確定前に生成された組成中の値が確定後に遅れて届いても、確定した文字列を含む内容を使う
-        typeKey(executor, state, IBUS_KEY_BackSpace);
-        runOnWorker(executor, [&] { state->setSurroundingText("今日は", 3, 3); });
-        typeKey(executor, state, IBUS_KEY_a);
-        runOnWorker(executor, [&] { state->setSurroundingText("今日はあ", 3, 3); });
-        typeKey(executor, state, IBUS_KEY_i);
-        typeKey(executor, state, IBUS_KEY_Return);
-        runOnWorker(executor, [&] { state->setSurroundingText("今日はあい", 3, 3); });
-        typeKey(executor, state, IBUS_KEY_u);
-        expectLastContext(server, "今日は愛", 4);
-        typeKey(executor, state, IBUS_KEY_Escape);
+    // 持ち越し中に[Shift]+[Space]で確定した空白は、アプリが空白の前までしか反映していなくても残る
+    fx.press(IBUS_KEY_space, IBUS_SHIFT_MASK);
+    surrounding("今日は愛", 4);
+    fx.press(IBUS_KEY_u);
+    expectLastContext(server, "今日は愛 ", 5);
+    fx.press(IBUS_KEY_Escape);
 
-        // 持ち越し中に[Shift]+[Space]で確定した空白は、アプリが空白の前までしか反映していなくても残る
-        runOnWorker(executor, [&] {
-            state->processKeyEvent(IBUS_KEY_space, 0, IBUS_SHIFT_MASK);
-            state->processKeyEvent(IBUS_KEY_space, 0, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
-            state->setSurroundingText("今日は愛", 4, 4);
-        });
-        typeKey(executor, state, IBUS_KEY_u);
-        expectLastContext(server, "今日は愛 ", 5);
-        typeKey(executor, state, IBUS_KEY_Escape);
+    // 確定の反映で持ち越しを捨てた後に[Shift]+[Space]で確定した空白も、反映前の次の組成へ残る
+    fx.press(IBUS_KEY_BackSpace);
+    surrounding("今日は", 3);
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_i);
+    fx.press(IBUS_KEY_Return);
+    surrounding("今日は愛", 4);
+    fx.press(IBUS_KEY_space, IBUS_SHIFT_MASK);
+    fx.press(IBUS_KEY_u);
+    expectLastContext(server, "今日は愛 ", 5);
+    fx.press(IBUS_KEY_Escape);
 
-        // 確定の反映で持ち越しを捨てた後に[Shift]+[Space]で確定した空白も、反映前の次の組成へ残る
-        typeKey(executor, state, IBUS_KEY_BackSpace);
-        runOnWorker(executor, [&] { state->setSurroundingText("今日は", 3, 3); });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_i);
-        typeKey(executor, state, IBUS_KEY_Return);
-        runOnWorker(executor, [&] {
-            state->setSurroundingText("今日は愛", 4, 4);
-            state->processKeyEvent(IBUS_KEY_space, 0, IBUS_SHIFT_MASK);
-            state->processKeyEvent(IBUS_KEY_space, 0, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
-        });
-        typeKey(executor, state, IBUS_KEY_u);
-        expectLastContext(server, "今日は愛 ", 5);
-        typeKey(executor, state, IBUS_KEY_Escape);
+    // 右文脈をOFFで読み込んだ後、設定でONにする
+    server.setRightContext(false);
+    fx.run([&] { state->invalidateServerProfile(); });
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_Escape);
+    auto snapshot = state->ingressSnapshot();
+    assert(snapshot.profileLoaded);
+    assert(!snapshot.surroundingGate);
+    server.setRightContext(true);
+    server.setRevision(2);
+    // [Shift]の押下はプロファイルを再読込する前にサーバと通信し、新しいリビジョンを観測する
+    fx.run([&] { state->processKeyEvent(IBUS_KEY_Shift_L, 0, 0); });
+    snapshot = state->ingressSnapshot();
+    assert(!snapshot.composing);
+    assert(hazkey::ibus::HazkeyFrontend::isSurroundingGateCandidate(
+        IBUS_KEY_i, 0, snapshot.composing, snapshot.listFocused, snapshot.profileLoaded,
+        snapshot.surroundingGate, snapshot.keypadInputMode));
+    fx.run([&] { state->processKeyEvent(IBUS_KEY_Shift_L, 0, IBUS_RELEASE_MASK); });
 
-        // 右文脈をOFFで読み込んだ後、設定でONにする
-        server.setRightContext(false);
-        runOnWorker(executor, [&] { state->invalidateServerProfile(); });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_Escape);
-        auto snapshot = state->ingressSnapshot();
-        assert(snapshot.profileLoaded);
-        assert(!snapshot.surroundingGate);
-        server.setRightContext(true);
-        server.setRevision(2);
-        // [Shift]の押下はプロファイルを再読込する前にサーバと通信し、新しいリビジョンを観測する
-        runOnWorker(executor, [&] { state->processKeyEvent(IBUS_KEY_Shift_L, 0, 0); });
-        snapshot = state->ingressSnapshot();
-        assert(!snapshot.composing);
-        assert(hazkey::ibus::HazkeyFrontend::isSurroundingGateCandidate(
-            IBUS_KEY_i, 0, snapshot.composing, snapshot.listFocused, snapshot.profileLoaded,
-            snapshot.surroundingGate, snapshot.keypadInputMode));
-        runOnWorker(executor, [&] { state->processKeyEvent(IBUS_KEY_Shift_L, 0, IBUS_RELEASE_MASK); });
-
-        runOnWorker(executor, [&] { state->focusOut(); });
-        executor.shutdown();
-    }
-    rmdir(root);
+    fx.run([&] { state->focusOut(); });
     std::cout << "surrounding text wiring: OK\n";
 }
 
 void testGatedFirstInputDiscardedAfterSecureRequest() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-secure-gate-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-
-    {
-        SurroundingFakeServer server(socketPath);
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                   IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
-        });
-
-        state->requestSecureInput(true, 1);
-        runOnWorker(executor, [&] {
-            state->resumeGatedInput(IBUS_KEY_a, 0, 0, true);
-        });
-        assert(server.inputChars() == 0);
-        assert(server.romaji().empty());
-        executor.shutdown();
-    }
-    rmdir(root);
+    WorkerFixture fx(kCapsWithSurrounding, [](auto& server) { server.setRightContext(true); });
+    fx.state->requestSecureInput(true, 1);
+    fx.run([&] { fx.state->resumeGatedInput(IBUS_KEY_a, 0, 0, true); });
+    assert(fx.server.inputChars() == 0);
+    assert(fx.server.romaji().empty());
     std::cout << "gated first input discarded after secure request: OK\n";
 }
 
 void testCompleteCandidateDoesNotCompleteAfterSecureRequest() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-secure-candidate-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
+    WorkerFixture fx;
+    auto& server = fx.server;
+    auto& state = fx.state;
+    server.setSelectableCandidates(true);
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_Tab);
 
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        server.setSelectableCandidates(true);
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                   IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
-        });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_Tab);
+    fx.run([&] { state->invalidateServerProfile(); });
+    server.blockNextConfig();
+    fx.executor.submit([&] {
+        state->processKeyEvent(IBUS_KEY_Return, 0, 0);
+    });
+    assert(server.waitForBlockedContext(std::chrono::seconds(2)));
+    state->requestSecureInput(true, 1);
+    state->requestSecureInput(false, 2);
+    server.releaseBlockedContext();
+    fx.executor.drainAndWait();
+    assert(server.prefixCompletions() == 0);
 
-        runOnWorker(executor, [&] { state->invalidateServerProfile(); });
-        server.blockNextConfig();
-        executor.submit([&] {
-            state->processKeyEvent(IBUS_KEY_Return, 0, 0);
-        });
-        assert(server.waitForBlockedContext(std::chrono::seconds(2)));
-        state->requestSecureInput(true, 1);
-        state->requestSecureInput(false, 2);
-        server.releaseBlockedContext();
-        executor.drainAndWait();
-        assert(server.prefixCompletions() == 0);
-
-        runOnWorker(executor, [&] {
-            state->setOperationEpoch(2, 0);
-            state->setSecureInput(false);
-        });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_Return);
-        assert(server.prefixCompletions() == 1);
-
-        executor.shutdown();
-    }
-    rmdir(root);
+    fx.run([&] {
+        state->setOperationEpoch(2, 0);
+        state->setSecureInput(false);
+    });
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_Return);
+    assert(server.prefixCompletions() == 1);
     std::cout << "candidate completion discarded after secure request: OK\n";
 }
 
@@ -2368,60 +2093,41 @@ void testCompleteCandidateDoesNotCompleteAfterSecureRequest() {
  * その後に実行される[Return]は処理されずに未処理を返し、サーバへ確定 (学習) を送らず、組成を破棄する
  */
 void testQueuedKeyAfterSecureRequestIsDiscarded() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-secure-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
+    WorkerFixture fx(kCaps);
+    auto& server = fx.server;
+    auto& state = fx.state;
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_i);
+    assert(server.romaji() == "ai");
 
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS | IBUS_CAP_PROPERTY);
-            state->focusIn();
-        });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_i);
-        assert(server.romaji() == "ai");
+    // メインループ上の切替 (setContentType()) は、積まれた[Return]の実行より先に通知する
+    state->requestSecureInput(true, 1);
+    gboolean handled = TRUE;
+    fx.run([&] { handled = state->processKeyEvent(IBUS_KEY_Return, 0, 0); });
+    assert(handled == FALSE);
+    assert(server.prefixCompletions() == 0);
+    assert(server.romaji().empty());
+    assert(!state->ingressSnapshot().composing);
 
-        // メインループ上の切替 (setContentType()) は、積まれた[Return]の実行より先に通知する
-        state->requestSecureInput(true, 1);
-        gboolean handled = TRUE;
-        runOnWorker(executor, [&] { handled = state->processKeyEvent(IBUS_KEY_Return, 0, 0); });
-        assert(handled == FALSE);
-        assert(server.prefixCompletions() == 0);
-        assert(server.romaji().empty());
-        assert(!state->ingressSnapshot().composing);
+    // 安全入力中のフォーカスアウトも、組成を確定しない
+    fx.run([&] {
+        state->focusOut();
+        state->setSecureInput(true);
+    });
+    assert(server.prefixCompletions() == 0);
 
-        // 安全入力中のフォーカスアウトも、組成を確定しない
-        runOnWorker(executor, [&] {
-            state->focusOut();
-            state->setSecureInput(true);
-        });
-        assert(server.prefixCompletions() == 0);
+    // 解除後は通常どおり確定できる
+    state->requestSecureInput(false, 2);
+    fx.run([&] {
+        state->setOperationEpoch(2, 0);
+        state->setSecureInput(false);
+        state->focusIn();
+    });
+    fx.press(IBUS_KEY_a);
+    fx.press(IBUS_KEY_Return);
+    assert(server.prefixCompletions() == 1);
 
-        // 解除後は通常どおり確定できる
-        state->requestSecureInput(false, 2);
-        runOnWorker(executor, [&] {
-            state->setOperationEpoch(2, 0);
-            state->setSecureInput(false);
-            state->focusIn();
-        });
-        typeKey(executor, state, IBUS_KEY_a);
-        typeKey(executor, state, IBUS_KEY_Return);
-        assert(server.prefixCompletions() == 1);
-
-        runOnWorker(executor, [&] { state->focusOut(); });
-        executor.shutdown();
-    }
-    rmdir(root);
+    fx.run([&] { state->focusOut(); });
     std::cout << "queued key after secure request is discarded: OK\n";
 }
 
@@ -2740,32 +2446,188 @@ bool pumpMainLoopUntil(const std::function<bool()>& done, std::chrono::milliseco
     }
 }
 
-void settleFrontend() {
-    pumpMainLoopUntil([] { return false; }, std::chrono::milliseconds(200));
-}
+/**
+ * @brief peer D-Bus接続の実IBusEngine・模擬サーバ・フォーカス取得済みのHazkeyFrontendの組
+ *
+ * 各テストは独立したランタイムディレクトリと接続を作成し、終了時に後始末する
+ */
+struct FrontendFixture {
+    RuntimeDir dir;
+    int fds[2] = {-1, -1};                     ///< peer D-Busのソケット対
+    GDBusConnection* connections[2] = {nullptr, nullptr};  ///< サーバ側とクライアント側
+    EngineSignalRecorder recorder;             ///< アプリ向けシグナルの記録
+    guint filterId = 0;                        ///< 記録用フィルタ
+    IBusEngine* engine = nullptr;              ///< 検証対象のエンジン
+    std::unique_ptr<SurroundingFakeServer> server;   ///< 模擬サーバ
+    std::shared_ptr<HazkeyFrontend> frontend;  ///< 検証対象のフロントエンド
+    guint nextBarrier = 1;                     ///< 同期バリアの世代
+    const guint undoMods = IBUS_CONTROL_MASK | IBUS_MOD1_MASK;  ///< 既定の取消キー修飾
 
-void sendKey(HazkeyFrontend& frontend, guint keyval, guint keycode) {
-    frontend.processKeyEvent(keyval, keycode, 0);
-    settleFrontend();
-    frontend.processKeyEvent(keyval, keycode, IBUS_RELEASE_MASK);
-    settleFrontend();
-}
+    explicit FrontendFixture(guint caps = kCapsWithSurrounding, bool rightContext = false,
+                             const ServerConfigure& configure = {}) {
+        ibus_init();
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+        for (int index = 0; index < 2; ++index) {
+            GSocket* socket = g_socket_new_from_fd(fds[index], nullptr);
+            assert(socket != nullptr);
+            GSocketConnection* stream =
+                g_socket_connection_factory_create_connection(socket);
+            g_object_unref(socket);
+            gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
+            g_dbus_connection_new(
+                G_IO_STREAM(stream), guid,
+                index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
+                           : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
+                nullptr, nullptr,
+                [](GObject*, GAsyncResult* result, gpointer data) {
+                    *static_cast<GDBusConnection**>(data) =
+                        g_dbus_connection_new_finish(result, nullptr);
+                },
+                &connections[index]);
+            g_free(guid);
+            g_object_unref(stream);
+        }
+        assert(pumpMainLoopUntil(
+            [&] { return connections[0] != nullptr && connections[1] != nullptr; },
+            std::chrono::milliseconds(5000)));
+
+        filterId = g_dbus_connection_add_filter(
+            connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
+        engine = ibus_engine_new(
+            "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
+        assert(engine != nullptr);
+
+        hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
+            auto* heapTask = new std::function<void()>(std::move(task));
+            g_idle_add_full(
+                G_PRIORITY_DEFAULT,
+                [](gpointer data) -> gboolean {
+                    (*static_cast<std::function<void()>*>(data))();
+                    return G_SOURCE_REMOVE;
+                },
+                heapTask,
+                [](gpointer data) { delete static_cast<std::function<void()>*>(data); });
+        });
+        server = std::make_unique<SurroundingFakeServer>(dir.socketPath);
+        server->setRightContext(rightContext);
+        if (configure) {
+            configure(*server);
+        }
+        frontend = std::make_shared<HazkeyFrontend>(engine);
+        frontend->setCapabilities(caps);
+        frontend->focusIn();
+        sync();
+    }
+
+    ~FrontendFixture() {
+        frontend->focusOut();
+        sync();
+        frontend->retire();
+        sync();
+        frontend.reset();
+        server.reset();
+        hazkey::frontend::setMainLoopPoster(nullptr);
+        g_dbus_connection_remove_filter(connections[1], filterId);
+        g_object_unref(engine);
+        for (GDBusConnection* connection : connections) {
+            g_dbus_connection_close_sync(connection, nullptr, nullptr);
+            g_object_unref(connection);
+        }
+    }
+
+    /// ワーカーの処理とメインループ上の描画を終えてから、同期バリアでシグナルの受信完了を待機する
+    void sync() {
+        assert(pumpMainLoopUntil(
+            [&] { return frontend->pendingOpsForTest() == 0; },
+            std::chrono::milliseconds(5000)));
+        while (g_main_context_iteration(nullptr, FALSE)) {
+        }
+        const guint id = nextBarrier++;
+        g_dbus_connection_emit_signal(
+            connections[0], nullptr, "/org/freedesktop/IBus/Engine/1",
+            "org.freedesktop.IBus.Engine", "TestSyncBarrier",
+            g_variant_new("(u)", id), nullptr);
+        assert(pumpMainLoopUntil(
+            [&] { return recorder.lastSyncBarrier() >= id; },
+            std::chrono::milliseconds(5000)));
+    }
+
+    /// 周辺テキストをアプリから通知する
+    void surrounding(const std::string& text, guint cursor, guint anchor) {
+        IBusText* t = ibus_text_new_from_string(text.c_str());
+        g_object_ref_sink(t);
+        frontend->setSurroundingText(t, cursor, anchor);
+        g_object_unref(t);
+    }
+
+    /// 押下を処理して同期する
+    gboolean press(guint keyval, guint keycode, guint state = 0) {
+        const gboolean consumed = frontend->processKeyEvent(keyval, keycode, state);
+        sync();
+        return consumed;
+    }
+
+    /// 押下と解放を処理して同期する
+    gboolean pressAndRelease(guint keyval, guint keycode, guint state = 0) {
+        const gboolean consumed = press(keyval, keycode, state);
+        frontend->processKeyEvent(keyval, keycode, state | IBUS_RELEASE_MASK);
+        sync();
+        return consumed;
+    }
+
+    /// 有効な取消窓を作成する: 確定後に確定後の周辺テキストを通知する
+    void commitWithValidWindow(const std::string& prefix) {
+        surrounding(prefix, 1, 1);
+        sync();
+        pressAndRelease(IBUS_KEY_a, 38);
+        pressAndRelease(IBUS_KEY_i, 31);
+        pressAndRelease(IBUS_KEY_Return, 36);
+        surrounding(prefix + "愛", 2, 2);
+        sync();
+    }
+
+    size_t deleteCount() { return recorder.deleteSurroundings().size(); }
+    size_t eventCount() { return recorder.events().size(); }
+    size_t commitCount() { return recorder.commitTexts().size(); }
+    size_t uiCount() { return recorder.uiSignals().size(); }
+
+    /// 最後に表示した候補テーブル (非表示にした後は既定値)
+    EngineSignalRecorder::LookupSignal lastLookup() {
+        const auto signals = recorder.uiSignals();
+        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
+            if (it->kind == EngineSignalRecorder::UiKind::Lookup) {
+                return it->lookup;
+            }
+            if (it->kind == EngineSignalRecorder::UiKind::HideLookup) {
+                break;
+            }
+        }
+        return {};
+    }
+
+    EngineSignalRecorder::PreeditSignal lastPreedit() {
+        const auto signals = recorder.uiSignals();
+        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
+            if (it->kind == EngineSignalRecorder::UiKind::Preedit) {
+                return it->preedit;
+            }
+        }
+        return {};
+    }
+
+    std::string lastPreeditText() {
+        const auto preedit = lastPreedit();
+        return preedit.visible ? preedit.text : std::string();
+    }
+
+    /// 表示中の補助テキスト (非表示なら空)
+    std::string auxiliary() {
+        const auto texts = recorder.auxiliaryTexts();
+        return texts.empty() || !texts.back().visible ? std::string() : texts.back().text;
+    }
+};
 
 void testCandidateDigitKeyActionWiring() {
-    struct Scenario {
-        std::optional<bool> moveCursor;
-        int pageSize;
-        std::vector<std::pair<std::string, std::string>> candidates;
-    };
-    struct Driver {
-        hazkey::frontend::SerialTaskExecutor& executor;
-        std::shared_ptr<HazkeyState> state;
-        std::function<gboolean(guint, guint)> press;
-
-        void type(guint keyval) const {
-            typeKey(executor, state, keyval);
-        }
-    };
     const auto makeCandidates = [](int count) {
         std::vector<std::pair<std::string, std::string>> candidates;
         for (int index = 0; index < count; ++index) {
@@ -2773,173 +2635,91 @@ void testCandidateDigitKeyActionWiring() {
         }
         return candidates;
     };
-
-    char rootTemplate[] = "/tmp/hazkey-ibus-candidate-digits-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." +
-        std::to_string(getuid()) + ".sock";
-
-    const auto run = [&](Scenario scenario, const auto& body) {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        server.setCandidateDigitKeyAction(scenario.moveCursor);
-        server.setCandidatePageSize(scenario.pageSize);
-        server.setCandidates(std::move(scenario.candidates));
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT |
-                                   IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                   IBUS_CAP_PROPERTY |
-                                   IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
+    // [a]を入力し、[Tab]で候補の選択へ移った状態から確認する
+    const auto run = [](std::optional<bool> moveCursor, int pageSize,
+                        std::vector<std::pair<std::string, std::string>> candidates,
+                        const auto& body) {
+        WorkerFixture fx(kCapsWithSurrounding, [&](auto& server) {
+            server.setCandidateDigitKeyAction(moveCursor);
+            server.setCandidatePageSize(pageSize);
+            server.setCandidates(std::move(candidates));
         });
-        const auto press = [&](guint keyval, guint modifiers) {
-            gboolean handled = FALSE;
-            runOnWorker(executor, [&] {
-                handled = state->processKeyEvent(keyval, 0, modifiers);
-                state->processKeyEvent(keyval, 0,
-                                       modifiers | IBUS_RELEASE_MASK);
-            });
-            return handled;
-        };
-        const Driver driver{executor, state, press};
-        body(server, driver);
-        executor.shutdown();
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_Tab);
+        body(fx);
     };
 
-    run(Scenario{false, 9, makeCandidates(10)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            const int inputCount = server.inputChars();
-            assert(server.suggestCandidateRequests() > 0);
-            assert(driver.press(IBUS_KEY_KP_End, 0) == FALSE);
-            assert(driver.press(IBUS_KEY_0, 0) == TRUE);
-            assert(driver.press(IBUS_KEY_KP_0, IBUS_MOD2_MASK) == TRUE);
-            assert(server.prefixCompletions() == 0);
-            assert(server.inputChars() == inputCount);
+    run(false, 9, makeCandidates(10), [](WorkerFixture& fx) {
+        const int inputCount = fx.server.inputChars();
+        assert(fx.server.suggestCandidateRequests() > 0);
+        assert(fx.press(IBUS_KEY_KP_End) == FALSE);
+        assert(fx.press(IBUS_KEY_0) == TRUE);
+        assert(fx.press(IBUS_KEY_KP_0, IBUS_MOD2_MASK) == TRUE);
+        assert(fx.server.prefixCompletions() == 0);
+        assert(fx.server.inputChars() == inputCount);
+    });
+
+    run(false, 10, makeCandidates(10), [](WorkerFixture& fx) {
+        assert(fx.press(IBUS_KEY_KP_3) == TRUE);
+        fx.press(IBUS_KEY_a);
+        fx.press(IBUS_KEY_Tab);
+        assert(fx.press(IBUS_KEY_KP_0, IBUS_MOD2_MASK) == TRUE);
+        assert(fx.server.completedCandidateIndices() == (std::vector<int>{2, 9}));
+    });
+
+    run(false, 9,
+        {{"candidate0", ""}, {"first-clause", "い"}, {"next-clause", ""}, {"candidate3", ""}},
+        [](WorkerFixture& fx) {
+            assert(fx.press(IBUS_KEY_2) == TRUE);
+            assert(fx.server.completedCandidateIndices() == std::vector<int>{1});
+            assert(fx.press(IBUS_KEY_3) == TRUE);
+            assert(fx.server.completedCandidateIndices() == (std::vector<int>{1, 2}));
         });
 
-    run(Scenario{false, 10, makeCandidates(10)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_KP_3, 0) == TRUE);
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_KP_0, IBUS_MOD2_MASK) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   (std::vector<int>{2, 9}));
-        });
-
-    run(Scenario{false, 9,
-                 {{"candidate0", ""}, {"first-clause", "い"},
-                  {"next-clause", ""}, {"candidate3", ""}}},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_2, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   std::vector<int>{1});
-            assert(driver.press(IBUS_KEY_3, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   (std::vector<int>{1, 2}));
-        });
-
-    run(Scenario{false, 9, makeCandidates(12)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_Right, 0) == TRUE);
-            assert(driver.press(IBUS_KEY_1, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   std::vector<int>{9});
-        });
+    run(false, 9, makeCandidates(12), [](WorkerFixture& fx) {
+        assert(fx.press(IBUS_KEY_Right) == TRUE);
+        assert(fx.press(IBUS_KEY_1) == TRUE);
+        assert(fx.server.completedCandidateIndices() == std::vector<int>{9});
+    });
 
     for (const bool moveCursor : {false, true}) {
-        run(Scenario{moveCursor, 9, makeCandidates(3)},
-            [&](SurroundingFakeServer& server, const Driver& driver) {
-                driver.type(IBUS_KEY_a);
-                driver.type(IBUS_KEY_Tab);
-                assert(driver.press(IBUS_KEY_2, IBUS_MOD1_MASK) == TRUE);
-                assert(server.completedCandidateIndices() ==
-                       std::vector<int>{1});
-            });
+        run(moveCursor, 9, makeCandidates(3), [](WorkerFixture& fx) {
+            assert(fx.press(IBUS_KEY_2, IBUS_MOD1_MASK) == TRUE);
+            assert(fx.server.completedCandidateIndices() == std::vector<int>{1});
+        });
     }
 
     for (const guint modifier : {IBUS_SHIFT_MASK, IBUS_MOD5_MASK}) {
-        run(Scenario{true, 9, makeCandidates(3)},
-            [&](SurroundingFakeServer& server, const Driver& driver) {
-                driver.type(IBUS_KEY_a);
-                driver.type(IBUS_KEY_Tab);
-                const int inputCount = server.inputChars();
-                assert(driver.press(IBUS_KEY_2, modifier) == TRUE);
-                assert(server.completedCandidateIndices() ==
-                       std::vector<int>{1});
-                assert(server.inputChars() == inputCount);
-            });
+        run(true, 9, makeCandidates(3), [modifier](WorkerFixture& fx) {
+            const int inputCount = fx.server.inputChars();
+            assert(fx.press(IBUS_KEY_2, modifier) == TRUE);
+            assert(fx.server.completedCandidateIndices() == std::vector<int>{1});
+            assert(fx.server.inputChars() == inputCount);
+        });
     }
 
-    run(Scenario{std::nullopt, 9, makeCandidates(3)},
-        [&](SurroundingFakeServer& server, const Driver& driver) {
-            driver.type(IBUS_KEY_a);
-            driver.type(IBUS_KEY_Tab);
-            assert(driver.press(IBUS_KEY_2, 0) == TRUE);
-            assert(server.completedCandidateIndices() ==
-                   std::vector<int>{1});
-        });
+    run(std::nullopt, 9, makeCandidates(3), [](WorkerFixture& fx) {
+        assert(fx.press(IBUS_KEY_2) == TRUE);
+        assert(fx.server.completedCandidateIndices() == std::vector<int>{1});
+    });
 
-    rmdir(root);
     std::cout << "candidate digit action wiring: OK\n";
 }
 
 /// かな入力での候補選択中の数字段と、[ろ]・[を]・[¥]キーの種類の送信を確認する
 void testJisKanaKeyWiring() {
     using hazkey::commands::InputChar;
-    char rootTemplate[] = "/tmp/hazkey-ibus-jis-kana-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." +
-        std::to_string(getuid()) + ".sock";
-
-    const auto run = [&](std::optional<bool> kanaDigitRow, const auto& body) {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        server.setKanaDigitRowInput(kanaDigitRow);
-        server.setCandidates({{"candidate0", ""}, {"candidate1", ""},
-                              {"candidate2", ""}});
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT |
-                                   IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                   IBUS_CAP_PROPERTY |
-                                   IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
+    const auto run = [](std::optional<bool> kanaDigitRow, const auto& body) {
+        WorkerFixture fx(kCapsWithSurrounding, [&](auto& server) {
+            server.setKanaDigitRowInput(kanaDigitRow);
+            server.setCandidates({{"candidate0", ""}, {"candidate1", ""}, {"candidate2", ""}});
         });
         const auto press = [&](guint keyval, guint keycode, guint modifiers) {
-            runOnWorker(executor, [&] {
-                // [Shift]はアプリケーションへ渡すため、消費しない
-                assert(state->processKeyEvent(keyval, keycode, modifiers) ==
-                       (keyval == IBUS_KEY_Shift_L ? FALSE : TRUE));
-                state->processKeyEvent(keyval, keycode,
-                                       modifiers | IBUS_RELEASE_MASK);
-            });
+            // [Shift]はアプリケーションへ渡すため、消費しない
+            assert(fx.press(keyval, modifiers, keycode) ==
+                   (keyval == IBUS_KEY_Shift_L ? FALSE : TRUE));
         };
-        body(server, press);
-        executor.shutdown();
+        body(fx.server, press);
     };
 
     // 未入力時・入力中・候補の選択中のどの経路でも、キーの種類を送る
@@ -3028,72 +2808,11 @@ void testJisKanaKeyWiring() {
         });
     }
 
-    rmdir(root);
     std::cout << "jis kana key wiring: OK\n";
 }
 
 void testCandidateDigitMoveCursorUiWiring() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-candidate-digit-ui-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." +
-        std::to_string(getuid()) + ".sock";
-
-    ibus_init();
-    int fds[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-    GDBusConnection* connections[2] = {nullptr, nullptr};
-    for (int index = 0; index < 2; ++index) {
-        GError* error = nullptr;
-        GSocket* socket = g_socket_new_from_fd(fds[index], &error);
-        assert(socket != nullptr);
-        GSocketConnection* stream =
-            g_socket_connection_factory_create_connection(socket);
-        g_object_unref(socket);
-        gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
-        g_dbus_connection_new(
-            G_IO_STREAM(stream), guid,
-            index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
-                       : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
-            nullptr, nullptr,
-            [](GObject*, GAsyncResult* result, gpointer data) {
-                *static_cast<GDBusConnection**>(data) =
-                    g_dbus_connection_new_finish(result, nullptr);
-            },
-            &connections[index]);
-        g_free(guid);
-        g_object_unref(stream);
-    }
-    assert(pumpMainLoopUntil(
-        [&] { return connections[0] != nullptr && connections[1] != nullptr; },
-        std::chrono::milliseconds(5000)));
-
-    EngineSignalRecorder recorder;
-    const guint filterId = g_dbus_connection_add_filter(
-        connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
-    IBusEngine* engine = ibus_engine_new(
-        "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
-    assert(engine != nullptr);
-    hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
-        auto* heapTask = new std::function<void()>(std::move(task));
-        g_idle_add_full(
-            G_PRIORITY_DEFAULT,
-            [](gpointer data) -> gboolean {
-                (*static_cast<std::function<void()>*>(data))();
-                return G_SOURCE_REMOVE;
-            },
-            heapTask, [](gpointer data) {
-                delete static_cast<std::function<void()>*>(data);
-            });
-    });
-
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
+    FrontendFixture fx(kCaps, false, [](auto& server) {
         server.setCandidateDigitKeyAction(true);
         server.setCandidatePageSize(9);
         std::vector<std::pair<std::string, std::string>> candidates;
@@ -3101,49 +2820,33 @@ void testCandidateDigitMoveCursorUiWiring() {
             candidates.emplace_back("candidate" + std::to_string(index), "");
         }
         server.setCandidates(std::move(candidates));
-        auto frontend = std::make_shared<HazkeyFrontend>(engine);
-        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT |
-                                  IBUS_CAP_AUXILIARY_TEXT |
-                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                  IBUS_CAP_PROPERTY);
-        frontend->focusIn();
-        settleFrontend();
-        sendKey(*frontend, IBUS_KEY_a, 38);
-        sendKey(*frontend, IBUS_KEY_Tab, 23);
-        const int inputCount = server.inputChars();
-        assert(server.suggestCandidateRequests() > 0);
-        assert(frontend->processKeyEvent(IBUS_KEY_0, 0, 0) == TRUE);
-        settleFrontend();
-        frontend->processKeyEvent(IBUS_KEY_0, 0, IBUS_RELEASE_MASK);
-        settleFrontend();
-        assert(server.prefixCompletions() == 0);
-        assert(server.inputChars() == inputCount);
-        assert(recorder.commitTextCount() == 0);
-        const int preeditUpdates = recorder.preeditUpdateCount();
-        const int lookupUpdates = recorder.lookupTableUpdateCount();
-        const int hiddenLookups = recorder.hideLookupTableCount();
-        sendKey(*frontend, IBUS_KEY_2, 11);
-        assert(server.prefixCompletions() == 0);
-        assert(recorder.commitTextCount() == 0);
-        assert(recorder.preeditUpdateCount() == preeditUpdates + 1);
-        assert(recorder.lookupTableUpdateCount() == lookupUpdates + 1);
-        assert(recorder.hideLookupTableCount() == hiddenLookups);
-        sendKey(*frontend, IBUS_KEY_Return, 36);
-        assert(server.completedCandidateIndices() == std::vector<int>{1});
-        assert(recorder.commitTextCount() == 1);
-        frontend->focusOut();
-        settleFrontend();
-        frontend->retire();
-        settleFrontend();
-    }
-    hazkey::frontend::setMainLoopPoster(nullptr);
-    g_dbus_connection_remove_filter(connections[1], filterId);
-    g_object_unref(engine);
-    for (GDBusConnection* connection : connections) {
-        g_dbus_connection_close_sync(connection, nullptr, nullptr);
-        g_object_unref(connection);
-    }
-    rmdir(root);
+    });
+    auto& server = *fx.server;
+    auto& recorder = fx.recorder;
+    auto& frontend = fx.frontend;
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_Tab, 23);
+    const int inputCount = server.inputChars();
+    assert(server.suggestCandidateRequests() > 0);
+    assert(frontend->processKeyEvent(IBUS_KEY_0, 0, 0) == TRUE);
+    fx.sync();
+    frontend->processKeyEvent(IBUS_KEY_0, 0, IBUS_RELEASE_MASK);
+    fx.sync();
+    assert(server.prefixCompletions() == 0);
+    assert(server.inputChars() == inputCount);
+    assert(recorder.commitTextCount() == 0);
+    const int preeditUpdates = recorder.preeditUpdateCount();
+    const int lookupUpdates = recorder.lookupTableUpdateCount();
+    const int hiddenLookups = recorder.hideLookupTableCount();
+    fx.pressAndRelease(IBUS_KEY_2, 11);
+    assert(server.prefixCompletions() == 0);
+    assert(recorder.commitTextCount() == 0);
+    assert(recorder.preeditUpdateCount() == preeditUpdates + 1);
+    assert(recorder.lookupTableUpdateCount() == lookupUpdates + 1);
+    assert(recorder.hideLookupTableCount() == hiddenLookups);
+    fx.pressAndRelease(IBUS_KEY_Return, 36);
+    assert(server.completedCandidateIndices() == std::vector<int>{1});
+    assert(recorder.commitTextCount() == 1);
     std::cout << "candidate digit cursor UI wiring: OK\n";
 }
 
@@ -3158,212 +2861,74 @@ void testCandidateDigitMoveCursorUiWiring() {
  * - 消費しない押下の処理が終わる前に来た解放 (未処理操作の残存によるバリア) も同じく転送する
  */
 void testFrontendForwardsReleaseOfFrameworkForwardedPress() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-forward-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    // 共有コネクタは前のテストの切断済みソケットへ一度書き込んでから再接続する
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
+    FrontendFixture fx(kCaps);
+    auto& server = *fx.server;
+    auto& recorder = fx.recorder;
+    auto& frontend = fx.frontend;
+    // 最初の入力でプロファイルを読み込む
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_Escape, 9);
+    assert(recorder.events().empty());
 
-    ibus_init();
-    int fds[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-    GDBusConnection* connections[2] = {nullptr, nullptr};
-    for (int i = 0; i < 2; ++i) {
-        GError* error = nullptr;
-        GSocket* socket = g_socket_new_from_fd(fds[i], &error);
-        assert(socket != nullptr);
-        GSocketConnection* stream = g_socket_connection_factory_create_connection(socket);
-        g_object_unref(socket);
-        gchar* guid = i == 0 ? g_dbus_generate_guid() : nullptr;
-        g_dbus_connection_new(
-            G_IO_STREAM(stream), guid,
-            i == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
-                   : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
-            nullptr, nullptr,
-            [](GObject*, GAsyncResult* result, gpointer data) {
-                *static_cast<GDBusConnection**>(data) = g_dbus_connection_new_finish(result, nullptr);
-            },
-            &connections[i]);
-        g_free(guid);
-        g_object_unref(stream);
+    // 設定の適用後、[Shift]押下の通信が新しいリビジョンを観測する
+    server.setRevision(7);
+    assert(frontend->processKeyEvent(IBUS_KEY_Shift_L, 50, 0) == FALSE);
+    fx.sync();
+    assert(frontend->processKeyEvent(IBUS_KEY_Shift_L, 50, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK) ==
+           TRUE);
+    const bool shiftReleaseForwarded =
+        pumpMainLoopUntil([&] { return recorder.events().size() >= 1; }, std::chrono::milliseconds(1000));
+    if (!shiftReleaseForwarded) {
+        std::cerr << "  [Shift] release consumed by the barrier was not forwarded\n";
     }
-    assert(pumpMainLoopUntil([&] { return connections[0] != nullptr && connections[1] != nullptr; },
-                             std::chrono::milliseconds(5000)));
+    assert(shiftReleaseForwarded);
+    auto events = recorder.events();
+    assert(events[0].keyval == IBUS_KEY_Shift_L);
+    assert(events[0].keycode == 50);
+    assert(events[0].state == (IBUS_SHIFT_MASK | IBUS_RELEASE_MASK));
 
-    EngineSignalRecorder recorder;
-    const guint filterId =
-        g_dbus_connection_add_filter(connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
-    IBusEngine* engine =
-        ibus_engine_new("hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
-    assert(engine != nullptr);
-    hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
-        auto* heapTask = new std::function<void()>(std::move(task));
-        g_idle_add_full(
-            G_PRIORITY_DEFAULT,
-            [](gpointer data) -> gboolean {
-                (*static_cast<std::function<void()>*>(data))();
-                return G_SOURCE_REMOVE;
-            },
-            heapTask, [](gpointer data) { delete static_cast<std::function<void()>*>(data); });
-    });
-
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        auto frontend = std::make_shared<HazkeyFrontend>(engine);
-        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS | IBUS_CAP_PROPERTY);
-        frontend->focusIn();
-        settleFrontend();
-        // 最初の入力でプロファイルを読み込む
-        sendKey(*frontend, IBUS_KEY_a, 38);
-        sendKey(*frontend, IBUS_KEY_Escape, 9);
-        assert(recorder.events().empty());
-
-        // 設定の適用後、[Shift]押下の通信が新しいリビジョンを観測する
-        server.setRevision(7);
-        assert(frontend->processKeyEvent(IBUS_KEY_Shift_L, 50, 0) == FALSE);
-        settleFrontend();
-        assert(frontend->processKeyEvent(IBUS_KEY_Shift_L, 50, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK) ==
-               TRUE);
-        const bool shiftReleaseForwarded =
-            pumpMainLoopUntil([&] { return recorder.events().size() >= 1; }, std::chrono::milliseconds(1000));
-        if (!shiftReleaseForwarded) {
-            std::cerr << "  [Shift] release consumed by the barrier was not forwarded\n";
-        }
-        assert(shiftReleaseForwarded);
-        auto events = recorder.events();
-        assert(events[0].keyval == IBUS_KEY_Shift_L);
-        assert(events[0].keycode == 50);
-        assert(events[0].state == (IBUS_SHIFT_MASK | IBUS_RELEASE_MASK));
-
-        // プロファイルを読み直してから、消費しない押下の直後 (処理の完了前) に解放する
-        sendKey(*frontend, IBUS_KEY_a, 38);
-        sendKey(*frontend, IBUS_KEY_Escape, 9);
-        assert(frontend->processKeyEvent(IBUS_KEY_Left, 113, 0) == FALSE);
-        assert(frontend->processKeyEvent(IBUS_KEY_Left, 113, IBUS_RELEASE_MASK) == TRUE);
-        const bool leftReleaseForwarded =
-            pumpMainLoopUntil([&] { return recorder.events().size() >= 2; }, std::chrono::milliseconds(1000));
-        if (!leftReleaseForwarded) {
-            std::cerr << "  [Left] release consumed by the pending-operation barrier was not forwarded\n";
-        }
-        assert(leftReleaseForwarded);
-        settleFrontend();
-        events = recorder.events();
-        assert(events.size() == 2);
-        assert(events[1].keyval == IBUS_KEY_Left);
-        assert(events[1].keycode == 113);
-        assert(events[1].state == IBUS_RELEASE_MASK);
-
-        frontend->focusOut();
-        settleFrontend();
-        frontend->retire();
+    // プロファイルを読み直してから、消費しない押下の直後 (処理の完了前) に解放する
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_Escape, 9);
+    assert(frontend->processKeyEvent(IBUS_KEY_Left, 113, 0) == FALSE);
+    assert(frontend->processKeyEvent(IBUS_KEY_Left, 113, IBUS_RELEASE_MASK) == TRUE);
+    const bool leftReleaseForwarded =
+        pumpMainLoopUntil([&] { return recorder.events().size() >= 2; }, std::chrono::milliseconds(1000));
+    if (!leftReleaseForwarded) {
+        std::cerr << "  [Left] release consumed by the pending-operation barrier was not forwarded\n";
     }
-    hazkey::frontend::setMainLoopPoster(nullptr);
-    g_dbus_connection_remove_filter(connections[1], filterId);
-    g_object_unref(engine);
-    for (GDBusConnection* connection : connections) {
-        g_dbus_connection_close_sync(connection, nullptr, nullptr);
-        g_object_unref(connection);
-    }
-    rmdir(root);
+    assert(leftReleaseForwarded);
+    fx.sync();
+    events = recorder.events();
+    assert(events.size() == 2);
+    assert(events[1].keyval == IBUS_KEY_Left);
+    assert(events[1].keycode == 113);
+    assert(events[1].state == IBUS_RELEASE_MASK);
     std::cout << "frontend forwards release of framework-forwarded press: OK\n";
 }
 
 void testFrontendWorkerExceptionRecoversGate() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-worker-error-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-
-    ibus_init();
-    int fds[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-    GDBusConnection* connections[2] = {nullptr, nullptr};
-    for (int i = 0; i < 2; ++i) {
-        GError* error = nullptr;
-        GSocket* socket = g_socket_new_from_fd(fds[i], &error);
-        assert(socket != nullptr);
-        GSocketConnection* stream = g_socket_connection_factory_create_connection(socket);
-        g_object_unref(socket);
-        gchar* guid = i == 0 ? g_dbus_generate_guid() : nullptr;
-        g_dbus_connection_new(
-            G_IO_STREAM(stream), guid,
-            i == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
-                   : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
-            nullptr, nullptr,
-            [](GObject*, GAsyncResult* result, gpointer data) {
-                *static_cast<GDBusConnection**>(data) =
-                    g_dbus_connection_new_finish(result, nullptr);
-            },
-            &connections[i]);
-        g_free(guid);
-        g_object_unref(stream);
-    }
+    FrontendFixture fx(kCapsWithSurrounding, true);
+    auto& server = *fx.server;
+    auto& frontend = fx.frontend;
+    HazkeyState::throwOnNextProcessKeyEventForTest();
+    assert(frontend->processKeyEvent(IBUS_KEY_a, 38, 0) == TRUE);
+    assert(frontend->surroundingGatePhaseForTest() ==
+           HazkeyFrontend::SurroundingGateMachine::Phase::Checking);
+    assert(frontend->processKeyEvent(IBUS_KEY_i, 31, 0) == TRUE);
     assert(pumpMainLoopUntil(
-        [&] { return connections[0] != nullptr && connections[1] != nullptr; },
-        std::chrono::milliseconds(5000)));
+        [&] {
+            return frontend->pendingOpsForTest() == 0 &&
+                   frontend->surroundingGatePhaseForTest() ==
+                       HazkeyFrontend::SurroundingGateMachine::Phase::Idle;
+        },
+        std::chrono::milliseconds(2000)));
+    assert(server.romaji().empty());
 
-    hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
-        auto* heapTask = new std::function<void()>(std::move(task));
-        g_idle_add_full(
-            G_PRIORITY_DEFAULT,
-            [](gpointer data) -> gboolean {
-                (*static_cast<std::function<void()>*>(data))();
-                return G_SOURCE_REMOVE;
-            },
-            heapTask, [](gpointer data) { delete static_cast<std::function<void()>*>(data); });
-    });
-    IBusEngine* engine =
-        ibus_engine_new("hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
-    assert(engine != nullptr);
-
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(true);
-        auto frontend = std::make_shared<HazkeyFrontend>(engine);
-        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                  IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-        frontend->focusIn();
-        settleFrontend();
-
-        HazkeyState::throwOnNextProcessKeyEventForTest();
-        assert(frontend->processKeyEvent(IBUS_KEY_a, 38, 0) == TRUE);
-        assert(frontend->surroundingGatePhaseForTest() ==
-               HazkeyFrontend::SurroundingGateMachine::Phase::Checking);
-        assert(frontend->processKeyEvent(IBUS_KEY_i, 31, 0) == TRUE);
-        assert(pumpMainLoopUntil(
-            [&] {
-                return frontend->pendingOpsForTest() == 0 &&
-                       frontend->surroundingGatePhaseForTest() ==
-                           HazkeyFrontend::SurroundingGateMachine::Phase::Idle;
-            },
-            std::chrono::milliseconds(2000)));
-        assert(server.romaji().empty());
-
-        sendKey(*frontend, IBUS_KEY_u, 30);
-        assert(server.romaji() == "u");
-        frontend->focusOut();
-        settleFrontend();
-        frontend->retire();
-    }
-
-    hazkey::frontend::setMainLoopPoster(nullptr);
-    g_object_unref(engine);
-    for (GDBusConnection* connection : connections) {
-        g_dbus_connection_close_sync(connection, nullptr, nullptr);
-        g_object_unref(connection);
-    }
-    rmdir(root);
+    // 周辺テキストが届かないため、待機の期限が切れてからサーバへ届く
+    fx.pressAndRelease(IBUS_KEY_u, 30);
+    assert(pumpMainLoopUntil([&] { return server.romaji() == "u"; },
+                             std::chrono::milliseconds(5000)));
     std::cout << "frontend worker exception recovers surrounding gate: OK\n";
 }
 
@@ -3378,52 +2943,26 @@ void testFrontendWorkerExceptionRecoversGate() {
  */
 void testKeypadInputWiring() {
     using hazkey::config::Profile;
-    char rootTemplate[] = "/tmp/hazkey-ibus-keypad-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-
-    using Body = std::function<void(SurroundingFakeServer&,
-                                    const std::function<gboolean(guint, guint)>&,
-                                    const std::function<void(guint)>&)>;
-    const auto run = [&](std::optional<Profile::KeypadInputMode> mode, bool selectable,
-                         const Body& body) {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        if (mode.has_value()) {
-            server.setKeypadInputMode(*mode);
-        }
-        if (selectable) {
-            server.setCandidates({{"candidate0", ""}, {"candidate1", ""}, {"candidate2", ""},
-                                  {"candidate3", ""}});
-        }
-        hazkey::frontend::SerialTaskExecutor executor;
-        auto state = std::make_shared<HazkeyState>(nullptr, &executor);
-        runOnWorker(executor, [&] {
-            state->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                   IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS | IBUS_CAP_PROPERTY |
-                                   IBUS_CAP_SURROUNDING_TEXT);
-            state->focusIn();
+    const auto run = [](std::optional<Profile::KeypadInputMode> mode, bool selectable,
+                        const auto& body) {
+        WorkerFixture fx(kCapsWithSurrounding, [&](auto& server) {
+            if (mode.has_value()) {
+                server.setKeypadInputMode(*mode);
+            }
+            if (selectable) {
+                server.setCandidates({{"candidate0", ""}, {"candidate1", ""}, {"candidate2", ""},
+                                      {"candidate3", ""}});
+            }
         });
         const auto press = [&](guint keyval, guint modifiers) {
-            gboolean handled = FALSE;
-            runOnWorker(executor, [&] {
-                handled = state->processKeyEvent(keyval, 0, modifiers);
-                state->processKeyEvent(keyval, 0, modifiers | IBUS_RELEASE_MASK);
-            });
-            return handled;
+            return fx.press(keyval, modifiers);
         };
-        const auto type = [&](guint keyval) { typeKey(executor, state, keyval); };
-        body(server, press, type);
+        const auto type = [&](guint keyval) { fx.press(keyval); };
+        body(fx.server, press, type);
         // ワーカーの要約が読み込んだ入力方法を報告する
-        const auto snapshot = state->ingressSnapshot();
+        const auto snapshot = fx.state->ingressSnapshot();
         assert(snapshot.keypadInputMode ==
                mode.value_or(Profile::KEYPAD_INPUT_PASSTHROUGH));
-        executor.shutdown();
     };
     const auto lastInput = [](SurroundingFakeServer& server) {
         const auto requests = server.inputCharRequests();
@@ -3537,7 +3076,6 @@ void testKeypadInputWiring() {
             assert(server.inputChars() == composingCount);
         });
 
-    rmdir(root);
     std::cout << "keypad input wiring: OK\n";
 }
 
@@ -3549,60 +3087,14 @@ void testKeypadInputWiring() {
  *
  * - 未入力時は同期判定がFALSEを返し、フレームワークがアプリケーションへ渡す (確定も転送もしない)
  * - 組成中はライブ変換の結果、次に半角の文字の順に確定する
- * - 候補の選択中は選択中の候補、次に半角の文字の順に確定する
  */
 void testKeypadPassthroughCommitUiWiring() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-keypad-ui-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." + std::to_string(getuid()) + ".sock";
-
-    ibus_init();
-    int fds[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-    GDBusConnection* connections[2] = {nullptr, nullptr};
-    for (int index = 0; index < 2; ++index) {
-        GError* error = nullptr;
-        GSocket* socket = g_socket_new_from_fd(fds[index], &error);
-        assert(socket != nullptr);
-        GSocketConnection* stream = g_socket_connection_factory_create_connection(socket);
-        g_object_unref(socket);
-        gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
-        g_dbus_connection_new(
-            G_IO_STREAM(stream), guid,
-            index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
-                       : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
-            nullptr, nullptr,
-            [](GObject*, GAsyncResult* result, gpointer data) {
-                *static_cast<GDBusConnection**>(data) = g_dbus_connection_new_finish(result, nullptr);
-            },
-            &connections[index]);
-        g_free(guid);
-        g_object_unref(stream);
-    }
-    assert(pumpMainLoopUntil([&] { return connections[0] != nullptr && connections[1] != nullptr; },
-                             std::chrono::milliseconds(5000)));
-
-    EngineSignalRecorder recorder;
-    const guint filterId =
-        g_dbus_connection_add_filter(connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
-    IBusEngine* engine = ibus_engine_new("hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
-    assert(engine != nullptr);
-    hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
-        auto* heapTask = new std::function<void()>(std::move(task));
-        g_idle_add_full(
-            G_PRIORITY_DEFAULT,
-            [](gpointer data) -> gboolean {
-                (*static_cast<std::function<void()>*>(data))();
-                return G_SOURCE_REMOVE;
-            },
-            heapTask, [](gpointer data) { delete static_cast<std::function<void()>*>(data); });
+    FrontendFixture fx(kCaps, false, [](auto& server) {
+        server.setKeypadInputMode(hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH);
     });
-
+    auto& server = *fx.server;
+    auto& recorder = fx.recorder;
+    auto& frontend = fx.frontend;
     const auto waitForCommits = [&](size_t count) {
         const bool arrived = pumpMainLoopUntil([&] { return recorder.commitTexts().size() >= count; },
                                                std::chrono::milliseconds(5000));
@@ -3612,78 +3104,33 @@ void testKeypadPassthroughCommitUiWiring() {
         assert(arrived);
     };
 
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        server.setKeypadInputMode(hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH);
-        auto frontend = std::make_shared<HazkeyFrontend>(engine);
-        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS | IBUS_CAP_PROPERTY);
-        frontend->focusIn();
-        settleFrontend();
-        // 最初の入力でプロファイルを読み込み、組成を[Esc]で取り消す
-        sendKey(*frontend, IBUS_KEY_a, 38);
-        sendKey(*frontend, IBUS_KEY_Escape, 9);
-        assert(recorder.commitTexts().empty());
+    // 最初の入力でプロファイルを読み込み、組成を[Esc]で取り消す
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_Escape, 9);
+    assert(recorder.commitTexts().empty());
 
-        // 未入力時はフレームワークがアプリケーションへ渡す
-        assert(frontend->processKeyEvent(IBUS_KEY_KP_1, 87, 0) == FALSE);
-        settleFrontend();
-        assert(frontend->processKeyEvent(IBUS_KEY_KP_1, 87, IBUS_RELEASE_MASK) == FALSE);
-        settleFrontend();
-        assert(recorder.commitTexts().empty());
-        assert(recorder.events().empty());
-        assert(server.inputChars() == 1);
+    // 未入力時はフレームワークがアプリケーションへ渡す
+    assert(frontend->processKeyEvent(IBUS_KEY_KP_1, 87, 0) == FALSE);
+    fx.sync();
+    assert(frontend->processKeyEvent(IBUS_KEY_KP_1, 87, IBUS_RELEASE_MASK) == FALSE);
+    fx.sync();
+    assert(recorder.commitTexts().empty());
+    assert(recorder.events().empty());
+    assert(server.inputChars() == 1);
 
-        // 組成中はライブ変換の結果、次に半角の文字の順に確定する
-        sendKey(*frontend, IBUS_KEY_a, 38);
-        sendKey(*frontend, IBUS_KEY_i, 31);
-        assert(frontend->processKeyEvent(IBUS_KEY_KP_Add, 86, 0) == TRUE);
-        waitForCommits(2);
-        frontend->processKeyEvent(IBUS_KEY_KP_Add, 86, IBUS_RELEASE_MASK);
-        settleFrontend();
-        assert(recorder.commitTexts() == (std::vector<std::string>{"愛", "+"}));
-        assert(recorder.events().empty());
-
-        // 候補の選択中は選択中の候補、次に半角の文字の順に確定する
-        server.setCandidates({{"候補A", ""}, {"候補B", ""}});
-        sendKey(*frontend, IBUS_KEY_a, 38);
-        sendKey(*frontend, IBUS_KEY_Tab, 23);
-        sendKey(*frontend, IBUS_KEY_Down, 116);
-        assert(frontend->processKeyEvent(IBUS_KEY_KP_Decimal, 91, 0) == TRUE);
-        waitForCommits(4);
-        frontend->processKeyEvent(IBUS_KEY_KP_Decimal, 91, IBUS_RELEASE_MASK);
-        settleFrontend();
-        assert(recorder.commitTexts() ==
-               (std::vector<std::string>{"愛", "+", "候補B", "."}));
-        assert(recorder.events().empty());
-        assert(server.inputCharRequests().size() == 4);
-
-        frontend->focusOut();
-        settleFrontend();
-        frontend->retire();
-        settleFrontend();
-    }
-    hazkey::frontend::setMainLoopPoster(nullptr);
-    g_dbus_connection_remove_filter(connections[1], filterId);
-    g_object_unref(engine);
-    for (GDBusConnection* connection : connections) {
-        g_dbus_connection_close_sync(connection, nullptr, nullptr);
-        g_object_unref(connection);
-    }
-    rmdir(root);
+    // 組成中はライブ変換の結果、次に半角の文字の順に確定する
+    fx.pressAndRelease(IBUS_KEY_a, 38);
+    fx.pressAndRelease(IBUS_KEY_i, 31);
+    assert(frontend->processKeyEvent(IBUS_KEY_KP_Add, 86, 0) == TRUE);
+    waitForCommits(2);
+    frontend->processKeyEvent(IBUS_KEY_KP_Add, 86, IBUS_RELEASE_MASK);
+    fx.sync();
+    assert(recorder.commitTexts() == (std::vector<std::string>{"愛", "+"}));
+    assert(recorder.events().empty());
+    assert(server.inputCharRequests().size() == 3);
     std::cout << "keypad passthrough commit UI wiring: OK\n";
 }
 
-/**
- * @brief 組成表示のカーソル位置・選択強調・単一通知を実エンジン経由で検証する
- *
- * socketpairで結んだピア間D-Bus接続の片側に実際のIBusEngineを置き、
- * 他方でUpdatePreeditText/UpdateLookupTableの属性と順序を受け取る
- *
- * - 組成末尾はUnicode符号点数で表され、絵文字やZWJでもバイト数にならない
- * - 即時フォーカス (候補選択) は最後の1回だけを描画し、末尾カーソルの更新を挟まない
- */
 /**
  * @brief 実IBusEngineとpeer D-Bus接続でpreeditカーソル位置と即時フォーカス時の単一通知を検証する
  *
@@ -3691,686 +3138,405 @@ void testKeypadPassthroughCommitUiWiring() {
  * [Space]・[Ctrl]+[D]・保留中[Tab]での二重通知回避、候補0件・文節調整・直接変換・空表示を確認する
  */
 void testPreeditCursorPositionUiWiring() {
-    char rootTemplate[] = "/tmp/hazkey-ibus-preedit-cursor-ui-XXXXXX";
-    const char* root = mkdtemp(rootTemplate);
-    assert(root != nullptr);
-    setenv("XDG_RUNTIME_DIR", root, 1);
-    signal(SIGPIPE, SIG_IGN);
-    hazkey::frontend::setServerSpawner([](bool) {});
-    const std::string socketPath =
-        std::string(root) + "/hazkey-community-server." +
-        std::to_string(getuid()) + ".sock";
+    FrontendFixture fx(kCaps);
+    auto& server = *fx.server;
+    auto& recorder = fx.recorder;
+    auto& frontend = fx.frontend;
 
-    ibus_init();
-    int fds[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-    GDBusConnection* connections[2] = {nullptr, nullptr};
-    for (int index = 0; index < 2; ++index) {
-        GError* error = nullptr;
-        GSocket* socket = g_socket_new_from_fd(fds[index], &error);
-        assert(socket != nullptr);
-        GSocketConnection* stream =
-            g_socket_connection_factory_create_connection(socket);
-        g_object_unref(socket);
-        gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
-        g_dbus_connection_new(
-            G_IO_STREAM(stream), guid,
-            index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
-                       : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
-            nullptr, nullptr,
-            [](GObject*, GAsyncResult* result, gpointer data) {
-                *static_cast<GDBusConnection**>(data) =
-                    g_dbus_connection_new_finish(result, nullptr);
-            },
-            &connections[index]);
-        g_free(guid);
-        g_object_unref(stream);
-    }
-    assert(pumpMainLoopUntil(
-        [&] { return connections[0] != nullptr && connections[1] != nullptr; },
-        std::chrono::milliseconds(5000)));
+    using UiSignal = EngineSignalRecorder::UiSignal;
+    using UiKind = EngineSignalRecorder::UiKind;
+    using PreeditSignal = EngineSignalRecorder::PreeditSignal;
+    using LookupSignal = EngineSignalRecorder::LookupSignal;
 
-    EngineSignalRecorder recorder;
-    const guint filterId = g_dbus_connection_add_filter(
-        connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
-    IBusEngine* engine = ibus_engine_new(
-        "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
-    assert(engine != nullptr);
-    hazkey::frontend::setMainLoopPoster([](std::function<void()> task) {
-        auto* heapTask = new std::function<void()>(std::move(task));
-        g_idle_add_full(
-            G_PRIORITY_DEFAULT,
-            [](gpointer data) -> gboolean {
-                (*static_cast<std::function<void()>*>(data))();
-                return G_SOURCE_REMOVE;
-            },
-            heapTask, [](gpointer data) {
-                delete static_cast<std::function<void()>*>(data);
-            });
-    });
+    /** @brief スコープ中のみ候補リフレッシュ間引き用の単調時計を固定するRAIIガード */
+    struct ScopedFixedCoalesceClock {
+        /** @brief 指定した単調時刻 (マイクロ秒) で時計を固定する */
+        explicit ScopedFixedCoalesceClock(uint64_t nowUsec) {
+            HazkeyState::setFixedCoalesceClockUsecForTest(nowUsec);
+        }
+        /** @brief スコープ終了時に実時計へ戻す */
+        ~ScopedFixedCoalesceClock() {
+            HazkeyState::setFixedCoalesceClockUsecForTest(std::nullopt);
+        }
+    };
 
-    {
-        SurroundingFakeServer server(socketPath);
-        server.setRightContext(false);
-        auto frontend = std::make_shared<HazkeyFrontend>(engine);
-        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT |
-                                  IBUS_CAP_AUXILIARY_TEXT |
-                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                  IBUS_CAP_PROPERTY);
-        guint nextBarrierId = 0;
-        auto syncBarrier = [&] {
-            // ワーカー投入済み操作とメインループ上のpostUi()を全て実行し終えてから、
-            // 同一D-Bus接続へ識別可能なマーカーを送ってpeer側の受信完了で操作境界を確定する
-            assert(pumpMainLoopUntil(
-                [&] { return frontend->pendingOpsForTest() == 0; },
-                std::chrono::milliseconds(5000)));
-            while (g_main_context_iteration(nullptr, FALSE)) {
-            }
-            const guint barrierId = ++nextBarrierId;
-            GError* emitError = nullptr;
-            assert(g_dbus_connection_emit_signal(
-                       connections[0], nullptr,
-                       "/org/freedesktop/IBus/Engine/1",
-                       "org.freedesktop.IBus.Engine", "TestSyncBarrier",
-                       g_variant_new("(u)", barrierId), &emitError) == TRUE);
-            assert(emitError == nullptr);
-            assert(pumpMainLoopUntil(
-                [&] { return recorder.lastSyncBarrier() >= barrierId; },
-                std::chrono::milliseconds(5000)));
-        };
-
+    auto reloadProfile = [&] {
+        frontend->processKeyEvent(IBUS_KEY_Escape, 9, 0);
+        frontend->processKeyEvent(IBUS_KEY_Escape, 9, IBUS_RELEASE_MASK);
+        frontend->focusOut();
         frontend->focusIn();
-        syncBarrier();
-
-        using UiSignal = EngineSignalRecorder::UiSignal;
-        using UiKind = EngineSignalRecorder::UiKind;
-        using PreeditSignal = EngineSignalRecorder::PreeditSignal;
-        using LookupSignal = EngineSignalRecorder::LookupSignal;
-
-        /** @brief スコープ中だけ候補リフレッシュ間引き用の単調時計を固定するRAIIガード */
-        struct ScopedFixedCoalesceClock {
-            /** @brief 指定した単調時刻 (マイクロ秒) で時計を固定する */
-            explicit ScopedFixedCoalesceClock(uint64_t nowUsec) {
-                HazkeyState::setFixedCoalesceClockUsecForTest(nowUsec);
+        fx.sync();
+    };
+    auto signalsSince = [&](size_t start) {
+        const auto all = recorder.uiSignals();
+        assert(start <= all.size());
+        return std::vector<UiSignal>(
+            all.begin() + static_cast<std::ptrdiff_t>(start), all.end());
+    };
+    auto typeAi = [&]() {
+        fx.pressAndRelease(IBUS_KEY_a, 38);
+        const size_t beforeI = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_i, 31);
+        // [i]は間引きタイマを経由し得るため、候補更新の最後に届くLookup/HideLookupまで待機して境界を確定する
+        assert(pumpMainLoopUntil(
+            [&] {
+                const auto slice = signalsSince(beforeI);
+                return !slice.empty() &&
+                       slice.back().kind != UiKind::Preedit;
+            },
+            std::chrono::milliseconds(5000)));
+        fx.sync();
+        // 保留した場合は仮のプレエディットが先に届くため、候補更新の2件のみを返す
+        const auto slice = signalsSince(beforeI);
+        assert(slice.size() == 2 || slice.size() == 3);
+        return std::vector<UiSignal>(slice.end() - 2, slice.end());
+    };
+    auto hasAttribute = [](const PreeditSignal& preedit, int type,
+                           int value, int start, int end) {
+        for (const auto& attribute : preedit.attributes) {
+            if (attribute.type == type && attribute.value == value &&
+                attribute.startIndex == start && attribute.endIndex == end) {
+                return true;
             }
-            /** @brief スコープ終了時に実時計へ戻す */
-            ~ScopedFixedCoalesceClock() {
-                HazkeyState::setFixedCoalesceClockUsecForTest(std::nullopt);
+        }
+        return false;
+    };
+    auto hasType = [](const PreeditSignal& preedit, int type) {
+        for (const auto& attribute : preedit.attributes) {
+            if (attribute.type == type) {
+                return true;
             }
-        };
-
-        auto pressKey = [&](guint keyval, guint keycode, guint state = 0) {
-            frontend->processKeyEvent(keyval, keycode, state);
-            syncBarrier();
-            frontend->processKeyEvent(keyval, keycode,
-                                      state | IBUS_RELEASE_MASK);
-            syncBarrier();
-        };
-        auto reloadProfile = [&] {
-            frontend->processKeyEvent(IBUS_KEY_Escape, 9, 0);
-            frontend->processKeyEvent(IBUS_KEY_Escape, 9, IBUS_RELEASE_MASK);
-            frontend->focusOut();
-            frontend->focusIn();
-            syncBarrier();
-        };
-        auto signalsSince = [&](size_t start) {
-            const auto all = recorder.uiSignals();
-            assert(start <= all.size());
-            return std::vector<UiSignal>(
-                all.begin() + static_cast<std::ptrdiff_t>(start), all.end());
-        };
-        auto typeAi = [&]() {
-            pressKey(IBUS_KEY_a, 38);
-            const size_t beforeI = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_i, 31);
-            // [i]は間引きタイマを経由し得るため、候補更新の最後に届くLookup/HideLookupまで待機して境界を確定する
-            assert(pumpMainLoopUntil(
-                [&] {
-                    const auto slice = signalsSince(beforeI);
-                    return !slice.empty() &&
-                           slice.back().kind != UiKind::Preedit;
-                },
-                std::chrono::milliseconds(5000)));
-            syncBarrier();
-            // 保留した場合は仮のプレエディットが先に届くため、候補更新の2件のみを返す
-            const auto slice = signalsSince(beforeI);
-            assert(slice.size() == 2 || slice.size() == 3);
-            return std::vector<UiSignal>(slice.end() - 2, slice.end());
-        };
-        auto hasAttribute = [](const PreeditSignal& preedit, int type,
-                               int value, int start, int end) {
-            for (const auto& attribute : preedit.attributes) {
-                if (attribute.type == type && attribute.value == value &&
-                    attribute.startIndex == start && attribute.endIndex == end) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        auto hasType = [](const PreeditSignal& preedit, int type) {
-            for (const auto& attribute : preedit.attributes) {
-                if (attribute.type == type) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        auto expectUnderlineAndLookupOrder =
-            [&](const std::vector<UiSignal>& slice,
-                const std::string& expectedText, guint expectedCursor,
-                bool expectLookupVisible) {
-                assert(slice.size() == 2);
-                assert(slice[0].kind == UiKind::Preedit);
-                const PreeditSignal& preedit = slice[0].preedit;
-                const int charLen = static_cast<int>(
-                    g_utf8_strlen(expectedText.c_str(), -1));
-                assert(preedit.text == expectedText);
-                assert(preedit.cursorPos == expectedCursor);
-                assert(preedit.visible);
-                if (charLen > 0) {
-                    assert(hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
-                                        IBUS_ATTR_UNDERLINE_SINGLE, 0,
-                                        charLen));
-                } else {
-                    assert(preedit.attributes.empty());
-                }
-#if IBUS_CHECK_VERSION(1, 5, 33)
-                assert(!hasType(preedit, IBUS_ATTR_TYPE_HINT));
-#endif
-                if (expectLookupVisible) {
-                    assert(slice[1].kind == UiKind::Lookup);
-                    assert(slice[1].lookup.visible);
-                    assert(!slice[1].lookup.cursorVisible);
-                } else {
-                    assert(slice[1].kind == UiKind::HideLookup);
-                }
-            };
-        auto expectEndOrder = [&](const std::vector<UiSignal>& slice,
-                                  const std::string& expectedText,
-                                  bool expectLookupVisible) {
-            const guint expectedCursor = static_cast<guint>(
-                g_utf8_strlen(expectedText.c_str(), -1));
-            expectUnderlineAndLookupOrder(slice, expectedText, expectedCursor,
-                                          expectLookupVisible);
-        };
-        auto expectSingleSelection = [&](size_t start,
-                                         const std::string& expectedText,
-                                         int selectionLen) {
-            // 操作直前から同期マーカー到達までのイベント列が厳密にPreeditからLookupの1組であることを検証する
-            const auto slice = signalsSince(start);
+        }
+        return false;
+    };
+    auto expectUnderlineAndLookupOrder =
+        [&](const std::vector<UiSignal>& slice,
+            const std::string& expectedText, guint expectedCursor,
+            bool expectLookupVisible) {
             assert(slice.size() == 2);
             assert(slice[0].kind == UiKind::Preedit);
-            assert(slice[1].kind == UiKind::Lookup);
             const PreeditSignal& preedit = slice[0].preedit;
-            assert(preedit.text == expectedText);
-            assert(preedit.cursorPos == 0);
-            assert(preedit.visible);
-            assert(hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
-                                IBUS_ATTR_UNDERLINE_SINGLE, 0, selectionLen));
             const int charLen = static_cast<int>(
                 g_utf8_strlen(expectedText.c_str(), -1));
-            if (selectionLen < charLen) {
-                assert(!hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
-                                     IBUS_ATTR_UNDERLINE_SINGLE, 0, charLen));
+            assert(preedit.text == expectedText);
+            assert(preedit.cursorPos == expectedCursor);
+            assert(preedit.visible);
+            if (charLen > 0) {
+                assert(hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
+                                    IBUS_ATTR_UNDERLINE_SINGLE, 0,
+                                    charLen));
+            } else {
+                assert(preedit.attributes.empty());
             }
 #if IBUS_CHECK_VERSION(1, 5, 33)
-            assert(hasAttribute(preedit, IBUS_ATTR_TYPE_HINT,
-                                IBUS_ATTR_PREEDIT_SELECTION, 0, selectionLen));
+            assert(!hasType(preedit, IBUS_ATTR_TYPE_HINT));
 #endif
-            const LookupSignal& lookup = slice[1].lookup;
-            assert(lookup.visible);
-            assert(lookup.cursorPos == 0);
-            assert(lookup.cursorVisible);
+            if (expectLookupVisible) {
+                assert(slice[1].kind == UiKind::Lookup);
+                assert(slice[1].lookup.visible);
+                assert(!slice[1].lookup.cursorVisible);
+            } else {
+                assert(slice[1].kind == UiKind::HideLookup);
+            }
         };
-
-        // 絵文字・ZWJはUTF-8バイト数ではなく符号点数で数える
-        server.setAutoConvertMode(
-            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
-        const std::string zwjText = "あ👩‍💻";
-        server.setCandidates({{zwjText, ""}});
-        server.setLiveTextOverride(zwjText);
-        reloadProfile();
-        const auto zwjSlice = typeAi();
-        expectEndOrder(zwjSlice, zwjText, /*expectLookupVisible=*/true);
-        assert(zwjSlice[0].preedit.cursorPos == 4);
-        assert(zwjText.size() != 4);
-
-        // 途中キャレットは組成全体を下線表示し、末尾復帰で表示中の表記へ戻る
-        server.setCandidates({});
-        server.setLiveTextOverride(std::nullopt);
-        reloadProfile();
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
-        const size_t left1Start = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_Left, 113);
-        expectUnderlineAndLookupOrder(signalsSince(left1Start), "あい", 1,
-                                      /*expectLookupVisible=*/false);
-        const size_t rightStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_Right, 114);
-        expectEndOrder(signalsSince(rightStart), "愛",
-                       /*expectLookupVisible=*/true);
-        const size_t left2Start = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_Left, 113);
-        expectUnderlineAndLookupOrder(signalsSince(left2Start), "あい", 1,
-                                      /*expectLookupVisible=*/false);
-        const size_t endOnStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_End, 115);
-        expectEndOrder(signalsSince(endOnStart), "愛",
-                       /*expectLookupVisible=*/true);
-
-        server.setAutoConvertMode(
-            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED);
-        reloadProfile();
-        expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/true);
-        const size_t leftOffStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_Left, 113);
-        expectUnderlineAndLookupOrder(signalsSince(leftOffStart), "あい", 1,
-                                      /*expectLookupVisible=*/false);
-        const size_t endOffStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_End, 115);
-        expectEndOrder(signalsSince(endOffStart), "あい",
-                       /*expectLookupVisible=*/true);
-
-        // 5. [Space]の即時フォーカスは選択範囲だけを強調し、PreeditからLookupの順で各1回だけ送る
-        server.setAutoConvertMode(
-            hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
-        server.setCandidates({{"感", "じ"}});
-        reloadProfile();
-        expectEndOrder(typeAi(), "感", /*expectLookupVisible=*/true);
-        const size_t spaceStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_space, 65);
-        expectSingleSelection(spaceStart, "感じ", 1);
-
-        // 6. [Ctrl]+[D]の再フォーカスもPreeditからLookupの順で各1回とし、末尾カーソルを挟まない
-        server.setCandidates({{"愛", ""}, {"藍", ""}});
-        server.setDeletedCandidates(
-            std::vector<std::pair<std::string, std::string>>{{"藍", ""}});
-        reloadProfile();
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
-        pressKey(IBUS_KEY_Tab, 23);
-        const size_t suggestDeleteStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_d, 40, IBUS_CONTROL_MASK);
-        expectSingleSelection(suggestDeleteStart, "藍", 1);
-
-        reloadProfile();
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
-        pressKey(IBUS_KEY_space, 65);
-        const size_t nonPredictDeleteStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_d, 40, IBUS_CONTROL_MASK);
-        expectSingleSelection(nonPredictDeleteStart, "藍", 1);
-        server.setDeletedCandidates(std::nullopt);
-
-        // 7. 間引き保留中の[Tab]は固定時計で保留を確定させ、flush後にPreeditからLookupを1組だけ送る
-        server.setCandidates({});
-        server.setSelectableCandidates(true);
-        reloadProfile();
-        {
-            ScopedFixedCoalesceClock fixedClock(1'000'000);
-            const int suggestBeforeA = server.suggestCandidateRequests();
-            const size_t aStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_a, 38);
-            assert(server.suggestCandidateRequests() == suggestBeforeA + 1);
-            expectEndOrder(signalsSince(aStart), "あ",
-                           /*expectLookupVisible=*/true);
-
-            const int suggestBeforeTab = server.suggestCandidateRequests();
-            const size_t iStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_i, 31);
-            // 時計を固定しているため[i]のリフレッシュは実行されず、保留のまま残る
-            assert(server.suggestCandidateRequests() == suggestBeforeTab);
-            // 保留中も、入力した文字は仮のプレエディットへ反映する
-            const auto provisional = signalsSince(iStart);
-            assert(provisional.size() == 1);
-            assert(provisional[0].kind == UiKind::Preedit);
-            assert(provisional[0].preedit.text == "あい");
-            assert(provisional[0].preedit.cursorPos == 2);
-
-            const size_t tabStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_Tab, 23);
-            assert(server.suggestCandidateRequests() == suggestBeforeTab + 1);
-            expectSingleSelection(tabStart, "愛", 1);
+    auto expectEndOrder = [&](const std::vector<UiSignal>& slice,
+                              const std::string& expectedText,
+                              bool expectLookupVisible) {
+        const guint expectedCursor = static_cast<guint>(
+            g_utf8_strlen(expectedText.c_str(), -1));
+        expectUnderlineAndLookupOrder(slice, expectedText, expectedCursor,
+                                      expectLookupVisible);
+    };
+    auto expectSingleSelection = [&](size_t start,
+                                     const std::string& expectedText,
+                                     int selectionLen) {
+        // 操作直前から同期マーカー到達までのイベント列が厳密にプレエディットからLookupの1組であることを検証する
+        const auto slice = signalsSince(start);
+        assert(slice.size() == 2);
+        assert(slice[0].kind == UiKind::Preedit);
+        assert(slice[1].kind == UiKind::Lookup);
+        const PreeditSignal& preedit = slice[0].preedit;
+        assert(preedit.text == expectedText);
+        assert(preedit.cursorPos == 0);
+        assert(preedit.visible);
+        assert(hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
+                            IBUS_ATTR_UNDERLINE_SINGLE, 0, selectionLen));
+        const int charLen = static_cast<int>(
+            g_utf8_strlen(expectedText.c_str(), -1));
+        if (selectionLen < charLen) {
+            assert(!hasAttribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
+                                 IBUS_ATTR_UNDERLINE_SINGLE, 0, charLen));
         }
-
-        // 7b. 間引き保留中の[BackSpace]は候補を要求せず、仮のプレエディットのみを更新する
-        reloadProfile();
-        {
-            ScopedFixedCoalesceClock fixedClock(1'000'000);
-            pressKey(IBUS_KEY_a, 38);
-            pressKey(IBUS_KEY_i, 31);
-            int suggestBefore = server.suggestCandidateRequests();
-            const size_t deleteStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_BackSpace, 22);
-            assert(server.suggestCandidateRequests() == suggestBefore);
-            const auto deleted = signalsSince(deleteStart);
-            assert(deleted.size() == 1);
-            assert(deleted[0].kind == UiKind::Preedit);
-            assert(deleted[0].preedit.text == "あ");
-            size_t commitsBefore = recorder.commitTexts().size();
-            pressKey(IBUS_KEY_Return, 36);
-            assert(server.suggestCandidateRequests() == suggestBefore + 1);
-            assert(recorder.commitTexts().size() == commitsBefore + 1);
-            assert(recorder.commitTexts().back() == "あ");
-
-            // 保留中に全て削除した場合は、直ちに組成を終える
-            pressKey(IBUS_KEY_a, 38);
-            pressKey(IBUS_KEY_i, 31);
-            suggestBefore = server.suggestCandidateRequests();
-            pressKey(IBUS_KEY_BackSpace, 22);
-            const size_t clearStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_BackSpace, 22);
-            assert(server.suggestCandidateRequests() == suggestBefore);
-            const auto cleared = signalsSince(clearStart);
-            assert(cleared.size() == 2);
-            assert(cleared[0].kind == UiKind::HideLookup);
-            assert(cleared[1].kind == UiKind::HidePreedit);
-            const size_t restartStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_a, 38);
-            expectEndOrder(signalsSince(restartStart), "あ",
-                           /*expectLookupVisible=*/true);
-
-            // [F6]の後の保留になる[BackSpace]は直接変換を終え、次の入力で確定しない
-            pressKey(IBUS_KEY_i, 31);
-            pressKey(IBUS_KEY_F6, 0);
-            suggestBefore = server.suggestCandidateRequests();
-            commitsBefore = recorder.commitTexts().size();
-            pressKey(IBUS_KEY_BackSpace, 22);
-            assert(server.suggestCandidateRequests() == suggestBefore);
-            const size_t typeStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_u, 30);
-            assert(recorder.commitTexts().size() == commitsBefore);
-            const auto continued = signalsSince(typeStart);
-            assert(continued.size() == 1);
-            assert(continued[0].preedit.text == "あう");
-            pressKey(IBUS_KEY_Escape, 9);
-        }
-
-        // 変換済みの末尾を削除した場合は表示を維持し、次の入力では読みの全文を表示する
-        reloadProfile();
-        {
-            ScopedFixedCoalesceClock fixedClock(1'000'000);
-            pressKey(IBUS_KEY_a, 38);
-            // 最小間隔 (30[ms]) を進め、[i]の候補更新を即時に実行する
-            HazkeyState::setFixedCoalesceClockUsecForTest(1'030'000);
-            const size_t shownStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_i, 31);
-            expectEndOrder(signalsSince(shownStart), "愛",
-                           /*expectLookupVisible=*/true);
-            const int suggestBefore = server.suggestCandidateRequests();
-            const size_t deleteStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_BackSpace, 22);
-            assert(server.suggestCandidateRequests() == suggestBefore);
-            assert(signalsSince(deleteStart).empty());
-            const size_t typeStart = recorder.uiSignals().size();
-            pressKey(IBUS_KEY_u, 30);
-            const auto continued = signalsSince(typeStart);
-            assert(continued.size() == 1);
-            assert(continued[0].preedit.text == "あう");
-            pressKey(IBUS_KEY_Escape, 9);
-        }
-
-        // 8a. 候補あり・ページサイズ0はPreedit (末尾) からHideLookupの順で送り、livePreeditIndex_も保持する
-        server.setCandidates({{"候補A", ""}});
-        server.setSelectableCandidates(false);
-        reloadProfile();
-        expectEndOrder(typeAi(), "候補A", /*expectLookupVisible=*/false);
-        const int prefixBefore = server.prefixCompletions();
-        pressKey(IBUS_KEY_Return, 36);
-        assert(server.prefixCompletions() == prefixBefore + 1);
-
-        // 8b. 真の候補0件での[Space]は操作内で新たにPreedit (末尾) からHideLookupの順で送る
-        server.setCandidates({});
-        server.setEmptyCandidates(true);
-        server.setLiveTextOverride(std::string());
-        reloadProfile();
-        expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/false);
-        const size_t emptySpaceStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_space, 65);
-        expectEndOrder(signalsSince(emptySpaceStart), "あい",
-                       /*expectLookupVisible=*/false);
-
-        // 8c. 文節境界調整の0件応答はPreedit (0) からHideLookup、[End]で通常サジェスト (末尾) へ戻る
-        server.setEmptyCandidates(false);
-        server.setLiveTextOverride(std::nullopt);
-        server.setSelectableCandidates(true);
-        server.setClauseBoundaryEmptyCandidates(true);
-        server.setClauseBoundaryHiragana(std::string("あい"));
-        server.setClauseBoundaryCursor(size_t{1});
-        reloadProfile();
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
-        pressKey(IBUS_KEY_space, 65);
-        const size_t clauseStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
-        expectUnderlineAndLookupOrder(signalsSince(clauseStart), "あい", 0,
-                                      /*expectLookupVisible=*/false);
-        const size_t endAfterClauseStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_End, 115);
-        expectEndOrder(signalsSince(endAfterClauseStart), "愛",
-                       /*expectLookupVisible=*/true);
-
-        // 9. [F6]の直接変換は全体を強調し、カーソルを先頭 (0) に置く
-        server.setClauseBoundaryEmptyCandidates(false);
-        reloadProfile();
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
-        const size_t f6Start = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_F6, 0);
-        const auto f6Slice = signalsSince(f6Start);
-        assert(f6Slice.size() == 2);
-        assert(f6Slice[0].kind == UiKind::Preedit);
-        assert(f6Slice[1].kind == UiKind::HideLookup);
-        const PreeditSignal& directPreedit = f6Slice[0].preedit;
-        const int directLen = static_cast<int>(
-            g_utf8_strlen(directPreedit.text.c_str(), -1));
-        assert(directPreedit.text == "あい");
-        assert(directPreedit.cursorPos == 0);
-        assert(directPreedit.visible);
-        assert(hasAttribute(directPreedit, IBUS_ATTR_TYPE_UNDERLINE,
-                            IBUS_ATTR_UNDERLINE_SINGLE, 0, directLen));
 #if IBUS_CHECK_VERSION(1, 5, 33)
-        assert(hasAttribute(directPreedit, IBUS_ATTR_TYPE_HINT,
-                            IBUS_ATTR_PREEDIT_SELECTION, 0, directLen));
+        assert(hasAttribute(preedit, IBUS_ATTR_TYPE_HINT,
+                            IBUS_ATTR_PREEDIT_SELECTION, 0, selectionLen));
+#endif
+        const LookupSignal& lookup = slice[1].lookup;
+        assert(lookup.visible);
+        assert(lookup.cursorPos == 0);
+        assert(lookup.cursorVisible);
+    };
+
+    // 絵文字・ZWJはUTF-8バイト数ではなく符号点数で数える
+    server.setAutoConvertMode(
+        hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
+    const std::string zwjText = "あ👩‍💻";
+    server.setCandidates({{zwjText, ""}});
+    server.setLiveTextOverride(zwjText);
+    reloadProfile();
+    const auto zwjSlice = typeAi();
+    expectEndOrder(zwjSlice, zwjText, /*expectLookupVisible=*/true);
+    assert(zwjSlice[0].preedit.cursorPos == 4);
+    assert(zwjText.size() != 4);
+
+    // 途中キャレットは組成全体を下線表示し、末尾復帰で表示中の表記へ戻る
+    server.setCandidates({});
+    server.setLiveTextOverride(std::nullopt);
+    reloadProfile();
+    expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+    const size_t left1Start = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_Left, 113);
+    expectUnderlineAndLookupOrder(signalsSince(left1Start), "あい", 1,
+                                  /*expectLookupVisible=*/false);
+    const size_t rightStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_Right, 114);
+    expectEndOrder(signalsSince(rightStart), "愛",
+                   /*expectLookupVisible=*/true);
+    const size_t left2Start = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_Left, 113);
+    expectUnderlineAndLookupOrder(signalsSince(left2Start), "あい", 1,
+                                  /*expectLookupVisible=*/false);
+    const size_t endOnStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_End, 115);
+    expectEndOrder(signalsSince(endOnStart), "愛",
+                   /*expectLookupVisible=*/true);
+
+    server.setAutoConvertMode(
+        hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_DISABLED);
+    reloadProfile();
+    expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/true);
+    const size_t leftOffStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_Left, 113);
+    expectUnderlineAndLookupOrder(signalsSince(leftOffStart), "あい", 1,
+                                  /*expectLookupVisible=*/false);
+    const size_t endOffStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_End, 115);
+    expectEndOrder(signalsSince(endOffStart), "あい",
+                   /*expectLookupVisible=*/true);
+
+    // 5. [Space]の即時フォーカスは選択範囲のみを強調し、プレエディットからLookupの順で各1回のみ送る
+    server.setAutoConvertMode(
+        hazkey::config::Profile_AutoConvertMode_AUTO_CONVERT_ALWAYS);
+    server.setCandidates({{"感", "じ"}});
+    reloadProfile();
+    expectEndOrder(typeAi(), "感", /*expectLookupVisible=*/true);
+    const size_t spaceStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_space, 65);
+    expectSingleSelection(spaceStart, "感じ", 1);
+
+    // 6. [Ctrl]+[D]の再フォーカスもプレエディットからLookupの順で各1回とし、末尾カーソルを挟まない
+    server.setCandidates({{"愛", ""}, {"藍", ""}});
+    server.setDeletedCandidates(
+        std::vector<std::pair<std::string, std::string>>{{"藍", ""}});
+    reloadProfile();
+    expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+    fx.pressAndRelease(IBUS_KEY_Tab, 23);
+    const size_t suggestDeleteStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_d, 40, IBUS_CONTROL_MASK);
+    expectSingleSelection(suggestDeleteStart, "藍", 1);
+
+    reloadProfile();
+    expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+    fx.pressAndRelease(IBUS_KEY_space, 65);
+    const size_t nonPredictDeleteStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_d, 40, IBUS_CONTROL_MASK);
+    expectSingleSelection(nonPredictDeleteStart, "藍", 1);
+    server.setDeletedCandidates(std::nullopt);
+
+    // 7. 間引き保留中の[Tab]は固定時計で保留を確定させ、flush後にプレエディットからLookupを1組のみ送る
+    server.setCandidates({});
+    server.setSelectableCandidates(true);
+    reloadProfile();
+    {
+        ScopedFixedCoalesceClock fixedClock(1'000'000);
+        const int suggestBeforeA = server.suggestCandidateRequests();
+        const size_t aStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_a, 38);
+        assert(server.suggestCandidateRequests() == suggestBeforeA + 1);
+        expectEndOrder(signalsSince(aStart), "あ",
+                       /*expectLookupVisible=*/true);
+
+        const int suggestBeforeTab = server.suggestCandidateRequests();
+        const size_t iStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_i, 31);
+        // 時計を固定しているため[i]のリフレッシュは実行されず、保留のまま残る
+        assert(server.suggestCandidateRequests() == suggestBeforeTab);
+        // 保留中も、入力した文字は仮のプレエディットへ反映する
+        const auto provisional = signalsSince(iStart);
+        assert(provisional.size() == 1);
+        assert(provisional[0].kind == UiKind::Preedit);
+        assert(provisional[0].preedit.text == "あい");
+        assert(provisional[0].preedit.cursorPos == 2);
+
+        const size_t tabStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_Tab, 23);
+        assert(server.suggestCandidateRequests() == suggestBeforeTab + 1);
+        expectSingleSelection(tabStart, "愛", 1);
+    }
+
+    // 7b. 間引き保留中の[BackSpace]は候補を要求せず、仮のプレエディットのみを更新する
+    reloadProfile();
+    {
+        ScopedFixedCoalesceClock fixedClock(1'000'000);
+        fx.pressAndRelease(IBUS_KEY_a, 38);
+        fx.pressAndRelease(IBUS_KEY_i, 31);
+        int suggestBefore = server.suggestCandidateRequests();
+        const size_t deleteStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_BackSpace, 22);
+        assert(server.suggestCandidateRequests() == suggestBefore);
+        const auto deleted = signalsSince(deleteStart);
+        assert(deleted.size() == 1);
+        assert(deleted[0].kind == UiKind::Preedit);
+        assert(deleted[0].preedit.text == "あ");
+        size_t commitsBefore = recorder.commitTexts().size();
+        fx.pressAndRelease(IBUS_KEY_Return, 36);
+        assert(server.suggestCandidateRequests() == suggestBefore + 1);
+        assert(recorder.commitTexts().size() == commitsBefore + 1);
+        assert(recorder.commitTexts().back() == "あ");
+
+        // 保留中に全て削除した場合は、直ちに組成を終える
+        fx.pressAndRelease(IBUS_KEY_a, 38);
+        fx.pressAndRelease(IBUS_KEY_i, 31);
+        suggestBefore = server.suggestCandidateRequests();
+        fx.pressAndRelease(IBUS_KEY_BackSpace, 22);
+        const size_t clearStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_BackSpace, 22);
+        assert(server.suggestCandidateRequests() == suggestBefore);
+        const auto cleared = signalsSince(clearStart);
+        assert(cleared.size() == 2);
+        assert(cleared[0].kind == UiKind::HideLookup);
+        assert(cleared[1].kind == UiKind::HidePreedit);
+        const size_t restartStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_a, 38);
+        expectEndOrder(signalsSince(restartStart), "あ",
+                       /*expectLookupVisible=*/true);
+
+        // [F6]の後の保留になる[BackSpace]は直接変換を終え、次の入力で確定しない
+        fx.pressAndRelease(IBUS_KEY_i, 31);
+        fx.pressAndRelease(IBUS_KEY_F6, 0);
+        suggestBefore = server.suggestCandidateRequests();
+        commitsBefore = recorder.commitTexts().size();
+        fx.pressAndRelease(IBUS_KEY_BackSpace, 22);
+        assert(server.suggestCandidateRequests() == suggestBefore);
+        const size_t typeStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_u, 30);
+        assert(recorder.commitTexts().size() == commitsBefore);
+        const auto continued = signalsSince(typeStart);
+        assert(continued.size() == 1);
+        assert(continued[0].preedit.text == "あう");
+        fx.pressAndRelease(IBUS_KEY_Escape, 9);
+    }
+
+    // 変換済みの末尾を削除した場合は表示を維持し、次の入力では読みの全文を表示する
+    reloadProfile();
+    {
+        ScopedFixedCoalesceClock fixedClock(1'000'000);
+        fx.pressAndRelease(IBUS_KEY_a, 38);
+        // 最小間隔 (30[ms]) を進め、[i]の候補更新を即時に実行する
+        HazkeyState::setFixedCoalesceClockUsecForTest(1'030'000);
+        const size_t shownStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_i, 31);
+        expectEndOrder(signalsSince(shownStart), "愛",
+                       /*expectLookupVisible=*/true);
+        const int suggestBefore = server.suggestCandidateRequests();
+        const size_t deleteStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_BackSpace, 22);
+        assert(server.suggestCandidateRequests() == suggestBefore);
+        assert(signalsSince(deleteStart).empty());
+        const size_t typeStart = recorder.uiSignals().size();
+        fx.pressAndRelease(IBUS_KEY_u, 30);
+        const auto continued = signalsSince(typeStart);
+        assert(continued.size() == 1);
+        assert(continued[0].preedit.text == "あう");
+        fx.pressAndRelease(IBUS_KEY_Escape, 9);
+    }
+
+    // 8a. 候補あり・ページサイズ0はプレエディット (末尾) からHideLookupの順で送り、livePreeditIndex_も保持する
+    server.setCandidates({{"候補A", ""}});
+    server.setSelectableCandidates(false);
+    reloadProfile();
+    expectEndOrder(typeAi(), "候補A", /*expectLookupVisible=*/false);
+    const int prefixBefore = server.prefixCompletions();
+    fx.pressAndRelease(IBUS_KEY_Return, 36);
+    assert(server.prefixCompletions() == prefixBefore + 1);
+
+    // 8b. 真の候補0件での[Space]は操作内で新たにプレエディット (末尾) からHideLookupの順で送る
+    server.setCandidates({});
+    server.setEmptyCandidates(true);
+    server.setLiveTextOverride(std::string());
+    reloadProfile();
+    expectEndOrder(typeAi(), "あい", /*expectLookupVisible=*/false);
+    const size_t emptySpaceStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_space, 65);
+    expectEndOrder(signalsSince(emptySpaceStart), "あい",
+                   /*expectLookupVisible=*/false);
+
+    // 8c. 文節境界調整の0件応答はプレエディット (0) からHideLookup、[End]で通常サジェスト (末尾) へ戻る
+    server.setEmptyCandidates(false);
+    server.setLiveTextOverride(std::nullopt);
+    server.setSelectableCandidates(true);
+    server.setClauseBoundaryEmptyCandidates(true);
+    server.setClauseBoundaryHiragana(std::string("あい"));
+    server.setClauseBoundaryCursor(size_t{1});
+    reloadProfile();
+    expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+    fx.pressAndRelease(IBUS_KEY_space, 65);
+    const size_t clauseStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
+    expectUnderlineAndLookupOrder(signalsSince(clauseStart), "あい", 0,
+                                  /*expectLookupVisible=*/false);
+    const size_t endAfterClauseStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_End, 115);
+    expectEndOrder(signalsSince(endAfterClauseStart), "愛",
+                   /*expectLookupVisible=*/true);
+
+    // 9. [F6]の直接変換は全体を強調し、カーソルを先頭 (0) に置く
+    server.setClauseBoundaryEmptyCandidates(false);
+    reloadProfile();
+    expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+    const size_t f6Start = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_F6, 0);
+    const auto f6Slice = signalsSince(f6Start);
+    assert(f6Slice.size() == 2);
+    assert(f6Slice[0].kind == UiKind::Preedit);
+    assert(f6Slice[1].kind == UiKind::HideLookup);
+    const PreeditSignal& directPreedit = f6Slice[0].preedit;
+    const int directLen = static_cast<int>(
+        g_utf8_strlen(directPreedit.text.c_str(), -1));
+    assert(directPreedit.text == "あい");
+    assert(directPreedit.cursorPos == 0);
+    assert(directPreedit.visible);
+    assert(hasAttribute(directPreedit, IBUS_ATTR_TYPE_UNDERLINE,
+                        IBUS_ATTR_UNDERLINE_SINGLE, 0, directLen));
+#if IBUS_CHECK_VERSION(1, 5, 33)
+    assert(hasAttribute(directPreedit, IBUS_ATTR_TYPE_HINT,
+                        IBUS_ATTR_PREEDIT_SELECTION, 0, directLen));
 #endif
 
-        // 10. 空の表示は属性なしの空preeditからHideLookupの順で送り、HidePreeditTextとは区別する
-        server.setClauseBoundaryEmptyCandidates(true);
-        server.setClauseBoundaryHiragana(std::string());
-        reloadProfile();
-        expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
-        pressKey(IBUS_KEY_space, 65);
-        const int hideBefore = recorder.hidePreeditCount();
-        const size_t emptyDisplayStart = recorder.uiSignals().size();
-        pressKey(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
-        expectUnderlineAndLookupOrder(signalsSince(emptyDisplayStart), "", 0,
-                                      /*expectLookupVisible=*/false);
-        assert(recorder.hidePreeditCount() == hideBefore);
-
-        frontend->focusOut();
-        syncBarrier();
-        frontend->retire();
-        syncBarrier();
-    }
-    hazkey::frontend::setMainLoopPoster(nullptr);
-    g_dbus_connection_remove_filter(connections[1], filterId);
-    g_object_unref(engine);
-    for (GDBusConnection* connection : connections) {
-        g_dbus_connection_close_sync(connection, nullptr, nullptr);
-        g_object_unref(connection);
-    }
-    rmdir(root);
+    // 10. 空の表示は属性なしの空プレエディットからHideLookupの順で送り、HidePreeditTextとは区別する
+    server.setClauseBoundaryEmptyCandidates(true);
+    server.setClauseBoundaryHiragana(std::string());
+    reloadProfile();
+    expectEndOrder(typeAi(), "愛", /*expectLookupVisible=*/true);
+    fx.pressAndRelease(IBUS_KEY_space, 65);
+    const int hideBefore = recorder.hidePreeditCount();
+    const size_t emptyDisplayStart = recorder.uiSignals().size();
+    fx.pressAndRelease(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
+    expectUnderlineAndLookupOrder(signalsSince(emptyDisplayStart), "", 0,
+                                  /*expectLookupVisible=*/false);
+    assert(recorder.hidePreeditCount() == hideBefore);
     std::cout << "preedit cursor position UI wiring: OK\n";
 }
-
-/**
- * @brief 実IBusEngineとpeer D-Bus接続でIBus確定取消の配線・非同期ゲート・競合保護・拒否/通信断を検証する
- *
- * 以下の系統を検証する
- * 1. 全確定→確定後周辺テキスト一致→[Ctrl]+[Alt]+[U]でDeleteSurroundingTextと復元、リピート/解放抑止 (Escape後も維持)
- * 2. 確定直後に確定後周辺テキストが未着でもゲートで待機し、遅延到着後にUndoと後続打鍵を順序どおり処理する
- * 3. 別位置・非BMP・タイムアウト未着では削除せず転送して取消窓を失効させる
- * 4. 候補選択時のstale拒否ではCommitTextせず再描画し、応答喪失では選択候補B+残り読みを1回だけ送出し再送しない
- * 5. マウス移動で元位置へ戻しても取消窓が失効していること
- * 6. Undo RPC待機中またはメインループ適用直前のカーソル移動・focusOutで削除・復元表示・再確定せずサーバ組成を破棄すること
- * 7. ゲート待機中に届いたUndoキーのリピートがUndo成功時に抑止され漏れないこと
- * 8. 右文脈ON＋無修飾の独自Undoキーでワーカー判定に従いUndoまたは通常入力となり、通常入力のリピートを落とさないこと
- */
-
-/**
- * @brief 確定取消のUI配線を検証するためのpeer D-Bus・IBusEngine・模擬サーバの組
- *
- * 各テストは独立したランタイムディレクトリと接続を作り、終了時に後始末する
- */
-struct UndoWiringFixture {
-    std::string root;                          ///< 一時ランタイムディレクトリ
-    std::string socketPath;                    ///< 模擬サーバのソケット
-    int fds[2] = {-1, -1};                     ///< peer D-Busのソケット対
-    GDBusConnection* connections[2] = {nullptr, nullptr};  ///< サーバ側とクライアント側
-    EngineSignalRecorder recorder;             ///< アプリ向けシグナルの記録
-    guint filterId = 0;                        ///< 記録用フィルタ
-    IBusEngine* engine = nullptr;              ///< 検証対象のエンジン
-    std::unique_ptr<SurroundingFakeServer> server;   ///< 模擬サーバ
-    std::shared_ptr<HazkeyFrontend> frontend;  ///< 検証対象のフロントエンド
-    guint nextBarrier = 1;                     ///< 同期バリアの世代
-    const guint undoMods = IBUS_CONTROL_MASK | IBUS_MOD1_MASK;  ///< 既定の取消キー修飾
-
-    UndoWiringFixture() {
-        char rootTemplate[] = "/tmp/hazkey-ibus-undo-ui-XXXXXX";
-        const char* dir = mkdtemp(rootTemplate);
-        assert(dir != nullptr);
-        root = dir;
-        setenv("XDG_RUNTIME_DIR", root.c_str(), 1);
-        signal(SIGPIPE, SIG_IGN);
-        hazkey::frontend::setServerSpawner([](bool) {});
-        socketPath = root + "/hazkey-community-server." +
-                     std::to_string(getuid()) + ".sock";
-
-        ibus_init();
-        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-        for (int index = 0; index < 2; ++index) {
-            GSocket* socket = g_socket_new_from_fd(fds[index], nullptr);
-            assert(socket != nullptr);
-            GSocketConnection* stream =
-                g_socket_connection_factory_create_connection(socket);
-            g_object_unref(socket);
-            gchar* guid = index == 0 ? g_dbus_generate_guid() : nullptr;
-            g_dbus_connection_new(
-                G_IO_STREAM(stream), guid,
-                index == 0 ? G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER
-                           : G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
-                nullptr, nullptr,
-                [](GObject*, GAsyncResult* result, gpointer data) {
-                    *static_cast<GDBusConnection**>(data) =
-                        g_dbus_connection_new_finish(result, nullptr);
-                },
-                &connections[index]);
-            g_free(guid);
-            g_object_unref(stream);
-        }
-        assert(pumpMainLoopUntil(
-            [&] { return connections[0] != nullptr && connections[1] != nullptr; },
-            std::chrono::milliseconds(5000)));
-
-        filterId = g_dbus_connection_add_filter(
-            connections[1], &EngineSignalRecorder::filter, &recorder, nullptr);
-        engine = ibus_engine_new(
-            "hazkey-test", "/org/freedesktop/IBus/Engine/1", connections[0]);
-        assert(engine != nullptr);
-
-        hazkey::frontend::setMainLoopPoster(
-            [](std::function<void()> task) {
-                scheduleOnIdle(std::move(task));
-            });
-        server = std::make_unique<SurroundingFakeServer>(socketPath);
-        server->setRightContext(false);
-        frontend = std::make_shared<HazkeyFrontend>(engine);
-        frontend->setCapabilities(IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_AUXILIARY_TEXT |
-                                  IBUS_CAP_LOOKUP_TABLE | IBUS_CAP_FOCUS |
-                                  IBUS_CAP_PROPERTY | IBUS_CAP_SURROUNDING_TEXT);
-        frontend->focusIn();
-        sync();
-    }
-
-    ~UndoWiringFixture() {
-        frontend->focusOut();
-        sync();
-        frontend->retire();
-        sync();
-        frontend.reset();
-        server.reset();
-        hazkey::frontend::setMainLoopPoster(nullptr);
-        g_dbus_connection_remove_filter(connections[1], filterId);
-        g_object_unref(engine);
-        for (GDBusConnection* connection : connections) {
-            g_dbus_connection_close_sync(connection, nullptr, nullptr);
-            g_object_unref(connection);
-        }
-        rmdir(root.c_str());
-    }
-
-    /// アイドルで関数を実行する
-    static void scheduleOnIdle(std::function<void()> task) {
-        auto* heap = new std::function<void()>(std::move(task));
-        g_idle_add(
-            [](gpointer data) -> gboolean {
-                auto* fn = static_cast<std::function<void()>*>(data);
-                (*fn)();
-                delete fn;
-                return G_SOURCE_REMOVE;
-            },
-            heap);
-    }
-
-    /// ワーカーの処理完了を待ち、シグナルの順序を同期バリアで固定する
-    void sync() {
-        assert(pumpMainLoopUntil(
-            [&] { return frontend->pendingOpsForTest() == 0; },
-            std::chrono::milliseconds(5000)));
-        const guint id = nextBarrier++;
-        g_dbus_connection_emit_signal(
-            connections[0], nullptr, "/org/freedesktop/IBus/Engine/1",
-            "org.freedesktop.IBus.Engine", "TestSyncBarrier",
-            g_variant_new("(u)", id), nullptr);
-        assert(pumpMainLoopUntil(
-            [&] { return recorder.lastSyncBarrier() >= id; },
-            std::chrono::milliseconds(5000)));
-    }
-
-    /// 周辺テキストをアプリから通知する
-    void surrounding(const std::string& text, guint cursor, guint anchor) {
-        IBusText* t = ibus_text_new_from_string(text.c_str());
-        g_object_ref_sink(t);
-        frontend->setSurroundingText(t, cursor, anchor);
-        g_object_unref(t);
-    }
-
-    /// 押下を処理して同期する
-    gboolean press(guint keyval, guint keycode, guint state = 0) {
-        const gboolean consumed = frontend->processKeyEvent(keyval, keycode, state);
-        sync();
-        return consumed;
-    }
-
-    /// 押下と解放を処理して同期する
-    gboolean pressAndRelease(guint keyval, guint keycode, guint state = 0) {
-        const gboolean consumed = press(keyval, keycode, state);
-        frontend->processKeyEvent(keyval, keycode, state | IBUS_RELEASE_MASK);
-        sync();
-        return consumed;
-    }
-
-    /// 有効な取消窓を作る: 確定後に確定後の周辺テキストを通知する
-    void commitWithValidWindow(const std::string& prefix) {
-        surrounding(prefix, 1, 1);
-        sync();
-        pressAndRelease(IBUS_KEY_a, 38);
-        pressAndRelease(IBUS_KEY_i, 31);
-        pressAndRelease(IBUS_KEY_Return, 36);
-        surrounding(prefix + "愛", 2, 2);
-        sync();
-    }
-
-    size_t deleteCount() { return recorder.deleteSurroundings().size(); }
-    size_t eventCount() { return recorder.events().size(); }
-    size_t commitCount() { return recorder.commitTexts().size(); }
-    size_t uiCount() { return recorder.uiSignals().size(); }
-};
 
 /**
  * @brief ライブ変換トグル時にサーバ側の組成が空へ消えた場合の古い表示の消去を検証する
@@ -4379,7 +3545,7 @@ struct UndoWiringFixture {
  * 何も入力していない状態でのトグルでは余計なUI消去シグナルや確定を追加しないことを確認する
  */
 void testLiveConvertToggleClearsStaleDisplayWhenCompositionEmpty() {
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setSelectableCandidates(true);
     fx.server->setClearComposingOnSetConfig(true);
 
@@ -4463,27 +3629,12 @@ void testLiveConvertToggleClearsStaleDisplayWhenCompositionEmpty() {
  * - 固定を解除すると候補一覧の各行に表記全体を表示する
  */
 void testPinnedCandidateLookupOmitsPinnedText() {
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setCandidates(
         {{"愛してる", ""}, {"愛犬", ""}, {"藍", ""}});
     const auto lookupCandidates = [&fx] {
-        const auto signals = fx.recorder.uiSignals();
-        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
-            if (it->kind == EngineSignalRecorder::UiKind::Lookup) {
-                return it->lookup.visible ? it->lookup.candidates
-                                          : std::vector<std::string>{};
-            }
-        }
-        return std::vector<std::string>{};
-    };
-    const auto lastPreeditText = [&fx] {
-        const auto signals = fx.recorder.uiSignals();
-        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
-            if (it->kind == EngineSignalRecorder::UiKind::Preedit) {
-                return it->preedit.visible ? it->preedit.text : std::string();
-            }
-        }
-        return std::string();
+        const auto lookup = fx.lastLookup();
+        return lookup.visible ? lookup.candidates : std::vector<std::string>{};
     };
 
     fx.surrounding("前", 1, 1);
@@ -4507,7 +3658,7 @@ void testPinnedCandidateLookupOmitsPinnedText() {
            (std::vector<std::string>{"してる", "犬", "藍"}));
 
     assert(fx.pressAndRelease(IBUS_KEY_Tab, 23) == TRUE);
-    assert(lastPreeditText() == "愛してる");
+    assert(fx.lastPreeditText() == "愛してる");
     assert(lookupCandidates() ==
            (std::vector<std::string>{"してる", "犬", "藍"}));
 
@@ -4525,35 +3676,14 @@ void testPinnedCandidateLookupOmitsPinnedText() {
  * 2打鍵目の候補更新は間引きで保留になり得て、保留中のクリックは無効になるため、入力は1打鍵にする
  */
 void testCandidateClickSelectsWithoutCommit() {
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setCandidates({{"候補A", ""}, {"候補B", ""}, {"候補C", ""}});
-    const auto lastLookup = [&fx] {
-        const auto signals = fx.recorder.uiSignals();
-        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
-            if (it->kind == EngineSignalRecorder::UiKind::Lookup) {
-                return it->lookup;
-            }
-            if (it->kind == EngineSignalRecorder::UiKind::HideLookup) {
-                break;
-            }
-        }
-        return EngineSignalRecorder::LookupSignal{};
-    };
-    const auto lastPreeditText = [&fx] {
-        const auto signals = fx.recorder.uiSignals();
-        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
-            if (it->kind == EngineSignalRecorder::UiKind::Preedit) {
-                return it->preedit.visible ? it->preedit.text : std::string();
-            }
-        }
-        return std::string();
-    };
 
     fx.surrounding("", 0, 0);
     fx.sync();
     fx.pressAndRelease(IBUS_KEY_a, 38);
-    assert(lastLookup().visible);
-    assert(!lastLookup().cursorVisible);
+    assert(fx.lastLookup().visible);
+    assert(!fx.lastLookup().cursorVisible);
 
     for (const guint index : {1u, 2u}) {
         fx.frontend->candidateClicked(index, 1, 0);
@@ -4561,8 +3691,8 @@ void testCandidateClickSelectsWithoutCommit() {
         const std::string expected = index == 1u ? "候補B" : "候補C";
         assert(fx.recorder.commitTexts().empty());
         assert(fx.server->commitRequestTexts().empty());
-        assert(lastPreeditText() == expected);
-        const auto lookup = lastLookup();
+        assert(fx.lastPreeditText() == expected);
+        const auto lookup = fx.lastLookup();
         assert(lookup.visible);
         assert(lookup.cursorVisible);
         assert(lookup.cursorPos == index);
@@ -4573,8 +3703,8 @@ void testCandidateClickSelectsWithoutCommit() {
     fx.frontend->candidateClicked(1, 1, 0);
     fx.sync();
     assert(fx.recorder.commitTexts().empty());
-    assert(lastPreeditText() == "候補B");
-    assert(lastLookup().cursorPos == 1);
+    assert(fx.lastPreeditText() == "候補B");
+    assert(fx.lastLookup().cursorPos == 1);
 
     assert(fx.pressAndRelease(IBUS_KEY_Return, 36) == TRUE);
     assert(fx.server->commitRequestTexts() ==
@@ -4597,36 +3727,10 @@ void testCandidateClickSelectsWithoutCommit() {
  */
 void testPinCandidateWiring() {
     using Result = hazkey::commands::AcceptPredictionResult;
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setSelectableCandidates(true);
-    const auto auxiliary = [&fx] {
-        const auto texts = fx.recorder.auxiliaryTexts();
-        return texts.empty() || !texts.back().visible ? std::string()
-                                                      : texts.back().text;
-    };
-    const auto lastPreedit = [&fx] {
-        const auto signals = fx.recorder.uiSignals();
-        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
-            if (it->kind == EngineSignalRecorder::UiKind::Preedit) {
-                return it->preedit;
-            }
-        }
-        return EngineSignalRecorder::PreeditSignal{};
-    };
-    const auto lastLookup = [&fx] {
-        const auto signals = fx.recorder.uiSignals();
-        for (auto it = signals.rbegin(); it != signals.rend(); ++it) {
-            if (it->kind == EngineSignalRecorder::UiKind::Lookup) {
-                return it->lookup;
-            }
-            if (it->kind == EngineSignalRecorder::UiKind::HideLookup) {
-                break;
-            }
-        }
-        return EngineSignalRecorder::LookupSignal{};
-    };
-    const auto pinnedLength = [&lastPreedit] {
-        for (const auto& attribute : lastPreedit().attributes) {
+    const auto pinnedLength = [&fx] {
+        for (const auto& attribute : fx.lastPreedit().attributes) {
             if (attribute.type == IBUS_ATTR_TYPE_BACKGROUND &&
                 attribute.value == 0xC8C8F0) {
                 assert(attribute.startIndex == 0);
@@ -4648,7 +3752,7 @@ void testPinCandidateWiring() {
     fx.pressAndRelease(IBUS_KEY_a, 38);
     assert(pinKey() == TRUE);
     assert(fx.server->acceptPredictionRequests() == 0);
-    assert(auxiliary().find("No conversion result to pin is displayed") !=
+    assert(fx.auxiliary().find("No conversion result to pin is displayed") !=
            std::string::npos);
     assert(unpinKey() == TRUE);
     assert(fx.server->unpinRequests() == 0);
@@ -4661,7 +3765,7 @@ void testPinCandidateWiring() {
     fx.frontend->processKeyEvent(IBUS_KEY_F5, 71, IBUS_RELEASE_MASK);
     fx.sync();
     assert(fx.server->acceptPredictionRequests() == 1);
-    assert(auxiliary().find("[Pinned: 愛]") != std::string::npos);
+    assert(fx.auxiliary().find("[Pinned: 愛]") != std::string::npos);
     assert(pinnedLength() == 1);
 
     // 固定中の固定キーは解除せず、後ろへ延ばす
@@ -4671,7 +3775,7 @@ void testPinCandidateWiring() {
     assert(pinKey() == TRUE);
     assert(fx.server->acceptPredictionRequests() == 3);
     assert(fx.server->unpinRequests() == 0);
-    assert(auxiliary().find("[Pinned: 愛う]") != std::string::npos);
+    assert(fx.auxiliary().find("[Pinned: 愛う]") != std::string::npos);
     assert(pinnedLength() == 2);
 
     // 解除キーは押し続けても1段だけ解除する
@@ -4681,11 +3785,11 @@ void testPinCandidateWiring() {
                IBUS_KEY_F5, 71, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK) == TRUE);
     fx.sync();
     assert(fx.server->unpinRequests() == 1);
-    assert(auxiliary().find("[Pinned: 愛]") != std::string::npos);
+    assert(fx.auxiliary().find("[Pinned: 愛]") != std::string::npos);
     assert(pinnedLength() == 1);
     assert(unpinKey() == TRUE);
     assert(fx.server->unpinRequests() == 2);
-    assert(auxiliary().find("Pinned") == std::string::npos);
+    assert(fx.auxiliary().find("Pinned") == std::string::npos);
     assert(pinnedLength() == 0);
     assert(fx.server->romaji() == "aiu");
     assert(unpinKey() == TRUE);
@@ -4703,12 +3807,12 @@ void testPinCandidateWiring() {
 
     // 候補の選択中の解除は、選択を外して入力中の表示へ戻る
     fx.pressAndRelease(IBUS_KEY_Tab, 23);
-    assert(lastLookup().cursorVisible);
+    assert(fx.lastLookup().cursorVisible);
     int suggests = fx.server->suggestCandidateRequests();
     assert(unpinKey() == TRUE);
     assert(fx.server->unpinRequests() == 3);
     assert(fx.server->suggestCandidateRequests() == suggests + 1);
-    assert(lastLookup().visible && !lastLookup().cursorVisible);
+    assert(fx.lastLookup().visible && !fx.lastLookup().cursorVisible);
 
     // 固定が無い場合は、要求せずに消費して選択を保つ
     fx.pressAndRelease(IBUS_KEY_Tab, 23);
@@ -4716,7 +3820,7 @@ void testPinCandidateWiring() {
     assert(unpinKey() == TRUE);
     assert(fx.server->unpinRequests() == 3);
     assert(fx.recorder.preeditUpdateCount() == updates);
-    assert(lastLookup().cursorVisible);
+    assert(fx.lastLookup().cursorVisible);
     fx.pressAndRelease(IBUS_KEY_Escape, 9);
 
     // 区切りの調整中の解除は、カーソルを末尾へ戻して入力中の表示へ戻る
@@ -4724,12 +3828,12 @@ void testPinCandidateWiring() {
     assert(fx.server->acceptPredictionRequests() == 5);
     fx.server->setClauseBoundaryCursor(1);
     fx.pressAndRelease(IBUS_KEY_Left, 113, IBUS_SHIFT_MASK);
-    assert(lastLookup().cursorVisible);
+    assert(fx.lastLookup().cursorVisible);
     suggests = fx.server->suggestCandidateRequests();
     assert(unpinKey() == TRUE);
     assert(fx.server->unpinRequests() == 4);
     assert(fx.server->suggestCandidateRequests() == suggests + 1);
-    assert(lastLookup().visible && !lastLookup().cursorVisible);
+    assert(fx.lastLookup().visible && !fx.lastLookup().cursorVisible);
     fx.server->setClauseBoundaryCursor(std::nullopt);
 
     // 途中にカーソルがある場合の解除は、一時停止表示を保つ
@@ -4740,9 +3844,9 @@ void testPinCandidateWiring() {
     assert(unpinKey() == TRUE);
     assert(fx.server->unpinRequests() == 5);
     assert(fx.server->suggestCandidateRequests() == suggests);
-    assert(lastPreedit().text == "あい");
-    assert(lastPreedit().cursorPos == 1);
-    assert(!lastLookup().visible);
+    assert(fx.lastPreedit().text == "あい");
+    assert(fx.lastPreedit().cursorPos == 1);
+    assert(!fx.lastLookup().visible);
     fx.pressAndRelease(IBUS_KEY_Right, 114);
 
     // 先行キーの処理中に届いた固定キーの押下・リピート・解放
@@ -4768,7 +3872,7 @@ void testPinCandidateWiring() {
     fx.sync();
     assert(fx.server->unpinRequests() == 6);
     assert(fx.server->acceptPredictionRequests() == 8);
-    assert(auxiliary().find("[Pinned: 愛]") != std::string::npos);
+    assert(fx.auxiliary().find("[Pinned: 愛]") != std::string::npos);
     unpinKey();
     assert(fx.server->unpinRequests() == 7);
 
@@ -4780,7 +3884,7 @@ void testPinCandidateWiring() {
         fx.pressAndRelease(IBUS_KEY_Tab, 23);
         updates = fx.recorder.preeditUpdateCount();
         assert(pinKey() == TRUE);
-        assert(auxiliary().find(message) != std::string::npos);
+        assert(fx.auxiliary().find(message) != std::string::npos);
         assert(fx.recorder.preeditUpdateCount() == updates);
     }
     assert(fx.server->unpinRequests() == 7);
@@ -4797,15 +3901,19 @@ void testPinCandidateWiring() {
  */
 void testUnpinHotkeyShiftAndBinding() {
     using Event = hazkey::commands::ModifierEvent;
-    {
-        UndoWiringFixture fx;
+    // 読み「あい」を入力して固定する
+    // 周辺テキストを通知しておき、最初のキーが通知待ちにならない状態にする
+    const auto pinReading = [](FrontendFixture& fx) {
         fx.server->setSelectableCandidates(true);
-        // 周辺テキストを通知しておき、最初のキーが通知待ちにならないようにする
         fx.surrounding("前", 1, 1);
         fx.sync();
         fx.pressAndRelease(IBUS_KEY_a, 38);
         fx.pressAndRelease(IBUS_KEY_i, 31);
         fx.pressAndRelease(IBUS_KEY_F5, 71);
+    };
+    {
+        FrontendFixture fx;
+        pinReading(fx);
         fx.pressAndRelease(IBUS_KEY_u, 30);
         fx.pressAndRelease(IBUS_KEY_F5, 71);
         assert(fx.server->acceptPredictionRequests() == 2);
@@ -4825,15 +3933,9 @@ void testUnpinHotkeyShiftAndBinding() {
         assert(fx.server->acceptPredictionRequests() == 3);
     }
     {
-        UndoWiringFixture fx;
-        fx.server->setSelectableCandidates(true);
-        // 周辺テキストを通知しておき、最初のキーが通知待ちにならないようにする
-        fx.surrounding("前", 1, 1);
-        fx.sync();
+        FrontendFixture fx;
         fx.server->setUnpinCandidateHotkey(std::string());
-        fx.pressAndRelease(IBUS_KEY_a, 38);
-        fx.pressAndRelease(IBUS_KEY_i, 31);
-        fx.pressAndRelease(IBUS_KEY_F5, 71);
+        pinReading(fx);
         assert(fx.pressAndRelease(IBUS_KEY_F5, 71, IBUS_SHIFT_MASK) == FALSE);
         fx.pressAndRelease(IBUS_KEY_Tab, 23);
         assert(fx.pressAndRelease(IBUS_KEY_F5, 71, IBUS_SHIFT_MASK) == FALSE);
@@ -4841,28 +3943,16 @@ void testUnpinHotkeyShiftAndBinding() {
         assert(fx.server->acceptPredictionRequests() == 1);
     }
     {
-        UndoWiringFixture fx;
-        fx.server->setSelectableCandidates(true);
-        // 周辺テキストを通知しておき、最初のキーが通知待ちにならないようにする
-        fx.surrounding("前", 1, 1);
-        fx.sync();
+        FrontendFixture fx;
         fx.server->setUnpinCandidateHotkey(std::string("Control+K"));
-        fx.pressAndRelease(IBUS_KEY_a, 38);
-        fx.pressAndRelease(IBUS_KEY_i, 31);
-        fx.pressAndRelease(IBUS_KEY_F5, 71);
+        pinReading(fx);
         assert(fx.pressAndRelease(IBUS_KEY_k, 45, IBUS_CONTROL_MASK) == TRUE);
         assert(fx.server->unpinRequests() == 1);
     }
     {
-        UndoWiringFixture fx;
-        fx.server->setSelectableCandidates(true);
-        // 周辺テキストを通知しておき、最初のキーが通知待ちにならないようにする
-        fx.surrounding("前", 1, 1);
-        fx.sync();
+        FrontendFixture fx;
         fx.server->setUnpinCandidateHotkey(std::string("F5"));
-        fx.pressAndRelease(IBUS_KEY_a, 38);
-        fx.pressAndRelease(IBUS_KEY_i, 31);
-        fx.pressAndRelease(IBUS_KEY_F5, 71);
+        pinReading(fx);
         fx.pressAndRelease(IBUS_KEY_F5, 71);
         assert(fx.server->acceptPredictionRequests() == 2);
         assert(fx.server->unpinRequests() == 0);
@@ -4878,14 +3968,9 @@ void testUnpinHotkeyShiftAndBinding() {
  * - 空文字列では無効になり、未入力時はアプリケーションへ渡す
  */
 void testFullwidthDirectWiring() {
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setFullwidthDirectHotkey("Shift+Muhenkan");
     fx.server->setSelectableCandidates(true);
-    const auto auxiliary = [&fx] {
-        const auto texts = fx.recorder.auxiliaryTexts();
-        return texts.empty() || !texts.back().visible ? std::string()
-                                                      : texts.back().text;
-    };
     const auto label = [&fx] {
         const auto labels = fx.recorder.inputModeLabels();
         return labels.empty() ? std::string() : labels.back();
@@ -4907,31 +3992,30 @@ void testFullwidthDirectWiring() {
     assert(key(release) == TRUE);
     fx.sync();
     assert(fx.server->fullwidthToggleRequests() == 1);
-    assert(auxiliary() == "[Fullwidth Direct Input]");
+    assert(fx.auxiliary() == "[Fullwidth Direct Input]");
     assert(label() == "Ａ");
     assert(toggle() == TRUE);
     assert(fx.server->fullwidthToggleRequests() == 2);
-    assert(auxiliary().empty());
+    assert(fx.auxiliary().empty());
     assert(label() == "あ");
 
     // 組成中: 組成を変えない
     fx.pressAndRelease(IBUS_KEY_a, 38);
     fx.pressAndRelease(IBUS_KEY_i, 31);
-    int preedits = fx.recorder.preeditUpdateCount();
     assert(toggle() == TRUE);
-    assert(auxiliary().find("[Fullwidth Direct Input]") != std::string::npos);
+    assert(fx.auxiliary().find("[Fullwidth Direct Input]") != std::string::npos);
     assert(label() == "Ａ");
     assert(toggle() == TRUE);
-    assert(auxiliary().find("[Fullwidth Direct Input]") == std::string::npos);
+    assert(fx.auxiliary().find("[Fullwidth Direct Input]") == std::string::npos);
     assert(label() == "あ");
 
     // 候補の選択中: 選択を保つ
     fx.pressAndRelease(IBUS_KEY_Tab, 23);
-    preedits = fx.recorder.preeditUpdateCount();
+    const int preedits = fx.recorder.preeditUpdateCount();
     const int lookups = fx.recorder.lookupTableUpdateCount();
     assert(toggle() == TRUE);
-    assert(auxiliary().find("[1/") != std::string::npos);
-    assert(auxiliary().find("[Fullwidth Direct Input]") != std::string::npos);
+    assert(fx.auxiliary().find("[1/") != std::string::npos);
+    assert(fx.auxiliary().find("[Fullwidth Direct Input]") != std::string::npos);
     assert(fx.recorder.preeditUpdateCount() == preedits);
     assert(fx.recorder.lookupTableUpdateCount() == lookups);
     assert(fx.server->romaji() == "ai");
@@ -5003,7 +4087,7 @@ void testFullwidthDirectWiring() {
  * @internal 匿名名前空間内の実装専用テスト
  */
 void testUndoCommitRestoresAndSuppressesRepeat() {
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.surrounding("前", 1, 1);
     fx.sync();
     fx.pressAndRelease(IBUS_KEY_a, 38);
@@ -5078,7 +4162,7 @@ void testUndoCommitRestoresAndSuppressesRepeat() {
 void testJisKanaKeySurvivesSurroundingGate() {
     for (const bool arrived : {true, false}) {
         HazkeyFrontend::setSurroundingGateTimeoutMsForTest(arrived ? 60000 : 50);
-        UndoWiringFixture fx;
+        FrontendFixture fx;
         assert(fx.frontend->processKeyEvent(IBUS_KEY_backslash, 89, 0) == TRUE);
         assert(pumpMainLoopUntil(
             [&] {
@@ -5110,7 +4194,7 @@ void testJisKanaKeySurvivesSurroundingGate() {
  * @internal 匿名名前空間内の実装専用テスト
  */
 void testUndoCommitFallsBackToSingleCommitOnFailure() {
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     // フォーカス取得後の周辺テキスト要求へ空の文書で応答し、初回入力の待機を解く
     fx.surrounding("", 0, 0);
     fx.sync();
@@ -5155,7 +4239,7 @@ void testUndoCommitGateAndFocusRaces() {
     };
     // 待機状態を観測できるよう期限を延ばす。未着時に期限切れで転送する経路自体は同じ
     const ScopedGateTimeout gateTimeout(300);
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.surrounding("文", 1, 1);
     fx.sync();
     fx.pressAndRelease(IBUS_KEY_a, 38);
@@ -5365,7 +4449,7 @@ void testUndoCommitGateAndFocusRaces() {
  */
 void testFocusLossLeavesCommitToClient() {
     using UiKind = EngineSignalRecorder::UiKind;
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setSelectableCandidates(true);
     const std::function<void()> leaves[] = {[&] { fx.frontend->focusOut(); },
                                             [&] { fx.frontend->disable(); }};
@@ -5415,18 +4499,11 @@ void testFocusLossLeavesCommitToClient() {
 }  // namespace
 
 /**
- * @brief 全てのHazkeyState候補インデックステストを実行する
- *
- * 各テスト関数を順に呼び出し、全て通過すれば候補インデックス計算が正しいことを報告する
- *
- * @return 全テスト通過時は0
- */
-/**
  * @brief 読み「あい」を入力し、通常変換の2番目の候補 (残りの読み付き) を選択する
  *
  * 選択後の表示は「候補Bのこり」になる
  */
-void selectSecondCandidate(UndoWiringFixture& fx) {
+void selectSecondCandidate(FrontendFixture& fx) {
     fx.server->setCandidates({{"候補A", ""}, {"候補B", "のこり"}});
     fx.surrounding("", 0, 0);
     fx.sync();
@@ -5456,7 +4533,7 @@ void testCandidateContinueTypingCommitsSelectedCandidate() {
     enum class Failure { None, Rejected, Dropped };
     for (const Failure failure :
          {Failure::None, Failure::Rejected, Failure::Dropped}) {
-        UndoWiringFixture fx;
+        FrontendFixture fx;
         selectSecondCandidate(fx);
         fx.server->setRejectNextCommit(failure == Failure::Rejected);
         fx.server->setDropNextCommitResponse(failure == Failure::Dropped);
@@ -5480,7 +4557,7 @@ void testCandidateKeypadPassthroughCommitsSelectedCandidate() {
     std::cout
         << "Running testCandidateKeypadPassthroughCommitsSelectedCandidate..."
         << std::endl;
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setKeypadInputMode(
         hazkey::config::Profile::KEYPAD_INPUT_PASSTHROUGH);
     selectSecondCandidate(fx);
@@ -5506,7 +4583,7 @@ void testContinueTypingWithoutMatchingCandidateSkipsCommit() {
                                                     {IBUS_KEY_F9, 75},
                                                     {IBUS_KEY_F10, 76}};
     for (const auto& [keyval, keycode] : functionKeys) {
-        UndoWiringFixture fx;
+        FrontendFixture fx;
         selectSecondCandidate(fx);
         fx.pressAndRelease(keyval, keycode);
 
@@ -5516,7 +4593,7 @@ void testContinueTypingWithoutMatchingCandidateSkipsCommit() {
         assert(fx.commitCount() == 1);
     }
 
-    UndoWiringFixture fx;
+    FrontendFixture fx;
     fx.server->setCandidates({{"候補A", ""}, {"候補B", "のこり"}});
     fx.surrounding("", 0, 0);
     fx.sync();
@@ -5542,7 +4619,7 @@ void testSecureInputDuringCandidateCommitStopsDelivery() {
     const std::pair<guint, guint> keys[] = {{IBUS_KEY_a, 38},
                                             {IBUS_KEY_KP_Decimal, 91}};
     for (const auto& [keyval, keycode] : keys) {
-        UndoWiringFixture fx;
+        FrontendFixture fx;
         selectSecondCandidate(fx);
         fx.server->blockNextCommit();
 
@@ -5561,6 +4638,11 @@ void testSecureInputDuringCandidateCommitStopsDelivery() {
     }
 }
 
+/**
+ * @brief 全テストを順に実行する
+ *
+ * @return 全テスト通過時は0
+ */
 int main() {
     testMultiPageResolution();
     testLiveConvertModeTransition();

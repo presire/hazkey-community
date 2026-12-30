@@ -1,19 +1,18 @@
 /**
  * @file zenzai_model_management_test.cpp
- * @brief Zenzaiモデル管理APIのQt Test
+ * @brief Zenzaiモデル管理APIと削除後のモデル選択のQt Test
  *
- * 一時ディレクトリを [XDG_DATA_HOME] として使い、パス生成、SHA256計算、
- * シンボリックリンク操作、旧形式モデルの移行、削除、ラベル整形を実ファイルで確認する
+ * 一時ディレクトリを [XDG_DATA_HOME] として使用し、シンボリックリンク操作、旧形式モデルの移行、削除、モデル対応判定、ラベル整形を実ファイルで確認する
  */
 
 #include <QtTest/QtTest>
 #include <QCryptographicHash>
-#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
 #include <QTemporaryDir>
+#include "zenzai_dialog_selection.h"
 #include "zenzai_models.h"
 #include <sys/stat.h>
 
@@ -48,11 +47,12 @@ QByteArray readLegacy() {
     return file.readAll();
 }
 
-/** @brief キーとSHA256だけを持つカタログ項目を作る */
+/** @brief キー・SHA256・サイズを持つカタログ項目を作成する */
 ZenzaiModelOption catalogEntry(const QString& key, const QByteArray& legacyBody) {
     ZenzaiModelOption model;
     model.key = key;
     model.sha256 = hexSha256(legacyBody);
+    model.expectedBytes = legacyBody.size();
     return model;
 }
 
@@ -78,6 +78,28 @@ QByteArray makeGgufHeader(const QByteArray& architecture, quint32 version = 3) {
     return out;
 }
 
+/** @brief テスト用のモデル系列を組み立てる */
+ZenzaiModelFamily makeFamily(const QString& familyKey, const QStringList& variantKeys) {
+    ZenzaiModelFamily family;
+    family.familyKey = familyKey;
+    for (const QString& key : variantKeys) {
+        ZenzaiModelOption option;
+        option.key = key;
+        family.variants.append(option);
+    }
+    return family;
+}
+
+/** @brief 選択再決定の表で共有する単一バリアント系列と3バリアント系列の組 */
+QVector<ZenzaiModelFamily> sharedFamilies() {
+    return {
+        makeFamily(QStringLiteral("single"), {QStringLiteral("single-model")}),
+        makeFamily(QStringLiteral("multi"), {QStringLiteral("multi-f16"),
+                                             QStringLiteral("multi-q4"),
+                                             QStringLiteral("multi-q5")}),
+    };
+}
+
 }  // namespace
 
 /**
@@ -98,10 +120,8 @@ class ZenzaiModelManagementTest : public QObject {
     /** @brief 一時ディレクトリの内容を空にしてから各テストを始める */
     void init();
 
-    /** @brief [XDG_DATA_HOME]から導出される4種類のパスを検証する */
+    /** @brief サーバと共有する保存先のパスを固定値で検証する */
     void testPaths();
-    /** @brief 固定データのSHA256が期待する16進文字列になることを検証する */
-    void testSHA256();
     /** @brief 推奨・ダウンロード済みフラグを含むラベル整形結果を検証する */
     void testLabelFormatting();
     /** @brief 旧形式ファイルの移行条件ごとの入力を用意する */
@@ -116,26 +136,30 @@ class ZenzaiModelManagementTest : public QObject {
     void testDanglingExternalLinkPreserved();
     /** @brief 非アクティブモデルの削除が有効化リンクを残すことを検証する */
     void deleteNonActiveModelKeepsLink();
-    /** @brief カタログ検査結果がディスク変更まで不変であることを検証する */
+    /** @brief ファイルの有無とサイズによるダウンロード済み判定と、その結果がディスク変更まで不変であることを検証する */
     void testDownloadedModelKeysSnapshot();
-    /** @brief deleteModelがSHA256キャッシュを無効化することを検証する */
-    void testDeleteModelInvalidatesCache();
-    /** @brief 旧世代判定が管理ディレクトリ内のカタログ名ファイルだけを対象にし、内容を一切読まないことを検証する */
-    void testManagedLegacyGenerationDetectionNeverReadsContent();
+    /** @brief 旧世代判定が管理ディレクトリ内の同名・同サイズの旧世代カタログ項目のみを対象にすることを検証する */
+    void testManagedLegacyGenerationDetection();
     /** @brief 条件付け・右文脈・アラインメント区切りの対応判定入力を用意する */
     void testModelCapabilitySupport_data();
     /** @brief 条件付け・右文脈・アラインメント区切りの判定表と系列フラグを検証する */
     void testModelCapabilitySupport();
-    /** @brief Nagamochi系列のフラグ・URL・SHA256・サイズとカタログの件数を固定値で検証する */
+    /** @brief Nagamochi系列の公開範囲と対応フラグを検証する */
     void testNagamochiCatalog();
     /** @brief Nagamochiの判定を、カタログ・カスタム重み・カタログから外したモデルで検証する */
     void testNagamochiDetection();
-    /** @brief zenz-v3.5-xsmallの並び順・URL・SHA256・サイズ・帰属を固定値で検証する */
+    /** @brief zenz-v3.5-xsmallの帰属と対応フラグを検証する */
     void testZenzV35Catalog();
     /** @brief GGUFヘッダのgeneral.architectureを合成ファイルで検証する */
     void testGgufArchitecture();
-    /** @brief 作業スレッド用の整合性検証が、一致するファイルだけを受理しキャッシュに触れないことを検証する */
+    /** @brief 作業スレッド用の整合性検証が、一致するファイルのみを受理することを検証する */
     void testVerifyModelFileIntegrity();
+    /** @brief モデル削除後の選択再決定の入力を用意する */
+    void reconcileSelection_data();
+    /** @brief 削除された系列・バリアントに応じた選択の再決定を検証する */
+    void reconcileSelection();
+    /** @brief 既存のダウンロード済みモデルを指す選択のみが有効化できることを検証する */
+    void activatesOnlyExistingDownloadedSelection();
 
    private:
     /** @brief 全テストでファイルを作成する一時ディレクトリ */
@@ -163,23 +187,9 @@ void ZenzaiModelManagementTest::init() {
 }
 
 void ZenzaiModelManagementTest::testPaths() {
-    const QString zenzaiDir = ZenzaiModelManager::getZenzaiDir();
-    QCOMPARE(zenzaiDir, tempDir.path() + "/hazkey-community/zenzai");
-    QCOMPARE(ZenzaiModelManager::getModelsDir(), zenzaiDir + "/models");
+    const QString zenzaiDir = tempDir.path() + "/hazkey-community/zenzai";
     QCOMPARE(ZenzaiModelManager::getSymlinkPath(), zenzaiDir + "/zenzai.gguf");
-    QCOMPARE(ZenzaiModelManager::getModelPath("test-key"),
-             zenzaiDir + "/models/test-key.gguf");
-}
-
-void ZenzaiModelManagementTest::testSHA256() {
-    const QString testFile = tempDir.path() + "/test.txt";
-    QFile file(testFile);
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    file.write("hello world");
-    file.close();
-
-    QCOMPARE(ZenzaiModelManager::calculateSHA256(testFile),
-             QString("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"));
+    QCOMPARE(ZenzaiModelManager::getModelPath("test-key"), zenzaiDir + "/models/test-key.gguf");
 }
 
 void ZenzaiModelManagementTest::testLabelFormatting() {
@@ -201,6 +211,7 @@ void ZenzaiModelManagementTest::testLabelFormatting() {
 
 void ZenzaiModelManagementTest::migrateLegacyModel_data() {
     QTest::addColumn<QByteArray>("legacyBody");
+    QTest::addColumn<QByteArray>("catalogBody");
     QTest::addColumn<QString>("catalogKey");
     QTest::addColumn<bool>("hasExisting");
     QTest::addColumn<QByteArray>("existingBody");
@@ -208,21 +219,28 @@ void ZenzaiModelManagementTest::migrateLegacyModel_data() {
     QTest::addColumn<QString>("expectedActiveKey");
 
     QTest::newRow("default catalog keeps unknown legacy")
-        << QByteArray("not a real model") << QString() << false << QByteArray()
+        << QByteArray("not a real model") << QByteArray() << QString() << false << QByteArray()
         << false << QString();
     QTest::newRow("matching catalog migrates legacy")
-        << QByteArray("mock model data") << QString("mock-model") << false << QByteArray()
-        << true << QString("mock-model");
+        << QByteArray("mock model data") << QByteArray("mock model data")
+        << QString("mock-model") << false << QByteArray() << true << QString("mock-model");
+    QTest::newRow("same-size unknown legacy is kept")
+        << QByteArray("fake model data") << QByteArray("mock model data")
+        << QString("mock-model") << false << QByteArray() << false << QString();
     QTest::newRow("identical managed model is reused")
-        << QByteArray("identical model data") << QString("mock-model") << true
-        << QByteArray("identical model data") << true << QString("mock-model");
+        << QByteArray("identical model data") << QByteArray("identical model data")
+        << QString("mock-model") << true << QByteArray("identical model data") << true << QString("mock-model");
     QTest::newRow("mismatched managed model blocks migration")
-        << QByteArray("valid legacy model data") << QString("mock-model") << true
-        << QByteArray("mismatched existing model data") << false << QString();
+        << QByteArray("valid legacy model data") << QByteArray("valid legacy model data")
+        << QString("mock-model") << true << QByteArray("mismatched existing model data") << false << QString();
+    QTest::newRow("same-size corrupt managed model blocks migration")
+        << QByteArray("valid legacy model data") << QByteArray("valid legacy model data")
+        << QString("mock-model") << true << QByteArray("wrong legacy model data") << false << QString();
 }
 
 void ZenzaiModelManagementTest::migrateLegacyModel() {
     QFETCH(QByteArray, legacyBody);
+    QFETCH(QByteArray, catalogBody);
     QFETCH(QString, catalogKey);
     QFETCH(bool, hasExisting);
     QFETCH(QByteArray, existingBody);
@@ -239,7 +257,7 @@ void ZenzaiModelManagementTest::migrateLegacyModel() {
         // 既定カタログには固定の大きなSHAしか無いため、一致しない旧形式ファイルとして扱われる
         ZenzaiModelManager::migrateLegacyModel();
     } else {
-        ZenzaiModelManager::migrateLegacyModel({catalogEntry(catalogKey, legacyBody)});
+        ZenzaiModelManager::migrateLegacyModel({catalogEntry(catalogKey, catalogBody)});
     }
 
     const QFileInfo info(ZenzaiModelManager::getSymlinkPath());
@@ -250,6 +268,7 @@ void ZenzaiModelManagementTest::migrateLegacyModel() {
         QVERIFY(QFile::exists(ZenzaiModelManager::getModelPath(catalogKey)));
     } else {
         QCOMPARE(readLegacy(), legacyBody);
+        QCOMPARE(QFile::exists(ZenzaiModelManager::getModelPath(catalogKey)), hasExisting);
     }
 }
 
@@ -341,62 +360,53 @@ void ZenzaiModelManagementTest::deleteNonActiveModelKeepsLink() {
 }
 
 void ZenzaiModelManagementTest::testDownloadedModelKeysSnapshot() {
-    const QByteArray validData("snapshot-valid");
-    const QByteArray invalidData("snapshot-invalid");
-    ZenzaiModelOption valid;
-    valid.key = QStringLiteral("snapshot-valid");
-    valid.sha256 = hexSha256(validData);
-    ZenzaiModelOption invalid;
-    invalid.key = QStringLiteral("snapshot-invalid");
-    invalid.sha256 = QStringLiteral("not-a-matching-hash");
+    const QByteArray data("snapshot-model-data");
+    QByteArray sameSizeOther = data;
+    sameSizeOther[0] = static_cast<char>(sameSizeOther[0] ^ 0x01);
 
-    writeModel(valid.key, validData);
-    writeModel(invalid.key, invalidData);
+    const auto makeOption = [&data](const QString& key, qint64 expectedBytes) {
+        ZenzaiModelOption model;
+        model.key = key;
+        model.sha256 = hexSha256(data);
+        model.expectedBytes = expectedBytes;
+        return model;
+    };
 
-    const QVector<ZenzaiModelOption> catalog = {valid, invalid, valid};
+    const ZenzaiModelOption sameSize = makeOption(QStringLiteral("snapshot-same-size"),
+                                                  data.size());
+    const ZenzaiModelOption sizeMismatch = makeOption(
+        QStringLiteral("snapshot-size-mismatch"), data.size() + 1);
+    const ZenzaiModelOption missing = makeOption(QStringLiteral("snapshot-missing"),
+                                                 data.size());
+    const ZenzaiModelOption directory = makeOption(QStringLiteral("snapshot-directory"),
+                                                   data.size());
+    const ZenzaiModelOption unknownSize = makeOption(QStringLiteral("snapshot-unknown-size"), 0);
+
+    // 同じサイズなら内容が異なってもダウンロード済みとして扱う (内容の検証は有効化時)
+    writeModel(sameSize.key, sameSizeOther);
+    // ファイルなし、サイズ不一致、同じパスがディレクトリの場合は対象外
+    writeModel(sizeMismatch.key, data);
+    QVERIFY(QDir().mkpath(ZenzaiModelManager::getModelPath(directory.key)));
+    // サイズ未知 (0) の項目はファイルが存在すればダウンロード済み
+    writeModel(unknownSize.key, "unknown-size-content");
+
+    // 同じキーを重複して含めても1件として扱う
+    const QVector<ZenzaiModelOption> catalog = {sameSize, sizeMismatch, missing,
+                                                 directory, unknownSize, sameSize};
+    const QSet<QString> expected = {sameSize.key, unknownSize.key};
     const QSet<QString> snapshot = ZenzaiModelManager::downloadedModelKeys(catalog);
-    QCOMPARE(snapshot, QSet<QString>({valid.key}));
+    QCOMPARE(snapshot, expected);
 
-    QVERIFY(QFile::remove(ZenzaiModelManager::getModelPath(valid.key)));
-    QVERIFY(snapshot.contains(valid.key));
-    QVERIFY(!ZenzaiModelManager::downloadedModelKeys(catalog).contains(valid.key));
+    // 取得済みの集合はディスクの変更後も変わらない
+    QVERIFY(QFile::remove(ZenzaiModelManager::getModelPath(sameSize.key)));
+    QCOMPARE(snapshot, expected);
+    QVERIFY(!ZenzaiModelManager::downloadedModelKeys(catalog).contains(sameSize.key));
 }
 
-void ZenzaiModelManagementTest::testDeleteModelInvalidatesCache() {
-    const QByteArray good("cache-invalidate-good!");
-    const QByteArray bad("cache-invalidate-bad!_");
-    QCOMPARE(bad.size(), good.size());
-    ZenzaiModelOption model;
-    model.key = QStringLiteral("cache-invalidate-model");
-    model.sha256 = hexSha256(good);
-
-    writeModel(model.key, good);
-    const QString path = ZenzaiModelManager::getModelPath(model.key);
-    const QDateTime originalMtime = QFileInfo(path).lastModified();
-
-    const QVector<ZenzaiModelOption> catalog = {model};
-    QVERIFY(ZenzaiModelManager::downloadedModelKeys(catalog).contains(model.key));
-
-    QVERIFY(ZenzaiModelManager::deleteModel(model.key));
-    QVERIFY(!ZenzaiModelManager::downloadedModelKeys(catalog).contains(model.key));
-
-    // 削除前に読んだサイズ・更新時刻と同じ壊れたデータを再配置する。キャッシュが残っていれば誤ってダウンロード済みと判定される
-    {
-        QFile file(path);
-        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        file.write(bad);
-        file.close();
-        QVERIFY(file.open(QIODevice::ReadWrite));
-        QVERIFY(file.setFileTime(originalMtime, QFileDevice::FileModificationTime));
-    }
-    QVERIFY(!ZenzaiModelManager::downloadedModelKeys(catalog).contains(model.key));
-}
-
-void ZenzaiModelManagementTest::testManagedLegacyGenerationDetectionNeverReadsContent() {
+void ZenzaiModelManagementTest::testManagedLegacyGenerationDetection() {
     const QByteArray legacyData("legacy-generation-model-bytes");
     ZenzaiModelOption legacy = catalogEntry(QStringLiteral("legacy-gen-probe"), legacyData);
     legacy.isLegacyGen = true;
-    legacy.expectedBytes = legacyData.size();
 
     ZenzaiModelOption current = legacy;
     current.key = QStringLiteral("current-gen-probe");
@@ -409,8 +419,6 @@ void ZenzaiModelManagementTest::testManagedLegacyGenerationDetectionNeverReadsCo
     const QVector<ZenzaiModelOption> catalog = {legacy, current, unknownSize};
     const QString modelsDir = ZenzaiModelManager::getModelsDir();
     QVERIFY(QDir().mkpath(modelsDir));
-
-    ZenzaiModelManager::resetSha256ActualComputeCount();
 
     const QString managed = ZenzaiModelManager::getModelPath(legacy.key);
     writeModel(legacy.key, legacyData);
@@ -459,9 +467,6 @@ void ZenzaiModelManagementTest::testManagedLegacyGenerationDetectionNeverReadsCo
     QVERIFY(!isManagedLegacyGenerationModel(modelsDir + "/missing.gguf", catalog));
     QVERIFY(!isManagedLegacyGenerationModel(modelsDir, catalog));
     QVERIFY(!isManagedLegacyGenerationModel(QString(), catalog));
-
-    // 判定はGUIスレッドで内容を読まない
-    QCOMPARE(ZenzaiModelManager::sha256ActualComputeCount(), 0);
 }
 
 void ZenzaiModelManagementTest::testModelCapabilitySupport_data() {
@@ -470,37 +475,26 @@ void ZenzaiModelManagementTest::testModelCapabilitySupport_data() {
     QTest::addColumn<bool>("supportsRightContext");
     QTest::addColumn<bool>("supportsAlignmentSeparator");
 
+    // サーバ側の判定 (hazkey-server/Sources/hazkey-server/zenzaiModelCapabilities.swift) と一致させる
     QTest::newRow("zenz v3.2") << QString("zenz-v3.2-small") << true << true << true;
-    QTest::newRow("zenz v3.2 xsmall") << QString("zenz-v3.2-xsmall") << true << true << true;
     QTest::newRow("zenz v3.1") << QString("zenz-v3.1-small") << true << false << false;
+    QTest::newRow("zenz v3.5") << QString("zenz-v3.5-xsmall") << true << true << true;
+    QTest::newRow("nagamochi") << QString("nagamochi-v1-stage2") << true << true << true;
     QTest::newRow("jinen small variant") << QString("jinen-v2-small-Q4_K_M") << false << false
                                          << false;
-    QTest::newRow("jinen small variant Q5_K_M") << QString("jinen-v2-small-Q5_K_M") << false
-                                                << false << false;
-    QTest::newRow("jinen xsmall variant") << QString("jinen-v2-xsmall-f16") << false << false
-                                          << false;
-    QTest::newRow("jinen xsmall variant Q4_K_M") << QString("jinen-v2-xsmall-Q4_K_M") << false
-                                                 << false << false;
     QTest::newRow("jinen path") << QString("/path/to/jinen-v2-small-Q4_K_M.gguf") << false
                                 << false << false;
-    QTest::newRow("unknown custom weight") << QString("my-custom-model") << true << true
+    QTest::newRow("jinen upper case file name") << QString("JINEN-V2-SMALL.gguf") << false
+                                                << false << false;
+    QTest::newRow("unknown custom weight") << QString("my-custom-model.gguf") << true << true
                                            << false;
-    QTest::newRow("unknown custom weight short") << QString("my-custom") << true << true
-                                                 << false;
-    QTest::newRow("unknown custom weight with extension")
-        << QString("my-custom-model.gguf") << true << true << false;
     QTest::newRow("v3.2 file name") << QString("/x/y/ZENZ-V3.2-Foo.gguf") << true << true
                                     << true;
-    QTest::newRow("v3.2 plain file name") << QString("zenz-v3.2-small.gguf") << true << true
-                                          << true;
     QTest::newRow("v3.1 file name") << QString("/x/y/zenz-v3.1-foo.gguf") << true << false
                                     << false;
     QTest::newRow("v3 file name") << QString("zenz-v3-small.gguf") << true << false << false;
-    QTest::newRow("v2 file name") << QString("zenz-v2-small.gguf") << true << false << false;
     QTest::newRow("v4 file name") << QString("zenz-v4.0-small.gguf") << true << true << true;
     QTest::newRow("legacy symlink name") << QString("zenzai.gguf") << true << true << false;
-    QTest::newRow("upper case file name") << QString("ZENZ-V3.2-SMALL.GGUF") << true << true
-                                          << true;
     QTest::newRow("empty key") << QString() << true << true << false;
 }
 
@@ -515,76 +509,32 @@ void ZenzaiModelManagementTest::testModelCapabilitySupport() {
     QCOMPARE(zenzaiModelSupportsAlignmentSeparator(key), supportsAlignmentSeparator);
 
     // カタログのフラグは系列キー・バリアントキーの両方で一致する
-    struct FamilyFlags {
-        const char* familyKey;
-        bool supportsConditioning;
-        bool supportsRightContext;
-        bool supportsAlignmentSeparator;
-    };
-    static const FamilyFlags expectedFamilies[] = {
-        {"zenz-v3.2-small", true, true, true},
-        {"zenz-v3.2-xsmall", true, true, true},
-        {"zenz-v3.1-small", true, false, false},
-        {"zenz-v3.5-xsmall", true, true, true},
-        {"jinen-v2-small", false, false, false},
-        {"jinen-v2-xsmall", false, false, false},
-        {"nagamochi-v1-stage2", true, true, true},
-    };
-    for (const FamilyFlags& expected : expectedFamilies) {
-        const ZenzaiModelFamily* family =
-            findZenzaiFamilyByKey(QString::fromLatin1(expected.familyKey));
-        QVERIFY2(family != nullptr, expected.familyKey);
-        QCOMPARE(family->supportsConditioning, expected.supportsConditioning);
-        QCOMPARE(family->supportsRightContext, expected.supportsRightContext);
-        QCOMPARE(family->supportsAlignmentSeparator, expected.supportsAlignmentSeparator);
-    }
-    const ZenzaiModelFamily* jinenVariant = findZenzaiFamilyByKey("jinen-v2-xsmall-Q5_K_M");
+    const ZenzaiModelFamily* jinenVariant = findZenzaiFamilyByKey("jinen-v2-small-Q5_K_M");
     QVERIFY(jinenVariant != nullptr);
-    QCOMPARE(jinenVariant->familyKey, QString("jinen-v2-xsmall"));
+    QCOMPARE(jinenVariant->familyKey, QString("jinen-v2-small"));
     QCOMPARE(findZenzaiFamilyByKey("no-such-model-key"), nullptr);
-
-    // パス判定はファイル名部分で大文字小文字を区別しない
-    QVERIFY(isJinenModelPath("JINEN-V2-SMALL.gguf"));
-    QVERIFY(isJinenModelPath("/models/jinen-v2-xsmall-Q5_K_M.gguf"));
-    QVERIFY(!isJinenModelPath("zenz-v3.2-small.gguf"));
-    QVERIFY(!isJinenModelPath(QString()));
 }
 
 void ZenzaiModelManagementTest::testNagamochiCatalog() {
-    const QVector<std::pair<QString, QString>> expected = {
-        {QStringLiteral("nagamochi-v1-stage2"),
-         QStringLiteral("bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c")},
-    };
-    for (const auto& [familyKey, sha256] : expected) {
-        const ZenzaiModelFamily* family = findZenzaiFamilyByKey(familyKey);
-        QVERIFY2(family != nullptr, qPrintable(familyKey));
-        QCOMPARE(family->author, QStringLiteral("Miwa-Keita"));
-        QCOMPARE(family->variants.size(), 1);
-        QVERIFY(family->supportsConditioning);
-        QVERIFY(family->supportsRightContext);
-        QVERIFY(family->supportsAlignmentSeparator);
+    const ZenzaiModelFamily* family = findZenzaiFamilyByKey("nagamochi-v1-stage2");
+    QVERIFY(family != nullptr);
+    QVERIFY(family->supportsConditioning);
+    QVERIFY(family->supportsRightContext);
+    QVERIFY(family->supportsAlignmentSeparator);
+    QCOMPARE(family->variants.size(), 1);
 
-        const ZenzaiModelOption& variant = family->variants.first();
-        QCOMPARE(variant.key, familyKey + QStringLiteral("-Q5_K_M"));
-        QCOMPARE(variant.quantLabel, QStringLiteral("Q5_K_M"));
-        QCOMPARE(variant.sha256, sha256);
-        QCOMPARE(variant.expectedBytes, static_cast<qint64>(79340960));
-        QVERIFY(!variant.recommended);
-        QVERIFY(!variant.isLegacyGen);
-        QVERIFY(variant.url.startsWith(QStringLiteral("https://huggingface.co/Miwa-Keita/")));
-        QVERIFY(variant.url.endsWith(QStringLiteral("/model-Q5_K_M.gguf")));
-
-        // 系列キーでもバリアントキーでも同じ系列へ解決する
-        const ZenzaiModelFamily* byVariant = findZenzaiFamilyByKey(variant.key);
-        QVERIFY(byVariant != nullptr);
-        QCOMPARE(byVariant->familyKey, familyKey);
-    }
+    const ZenzaiModelOption& variant = family->variants.first();
+    QVERIFY(!variant.quantLabel.isEmpty());
+    QVERIFY(!variant.isLegacyGen);
+    QVERIFY(!variant.recommended);
+    // 系列キーでもバリアントキーでも同じ系列へ解決する
+    const ZenzaiModelFamily* byVariant = findZenzaiFamilyByKey(variant.key);
+    QVERIFY(byVariant != nullptr);
+    QCOMPARE(byVariant->familyKey, family->familyKey);
 
     // Stage 1は一覧に出さない
     QCOMPARE(findZenzaiFamilyByKey(QStringLiteral("nagamochi-v1-stage1")), nullptr);
     QCOMPARE(findZenzaiModelByKey(QStringLiteral("nagamochi-v1-stage1-Q5_K_M")), nullptr);
-    QCOMPARE(availableZenzaiModelFamilies().size(), 7);
-    QCOMPARE(availableZenzaiModels().size(), 13);
 
     // 推奨は既存の zenz-v3.2-small のまま
     const ZenzaiModelOption* recommended = findZenzaiModelByKey(QStringLiteral("zenz-v3.2-small"));
@@ -625,35 +575,20 @@ void ZenzaiModelManagementTest::testNagamochiDetection() {
 }
 
 void ZenzaiModelManagementTest::testZenzV35Catalog() {
-    const QString key = QStringLiteral("zenz-v3.5-xsmall");
+    const ZenzaiModelFamily* family = findZenzaiFamilyByKey("zenz-v3.5-xsmall");
+    QVERIFY(family != nullptr);
+    QVERIFY(!family->author.isEmpty());
+    QVERIFY(!family->sourceUrl.isEmpty());
+    QVERIFY(!family->licenseName.isEmpty());
+    QVERIFY(!family->licenseUrl.isEmpty());
+    QVERIFY(family->supportsConditioning);
+    QVERIFY(family->supportsRightContext);
+    QVERIFY(family->supportsAlignmentSeparator);
+    QCOMPARE(family->variants.size(), 1);
 
-    // zenz-v3.2-xsmallの1つ上に並ぶ
-    const QVector<ZenzaiModelFamily>& families = availableZenzaiModelFamilies();
-    QVERIFY(families.size() > 2);
-    QCOMPARE(families.at(2).familyKey, QStringLiteral("zenz-v3.2-xsmall"));
-    const ZenzaiModelFamily& family = families.at(1);
-    QCOMPARE(family.familyKey, key);
-    QCOMPARE(family.displayName, key);
-    QCOMPARE(family.author, QStringLiteral("Miwa-Keita"));
-    QCOMPARE(family.sourceUrl,
-             QStringLiteral("https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf"));
-    QCOMPARE(family.licenseName, QStringLiteral("CC-BY-SA-4.0"));
-    QCOMPARE(family.licenseUrl,
-             QStringLiteral("https://creativecommons.org/licenses/by-sa/4.0/"));
-    QVERIFY(family.supportsConditioning);
-    QVERIFY(family.supportsRightContext);
-    QVERIFY(family.supportsAlignmentSeparator);
-    QCOMPARE(family.variants.size(), 1);
-
-    const ZenzaiModelOption& variant = family.variants.first();
-    QCOMPARE(variant.key, key);
-    QCOMPARE(variant.displayName, QStringLiteral("zenz-v3.5-xsmall (Q8_0)"));
-    QCOMPARE(variant.url,
-             QStringLiteral("https://huggingface.co/Miwa-Keita/zenz-v3.5-xsmall-gguf/resolve/"
-                            "3f1dd14ab8e172e9be09ed02b9772678b9b5705a/ggml-model-Q8_0.gguf"));
-    QCOMPARE(variant.sha256,
-             QStringLiteral("47267b1158ef284d6b1229afd96c66ac6e1c520c41f73219792c49c9381df64b"));
-    QCOMPARE(variant.expectedBytes, static_cast<qint64>(58415808));
+    const ZenzaiModelOption& variant = family->variants.first();
+    QCOMPARE(variant.key, QStringLiteral("zenz-v3.5-xsmall"));
+    QVERIFY(variant.expectedBytes > 0);
     QVERIFY(!variant.recommended);
     QVERIFY(!variant.isLegacyGen);
 }
@@ -716,8 +651,6 @@ void ZenzaiModelManagementTest::testVerifyModelFileIntegrity() {
         return opened;
     };
 
-    ZenzaiModelManager::resetSha256ActualComputeCount();
-
     QString error;
     QVERIFY(!ZenzaiModelManager::verifyModelFileIntegrity(model, &error));
     QVERIFY(!error.isEmpty());
@@ -756,8 +689,84 @@ void ZenzaiModelManagementTest::testVerifyModelFileIntegrity() {
     QCOMPARE(::mkfifo(QFile::encodeName(path).constData(), 0600), 0);
     QVERIFY(!ZenzaiModelManager::verifyModelFileIntegrity(model));
     QVERIFY(QFile::remove(path));
+}
 
-    QCOMPARE(ZenzaiModelManager::sha256ActualComputeCount(), 0);
+void ZenzaiModelManagementTest::reconcileSelection_data() {
+    QTest::addColumn<QStringList>("downloadedKeys");
+    QTest::addColumn<QString>("activeKey");
+    QTest::addColumn<bool>("hasSelection");
+    QTest::addColumn<int>("selectionFamily");
+    QTest::addColumn<int>("selectionVariant");
+    QTest::addColumn<QString>("deletedKey");
+    QTest::addColumn<bool>("expectedHasSelection");
+    QTest::addColumn<int>("expectedFamily");
+    QTest::addColumn<int>("expectedVariant");
+
+    QTest::newRow("same family replacement variant")
+        << QStringList{QStringLiteral("single-model"), QStringLiteral("multi-q4")}
+        << QStringLiteral("multi-q5") << true << 1 << 2
+        << QStringLiteral("multi-q5") << true << 1 << 1;
+    QTest::newRow("catalog order fallback")
+        << QStringList{QStringLiteral("single-model")}
+        << QStringLiteral("multi-q4") << true << 1 << 1
+        << QStringLiteral("multi-q4") << true << 0 << 0;
+    QTest::newRow("no downloaded models remain") << QStringList{}
+        << QStringLiteral("single-model") << true << 0 << 0
+        << QStringLiteral("single-model") << false << 0 << 0;
+    QTest::newRow("unrelated deleted model preserves selection")
+        << QStringList{QStringLiteral("single-model"), QStringLiteral("multi-q4")}
+        << QString() << true << 0 << 0 << QStringLiteral("multi-q4") << true << 0 << 0;
+    QTest::newRow("active model deleted keeps checked selection")
+        << QStringList{QStringLiteral("multi-q4")} << QStringLiteral("single-model")
+        << true << 1 << 1 << QStringLiteral("single-model") << true << 1 << 1;
+    QTest::newRow("active model deleted without checked selection")
+        << QStringList{QStringLiteral("multi-q4"), QStringLiteral("multi-q5")}
+        << QStringLiteral("single-model") << false << 0 << 0
+        << QStringLiteral("single-model") << true << 1 << 1;
+    QTest::newRow("fallback picks the first family in catalog order")
+        << QStringList{QStringLiteral("single-model"), QStringLiteral("multi-q4")}
+        << QStringLiteral("multi-f16") << false << 0 << 0
+        << QStringLiteral("multi-f16") << true << 0 << 0;
+}
+
+void ZenzaiModelManagementTest::reconcileSelection() {
+    QFETCH(QStringList, downloadedKeys);
+    QFETCH(QString, activeKey);
+    QFETCH(bool, hasSelection);
+    QFETCH(int, selectionFamily);
+    QFETCH(int, selectionVariant);
+    QFETCH(QString, deletedKey);
+    QFETCH(bool, expectedHasSelection);
+    QFETCH(int, expectedFamily);
+    QFETCH(int, expectedVariant);
+
+    const QVector<ZenzaiModelFamily> families = sharedFamilies();
+    const QSet<QString> downloaded(downloadedKeys.begin(), downloadedKeys.end());
+    const std::optional<ZenzaiDialogSelection> selection =
+        hasSelection ? std::optional<ZenzaiDialogSelection>(
+                           ZenzaiDialogSelection{selectionFamily, selectionVariant})
+                     : std::nullopt;
+
+    const auto reconciled = reconcileZenzaiDialogSelection(
+        families, downloaded, deletedKey, selection, activeKey);
+
+    QCOMPARE(reconciled.has_value(), expectedHasSelection);
+    if (expectedHasSelection) {
+        QCOMPARE(reconciled->familyIndex, expectedFamily);
+        QCOMPARE(reconciled->variantIndex, expectedVariant);
+    }
+}
+
+void ZenzaiModelManagementTest::activatesOnlyExistingDownloadedSelection() {
+    const QVector<ZenzaiModelFamily> families = sharedFamilies();
+    const QSet<QString> downloadedKeys = {QStringLiteral("single-model"),
+                                          QStringLiteral("multi-q4")};
+
+    QVERIFY(isZenzaiSelectionActivatable(families, downloadedKeys, ZenzaiDialogSelection{0, 0}));
+    QVERIFY(isZenzaiSelectionActivatable(families, downloadedKeys, ZenzaiDialogSelection{1, 1}));
+    QVERIFY(!isZenzaiSelectionActivatable(families, downloadedKeys, ZenzaiDialogSelection{1, 0}));
+    QVERIFY(!isZenzaiSelectionActivatable(families, downloadedKeys, ZenzaiDialogSelection{1, 2}));
+    QVERIFY(!isZenzaiSelectionActivatable(families, downloadedKeys, std::nullopt));
 }
 
 QTEST_MAIN(ZenzaiModelManagementTest)

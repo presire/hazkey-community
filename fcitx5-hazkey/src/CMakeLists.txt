@@ -24,7 +24,7 @@ endif()
 
 # CandidateWord::setComment() は、Fcitx 5.1.9以降で利用できる
 # 5.1.8以前では、誤字の訂正候補の注記「*[訂正]*」を表示しない (候補自体は表示する)
-# ヘッダ専用のhazkey_candidate.hを使うテストにも同じ定義が必要なため、変数に保持する
+# テストのfcitx5_hazkey_testにも同じ定義が必要なため、変数に保持する
 if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL "5.1.9")
     set(HAZKEY_CANDIDATE_COMMENT_DEFINITION HAZKEY_HAS_CANDIDATE_COMMENT=1)
     target_compile_definitions(fcitx5-hazkey PRIVATE
@@ -32,51 +32,22 @@ if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL "5.1.9")
 endif()
 
 if(BUILD_TESTING)
-    add_executable(live_convert_mode_test live_convert_mode_test.cpp live_convert_mode.cpp)
-    target_link_libraries(live_convert_mode_test PRIVATE hazkey-frontend-common)
-    target_compile_options(live_convert_mode_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
-    )
-    add_dependencies(live_convert_mode_test hazkey-proto-headers)
-    add_test(NAME live_convert_mode_test COMMAND live_convert_mode_test)
-
-    add_executable(candidate_refresh_coalescer_test
-        candidate_refresh_coalescer_test.cpp)
-    # 間引きポリシーのヘッダーはIBus版と共通のhazkey-frontend-commonに配置する
-    # リンク時にインクルードディレクトリも追加される
-    target_link_libraries(candidate_refresh_coalescer_test PRIVATE
-        hazkey-frontend-common)
-    target_compile_options(candidate_refresh_coalescer_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
-    )
-    add_test(NAME candidate_refresh_coalescer_test
-        COMMAND candidate_refresh_coalescer_test)
-
-    add_executable(hazkey_candidate_selection_test
-        hazkey_candidate_selection_test.cpp hazkey_candidate.cpp hazkey_preedit.cpp)
-    target_link_libraries(hazkey_candidate_selection_test PRIVATE
-        Fcitx5::Core hazkey-frontend-common)
-    target_compile_definitions(hazkey_candidate_selection_test PRIVATE
-        ${HAZKEY_CANDIDATE_COMMENT_DEFINITION})
-    target_compile_options(hazkey_candidate_selection_test PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
-        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_dependencies(hazkey_candidate_selection_test hazkey-proto-headers)
-    add_test(NAME hazkey_candidate_selection_test
-        COMMAND hazkey_candidate_selection_test)
-
-    # HazkeyPreeditのインライン・非インライン表示とカーソル位置の単体テスト
+    # 候補リスト・プレエディット・ライブ変換トグルの単体テスト
     # Releaseビルドでもassert()を有効にするためNDEBUGを解除する
-    add_executable(hazkey_preedit_test
-        hazkey_preedit_test.cpp hazkey_preedit.cpp)
-    target_link_libraries(hazkey_preedit_test PRIVATE Fcitx5::Core)
-    target_compile_options(hazkey_preedit_test PRIVATE
+    add_executable(fcitx5_hazkey_test
+        fcitx5_hazkey_test.cpp
+        hazkey_candidate.cpp
+        hazkey_preedit.cpp
+        live_convert_mode.cpp)
+    target_link_libraries(fcitx5_hazkey_test PRIVATE
+        Fcitx5::Core hazkey-frontend-common)
+    target_compile_definitions(fcitx5_hazkey_test PRIVATE
+        ${HAZKEY_CANDIDATE_COMMENT_DEFINITION})
+    target_compile_options(fcitx5_hazkey_test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-UNDEBUG>
         $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
-    add_test(NAME hazkey_preedit_test
-        COMMAND hazkey_preedit_test)
+    add_dependencies(fcitx5_hazkey_test hazkey-proto-headers)
+    add_test(NAME fcitx5_hazkey_test COMMAND fcitx5_hazkey_test)
 
     # 共通トランスポートのテストはhazkey-frontend-common/CMakeLists.txtで登録する
     # fcitx5-hazkey-communityを無効にしてこのディレクトリを追加しないIBus単独ビルドでも実行する

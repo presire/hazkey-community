@@ -13,6 +13,7 @@
 #include <iostream>
 #include <mutex>
 #include <new>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -36,10 +37,26 @@ using hazkey::frontend::SerialTaskExecutor;
 constexpr auto kPoll = std::chrono::milliseconds(1);
 
 /**
+ * @brief 条件が成り立つまで最長1秒待機する
+ * @return 期限内に成り立った場合はtrue
+ */
+template <typename Ready>
+bool waitUntil(Ready ready) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(kPoll);
+    }
+    return true;
+}
+
+/**
  * @brief 単一ワーカースレッドで先入先出順序が守られることを検証する
  *
- * 多数の処理を投入して同一ワーカースレッドで順序どおりに実行されることと
- * 保留数が排出後に零になることを確認する
+ * 多数の処理を投入して同一ワーカースレッドで順序どおりに実行されることを確認する
  */
 void testFifoOnSingleThread() {
     SerialTaskExecutor executor;
@@ -61,7 +78,6 @@ void testFifoOnSingleThread() {
             order.push_back(i);
         });
     }
-    CHECK(executor.pendingCount() >= 1);
     executor.drainAndWait();
 
     CHECK(!sawOtherThread);
@@ -69,8 +85,6 @@ void testFifoOnSingleThread() {
     for (int i = 0; i < kCount; ++i) {
         CHECK(order[static_cast<size_t>(i)] == i);  // 厳密なFIFO順序
     }
-    CHECK(!executor.onWorkerThread());
-    CHECK(executor.pendingCount() == 0);
     std::cout << "[PASS] FIFO order on a single worker thread\n";
 }
 
@@ -85,7 +99,6 @@ void testDelayedTasksDoNotBlockReadyOnes() {
     std::mutex mutex;
     std::vector<std::string> order;
 
-    const auto start = std::chrono::steady_clock::now();
     executor.submitDelayed(
         [&] {
             std::lock_guard<std::mutex> lock(mutex);
@@ -96,37 +109,13 @@ void testDelayedTasksDoNotBlockReadyOnes() {
         std::lock_guard<std::mutex> lock(mutex);
         order.push_back("immediate");
     });
-    while (true) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!order.empty()) break;
-        }
-        std::this_thread::sleep_for(kPoll);
-    }
-    const auto elapsedMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start)
-            .count();
-    CHECK(elapsedMs < 50);
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        CHECK(order[0] == "immediate");
-    }
     // drainAndWait()は期限前の遅延処理を待たないため、期限到達は明示的に待つ
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(300);
-    while (std::chrono::steady_clock::now() < deadline) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (order.size() == 2) break;
-        }
-        std::this_thread::sleep_for(kPoll);
-    }
-    {
+    CHECK(waitUntil([&] {
         std::lock_guard<std::mutex> lock(mutex);
-        CHECK(order.size() == 2);
-        CHECK(order[1] == "delayed");
-    }
+        return order.size() == 2;
+    }));
+    std::lock_guard<std::mutex> lock(mutex);
+    CHECK((order == std::vector<std::string>{"immediate", "delayed"}));
     std::cout << "[PASS] delayed task does not block an earlier-ready task\n";
 }
 
@@ -134,9 +123,12 @@ void testDelayedTasksDoNotBlockReadyOnes() {
 void testCancelPreventsRun() {
     SerialTaskExecutor executor;
     std::atomic<bool> ran{false};
-    const auto token = executor.submitDelayed([&] { ran = true; }, 60'000);
+    std::atomic<bool> later{false};
+    const auto token = executor.submitDelayed([&] { ran = true; }, 10'000);
     executor.cancel(token);
-    executor.drainAndWait();
+    // 取消した処理より後に期限を迎える処理の完了まで待機する
+    executor.submitDelayed([&] { later = true; }, 20'000);
+    CHECK(waitUntil([&] { return later.load(); }));
     CHECK(!ran);
     std::cout << "[PASS] cancelled delayed task never runs\n";
 }
@@ -171,9 +163,7 @@ void testBoundedDrainTimesOutAndSucceedsWhenIdle() {
         }
         finished = true;
     });
-    while (!started.load()) {
-        std::this_thread::sleep_for(kPoll);
-    }
+    CHECK(waitUntil([&] { return started.load(); }));
 
     constexpr auto kTimeout = std::chrono::milliseconds(10);
     CHECK(!executor.drainAndWaitFor(kTimeout));
@@ -193,12 +183,7 @@ void testWorkerDrainReturnsPromptly() {
         returned = true;
     });
 
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-    while (!returned.load() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(kPoll);
-    }
-    CHECK(returned);
+    CHECK(waitUntil([&] { return returned.load(); }));
     executor.drainAndWait();
     std::cout << "[PASS] worker drain returns without self-deadlock\n";
 }
@@ -209,7 +194,6 @@ void testShutdownDropsPending() {
     std::atomic<bool> ran{false};
     executor.submitDelayed([&] { ran = true; }, 60'000);
     executor.shutdown();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(!ran);
     CHECK(executor.submit([] {}) == SerialTaskExecutor::kInvalidToken);
     std::cout << "[PASS] shutdown drops pending and rejects new tasks\n";

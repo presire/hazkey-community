@@ -316,15 +316,6 @@ class HazkeyServerConnector {
     }
 
     /**
-     * @brief 最終観測リビジョンを返す
-     *
-     * @return 最後に受信した設定リビジョン
-     */
-    uint64_t configRevision() const {
-        return lastConfigRevision_.load(std::memory_order_relaxed);
-    }
-
-    /**
      * @brief 組成を破棄し新しい組成を開始する
      *
      * @details 送信前に読み取りキャッシュを無効化する

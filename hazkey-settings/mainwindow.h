@@ -5,9 +5,10 @@
  * @file mainwindow.h
  * @brief hazkey-settingsのメイン設定ウィンドウを宣言する
  *
- * サーバ設定、入力方式、ユーザ辞書、およびZenzaiモデル管理を1つのQWidgetに集約する
- * 編集内容は、[Apply]または[OK]ボタンを押下するまでサーバへ送信せず、
- * 設定UIは、常にprofiles[0]のみを対象とする
+ * サーバ設定、入力方式、ユーザ辞書、Zenzaiモデル管理を1つのQWidgetに集約する
+ * 編集内容は、[Apply]または[OK]ボタンを押下するまでサーバへ送信しない
+ *
+ * 設定画面は常にprofiles[0]のみを対象とする
  */
 
 #include <QAbstractButton>
@@ -28,8 +29,15 @@
 
 class LearningHistoryDialog;
 
-/** @brief モデル再読込要求の結果 (アプリケーション終了による中断を成功・失敗と区別する) */
-enum class ZenzaiReloadOutcome { Succeeded, Failed, Aborted };
+/**
+ * @enum ZenzaiReloadOutcome
+ * @brief モデル再読み込み要求の結果 (アプリケーション終了による中断は成功・失敗と区別する)
+ */
+enum class ZenzaiReloadOutcome {
+    Succeeded,  ///< サーバが成功を返した
+    Failed,     ///< 通信失敗・失敗応答・再入
+    Aborted     ///< アプリケーション終了中のため中断した (結果は無効)
+};
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -42,13 +50,12 @@ QT_END_NAMESPACE
  * @brief hazkey-serverの現在設定を編集するメインウィンドウ
  *
  * currentConfig_を編集用の作業コピーとして保持し、currentProfile_は常にそのprofiles[0]を借用する
- * このUIにはプロファイル切替・追加・削除はない
- * [Apply]ボタンは現在の編集を保存してウィンドウを開いたままにし、[OK]ボタンは保存に成功した場合だけ閉じる
+ * このUIにはプロファイルの切り替え・追加・削除はない
+ *
+ * [Apply]ボタンは編集を保存してウィンドウを開いたままにし、[OK]ボタンは保存に成功した場合のみ閉じる
  * [Cancel]ボタンは未保存の作業コピーを破棄して閉じ、[Reset]ボタンはサーバ提供の既定設定をプレビューする
  *
- * ui_ : 生成されたUIを所有し、デストラクタで明示的に削除する
- * networkManager_ : Qt親子関係により本ウィンドウが所有する
- *                   一時ダイアログはQPointerで追跡するため、Qtにより破棄されると自動的にnullになり、破棄後のポインタを使用しない
+ * 一時ダイアログはQPointerで追跡し、破棄後のポインタを使用しない
  */
 class MainWindow : public QWidget {
     Q_OBJECT
@@ -66,9 +73,9 @@ class MainWindow : public QWidget {
     /**
      * @brief ウィンドウを閉じる際、実行中のサーバRPCを中断してから基底クラスの処理へ委譲する
      *
-     * 作業スレッドで応答待ちのRPC (最長120秒) があると、終了処理がそのタイムアウトまで待たされる
-     * そのため ServerConnector::cancelPendingTransaction() で応答待ちを直ちに打ち切る
-     * RPCが実行中でなければ何もしない
+     * 作業スレッドに応答待ちのRPC (最長120秒) があると、終了処理がタイムアウトまで待たされる
+     * そのためServerConnector::cancelPendingTransaction()で応答待ちを直ちに打ち切る
+     * RPCが実行中でなければ打ち切りは何もしない
      *
      * @param event 閉じるイベント
      */
@@ -86,13 +93,13 @@ class MainWindow : public QWidget {
      */
     void onUseHistoryToggled(bool enabled);
     /**
-     * @brief テンキーを素通りするかに従って[全角/半角]の選択を切り替える
+     * @brief テンキーを素通りするかに従って[全角/半角]の選択の有効状態を切り替える
      * @param passthrough テンキーを素通りする場合はtrue
      * @note 素通りの間はコンボボックスとそのラベルを無効化し、選択中のインデックスは保持する
      */
     void onKeypadPassthroughToggled(bool passthrough);
     /**
-     * @brief カスタムZenzai重みの利用状態に従ってパス入力を切り替える
+     * @brief カスタムZenzai重みの利用状態に従ってパス入力の有効状態を切り替える
      * @param enabled カスタム重みを利用する場合はtrue
      */
     void onUseZenzaiCustomWeightToggled(bool enabled);
@@ -126,9 +133,9 @@ class MainWindow : public QWidget {
     void onSubmodeEntryChanged();
     /** @brief Basic入力方式の選択をAdvanced設定へ同期する */
     void onBasicInputStyleChanged();
-    /** @brief Basic形式の各設定変更をAdvanced設定へ同期する */
+    /** @brief Basicの各設定変更をAdvanced設定へ同期する */
     void onBasicSettingChanged();
-    /** @brief 入力方式設定をサーバ既定値へ戻す */
+    /** @brief Basicの入力方式設定を既定の選択 (各項目の先頭) へ戻す */
     void resetInputStyleToDefault();
     /** @brief 特殊変換の全チェックを有効にする */
     void onCheckAllConversion();
@@ -144,7 +151,7 @@ class MainWindow : public QWidget {
     void onUserDictEdit();
     /** @brief 選択中のユーザ辞書エントリを確認後に削除する */
     void onUserDictDelete();
-    /** @brief TSV ファイルからユーザ辞書エントリを統合する */
+    /** @brief TSVファイルからユーザ辞書エントリを統合する */
     void onUserDictImport();
     /** @brief 現在のユーザ辞書エントリをTSVへ書き出す */
     void onUserDictExport();
@@ -166,17 +173,17 @@ class MainWindow : public QWidget {
     /** @brief 完了したモデルをSHA256検証して管理先へ保存する */
     void onDownloadFinished();
     /**
-     * @brief モデルダウンロード失敗または取消後のUI状態を復旧する
+     * @brief モデルダウンロードの失敗または取り消し後のUI状態を復旧する
      * @param error 発生したネットワークエラー種別
      */
     void onDownloadError(QNetworkReply::NetworkError error);
     /**
      * @brief 到着した受信断片を一時ファイルへ追記する
      *
-     * @details currentDownload_ の readyRead 駆動で呼ばれ、本文全体をメモリに保持しない。
-     *          一時ファイルの初回利用時に保存先ディレクトリ直下へ作成する (遅延生成)。
-     *          完全性は受信時ではなく、確定の直前にディスク上の内容から再計算して検証する。
-     *          書出しに失敗した場合は downloadFileError_ に理由を記録して応答を中断する。
+     * @details currentDownload_のreadyReadで呼び出され、本文全体はメモリに保持しない
+     *          一時ファイルは初回の受信時に保存先ディレクトリ直下へ作成する
+     *          完全性は受信時ではなく、確定の直前にディスク上の内容から検証する
+     *          書き出しに失敗した場合はdownloadFileError_に理由を記録して応答を中断する
      */
     void onDownloadReadyRead();
     /** @brief サーバ既定設定を取得して保存前のプレビューとして反映する */
@@ -216,18 +223,18 @@ class MainWindow : public QWidget {
     void syncBasicToAdvanced();
     /** @brief Advanced設定がBasicで表現できる場合に選択値へ逆同期する */
     void syncAdvancedToBasic();
-    /** @brief Basic UIで表現不能な Advanced 設定の警告を表示する */
+    /** @brief Basic UIで表現できないAdvanced設定の警告を表示する */
     void showBasicModeWarning();
     /** @brief Basic UIの互換性警告を非表示にする */
     void hideBasicModeWarning();
     /**
      * @brief Basic設定タブと関連操作の有効状態を切り替える
-     * @param enabled Basic 設定タブを操作可能にする場合は true
+     * @param enabled Basic設定タブを操作可能にする場合はtrue
      */
     void setBasicTabEnabled(bool enabled);
     /**
      * @brief かなモードの制限に応じてBasicコンボの有効状態とツールチップを切り替える
-     * @param isKana かなモードならtrue (句読点・数字・記号・引用符・括弧を無効化する)
+     * @param isKana かなモードならtrue (数字・記号・引用符・括弧を無効化し、句読点は説明のみ表示する)
      */
     void updateKanaModeControls(bool isKana);
     /** @brief 有効なキーマップに[JIS Kana]があるかに応じてかな数字段のチェックボックスを切り替える */
@@ -271,8 +278,14 @@ class MainWindow : public QWidget {
      * @return 組み込み名は翻訳済み文字列、それ以外は元の名前
      */
     QString translateTableName(const QString& tableName, bool isBuiltin);
-    /** @brief 警告表示の種類 (左端の線と背景の色味が変わる) */
-    enum class BannerKind { Warning, Info };
+    /**
+     * @enum BannerKind
+     * @brief 警告表示の種類 (左端の線と背景の色味が変化する)
+     */
+    enum class BannerKind {
+        Warning,  ///< 警告
+        Info      ///< 案内
+    };
     /**
      * @brief 任意の操作ボタンを含む警告表示用ウィジェットを生成する
      * @param message 表示する警告本文
@@ -287,15 +300,15 @@ class MainWindow : public QWidget {
         const QString& buttonText = QString(),
         std::function<void()> buttonCallback = nullptr);
     /**
-     * @brief XDG設定ディレクトリ配下のユーザ辞書TSVパスを返す
-     * @return 作成済み設定ディレクトリ配下のユーザ辞書ファイルパス
+     * @brief ユーザ辞書TSVのパスを返し、設定ディレクトリが無ければ作成する
+     * @return XDG設定ディレクトリ配下のユーザ辞書ファイルパス
      */
     static QString userDictFilePath();
     /** @brief ユーザ辞書TSVを読み込み、メモリ上のエントリ一覧を置き換える */
     void loadUserDictFromDisk();
     /**
      * @brief メモリ上のユーザ辞書をアトミックにTSVへ保存する
-     * @return ファイルの書込みと置換に成功した場合はtrue
+     * @return ファイルの書き込みと置換に成功した場合はtrue
      */
     bool saveUserDictToDisk();
     /** @brief メモリ上のユーザ辞書を表ウィジェットへ再描画する */
@@ -312,56 +325,57 @@ class MainWindow : public QWidget {
     /**
      * @brief currentConfig_のZenzai稼働情報に合わせてAIタブの警告とZenzai操作の有効状態を更新する
      *
-     * プロファイル由来のウィジェット値やdirty基準には触れないため、モデル管理ダイアログの
-     * 確定後にZenzai実行時情報だけを更新する用途にも呼び出せる
+     * プロファイル由来のウィジェット値やdirty基準には触れないため、
+     * モデル管理ダイアログの確定後にZenzai実行時情報のみを更新する用途にも呼び出し可能
      */
     void updateZenzaiAvailabilityUi();
     /**
-     * @brief 有効なニューラル変換モデルの条件付け対応可否に合わせて話題 / 文体 / 好みの有効状態を更新して、
-     *        ユーザープロファイルは常に有効化して非対応時の挙動をツールチップで示す
+     * @brief 有効なニューラル変換モデルの条件付け対応可否に合わせて条件欄の状態を更新する
      *
-     * @details AIタブ全体が利用可能な場合に限り、話題/文体/好みの入力欄とラベルを対応可否で切り替える
-     *          カスタム重み使用時はファイル名とGGUFのアーキテクチャ (rwkv7はNagamochi) で判定して、管理モデル使用時はカタログのsupportsConditioningを使用する
-     *
-     *          不明なモデルは有効側に倒すため、UI状態の読み取り専用でdirtyには触れない
-     *
-     *          ユーザープロファイルは条件付け非対応 (jinen系) でも常に有効で、その場合はサーバ側で左文脈の先頭 (末尾25文字) に折り込まれる
+     * @details AIタブ全体が利用可能な場合に限り、話題・文体・好みの入力欄とラベルを切り替える
+     *          カスタム重みはファイル名とGGUFのアーキテクチャ (rwkv7はNagamochi) で判定し、
+     *          管理モデルはカタログのsupportsConditioningを使用する (不明なモデルは有効扱い)
+     *          ユーザープロファイルは非対応モデル (Jinen系) でも常に有効にし、挙動をツールチップで示す
+     *          非対応の場合はサーバ側で左文脈の先頭 (末尾25文字) に折り込まれる
+     *          UI状態を読み取るのみでdirtyには触れない
      */
     void updateConditioningUi();
     /**
-     * @brief 有効なニューラル変換モデルの右文脈・アラインメント区切り対応可否と文脈変換の有効状態に合わせて
-     *        右文脈とアラインメント区切りのチェックボックスおよびラベルの有効状態を更新する
+     * @brief 右文脈とアラインメント区切りのチェックボックス・ラベルの有効状態を更新する
      *        Nagamochiの訂正履歴とユーザ辞書の語の履歴の2項目も、同じ契機で更新する
      *
-     * @details AIタブ全体が利用可能な場合に限り、チェック状態は変更せずグレーアウトと表示の切替のみ行う
-     *          カスタム重み使用時はファイル名とGGUFのアーキテクチャ (rwkv7はNagamochi) で推定し、管理モデル使用時はカタログのsupportsRightContext (右文脈) とsupportsAlignmentSeparator (アラインメント区切り) を使用する
-     *          右文脈はモデル対応、かつ、「文脈変換を使用」がONの時のみ有効
-     *          アラインメント区切りはモデルの厳格な対応判定 (判別不能は非対応) のみで有効し、文脈変換には連動しない
-     *          非対応モデルでは既存の理由ツールチップを、文脈変換OFFでは追加の理由ツールチップを示す
-     *          Nagamochiの2項目は、有効なモデル (カスタム重み使用時はそのファイル) がNagamochiの時のみ表示
-     *          UI状態の読み取り専用でdirtyには触れない
+     * @details AIタブ全体が利用可能な場合に限り、チェック状態は変更せず有効状態と表示のみ切り替える
+     *          カスタム重みはファイル名とGGUFのアーキテクチャ (RWKV-7はNagamochi) で推定し、
+     *          管理モデルはカタログのsupportsRightContextとsupportsAlignmentSeparatorを使用する
+     *
+     *          右文脈はモデルが対応し、かつ「文脈変換を使用」がONの時のみ有効
+     *          アラインメント区切りはモデルの厳格な対応判定 (判別不能は非対応) のみで有効化し、文脈変換には連動しない
+     *          非対応モデルや文脈変換OFFの場合は、理由をツールチップで示す
+     *          Nagamochiの2項目は、有効なモデル (カスタム重み使用時はそのファイル) がNagamochiの時のみ表示する
+     *          UI状態を読み取るのみでdirtyには触れない
      */
     void updateRightContextUi();
     /**
      * @brief GPUスリープ防止の可否に合わせてチェックボックス・ラベル・間隔の有効状態を更新する
      *
-     * @details 警告バナーやAIタブ全体の有効状態とは独立に、毎回currentConfig_の実行時情報から判定し直す
-     *          バックエンドにVulkanのGPUを選択している時のみチェックボックスを有効にし、さらにONの時のみ間隔を有効にする
-     *          無効表示は表示だけで、チェック状態と間隔の値は保持する
-     *          UI状態の読み取り専用でdirtyには触れない
+     * @details 警告バナーやAIタブ全体の有効状態とは独立に、毎回currentConfig_の実行時情報から判定する
+     *          バックエンドにVulkanのGPUを選択している時のみチェックボックスを有効にし、
+     *          さらにONの時のみ間隔を有効にする
+     *          無効化しても、チェック状態と間隔の値は保持する
+     *          UI状態を読み取るのみでdirtyには触れない
      */
     void updateGpuKeepaliveUi();
     /**
      * @brief ニューラル変換の有効状態に合わせて候補の固定・解除ホットキーの有効状態とツールチップを更新する
      *
      * @details ニューラル変換が有効かつチェックされている時のみ入力欄とラベルを有効にする
-     *          無効表示でもキーの値は保持し、保存や未保存変更の判定には触れない
-     *          UI状態の読み取り専用でdirtyには触れない
+     *          無効化してもキーの値は保持する
+     *          UI状態を読み取るのみで、保存や未保存変更の判定には影響しない
      */
     void updateCandidatePinHotkeysUi();
     /** @brief ディスク状態とダウンロード状態からモデル管理ダイアログのボタンを復元する */
     void refreshZenzaiDialogButtonStates();
-    /** @brief ダイアログ用のダウンロード済みモデル検査結果をディスクから再作成する */
+    /** @brief ダイアログ用のダウンロード済みモデル確認結果をディスクから再作成する */
     void refreshZenzaiDownloadedSnapshot();
     /**
      * @brief 存在するモデル管理ダイアログを優先してメッセージボックスの親にする
@@ -371,9 +385,9 @@ class MainWindow : public QWidget {
     /**
      * @brief 選択されたモデルのダウンロードを開始する
      *
-     * @details 旧形式カスタムモデルの退避確認を行い、検証に使うURL・SHA256・期待バイト数・キーを
-     *          記録してからネットワーク要求を作成する 要求の応答が確立するまでの間は
-     *          zenzaiDownloadPending_でモデル管理ダイアログの各操作をロックする
+     * @details 旧形式カスタムモデルの退避を確認し、URL・SHA256・期待バイト数・キーを記録してから
+     *          ネットワーク要求を作成する
+     *          要求の応答が確立するまでは、zenzaiDownloadPending_でモデル管理ダイアログの操作をロックする
      *
      * @param key ダウンロードするアーティファクトのモデルキー
      */
@@ -381,62 +395,61 @@ class MainWindow : public QWidget {
     /**
      * @brief 選択されたモデルの削除を確認して実行する
      *
-     * @details アクティブなモデルを削除した場合はサーバへモデル再読込を要求し、
-     *          削除に成功した場合はダイアログを閉じずにその場で表示を更新する
+     * @details アクティブなモデルを削除した場合は、サーバへモデル再読み込みを要求する
+     *          削除に成功した場合は、ダイアログを閉じずにその場で表示を更新する
      *
      * @param key 削除するアーティファクトのモデルキー
      * @param dialog 表示更新対象のモデル管理ダイアログ、なければnullptr
      */
     void requestZenzaiModelDeletion(const QString& key, QDialog* dialog);
     /**
-     * @brief サーバへのモデル再読込要求を、GUIスレッドを止めずに実行する
+     * @brief サーバへのモデル再読み込み要求を、GUIスレッドを止めずに実行する
      *
-     * @details 再読込RPCは最大120秒かかり得るため、runServerCallAsync() (async_server_call.h) で
-     *          作業スレッドに移し、完了までは親ウィンドウに対してウィンドウモーダルな待機ダイアログを表示する。
-     *          呼び出し側はこれまでと同じく同期的に結果を受け取れる。
-     *          作業スレッドの終了を待ってから戻るので、server_ はRPCの実行中に破棄されない。
-     *          他のサーバ呼び出しの実行中は再入防止により Failed を返す。
+     * @details 再読み込みRPCは最大120秒かかるため、runServerCallAsync() (async_server_call.h) で
+     *          作業スレッドに移し、完了まではウィンドウモーダルな待機ダイアログを表示する
+     *          呼び出し側は同期的に結果を受け取る
+     *          作業スレッドの終了を待機してから戻るため、server_はRPCの実行中に破棄されない
+     *          他のサーバ呼び出しの実行中は、再入防止によりFailedを返す
      *
-     *          アプリケーション終了中に待機ループが完了前に戻った場合は Aborted を返す。
-     *          その場合、呼び出し側はモデル管理ダイアログに触れてはならない。
+     *          アプリケーション終了中に完了前に戻った場合はAbortedを返す
+     *          その場合、呼び出し側はモデル管理ダイアログに触れてはならない
      *
-     * @param dialogParent 待機ダイアログの親 (モデル管理ダイアログなど)
-     * @return Succeeded: サーバが成功を返した / Failed: 通信失敗・失敗応答・再入 /
-     *         Aborted: アプリケーション終了中のため中断した (結果は無効)
+     * @param dialogParent 待機ダイアログの親 (モデル管理ダイアログ等)
+     * @return 再読み込みの結果
      */
     ZenzaiReloadOutcome reloadZenzaiModelAsync(QWidget* dialogParent);
     /**
      * @brief 受信一時ファイルを遅延生成する
      * @return ストリームを利用可能ならtrue、生成に失敗したらfalse
      *
-     * @details 失敗時は downloadFileError_ に理由を記録する。モデル保存先ディレクトリを
-     *          実ディレクトリ・自UID所有・group/other書込不可として検証し (不合格なら中止)、
-     *          その直下に権限0600の一時ファイルを新規作成する。古い一時ファイルは
-     *          リンク自体を外すため、再試行時の古い部分ファイルは残らない。
+     * @details 失敗時はdownloadFileError_に理由を記録する
+     *          保存先が自UID所有の実ディレクトリでなければ中止し、group/otherの書き込み権限は外す
+     *          その直下に権限0600の一時ファイルを新規作成する
+     *          古い一時ファイルやリンクは削除するため、再試行時に古い部分ファイルは残らない
      */
     bool ensureDownloadStream();
     /**
      * @brief 受信断片を一時ファイルへ書き出し、受信バイト数を更新する
      * @param chunk 書き出す断片
-     * @return すべて書き出せたらtrue、失敗時は downloadFileError_ に理由を記録してfalse
+     * @return すべて書き出せたらtrue、失敗時はdownloadFileError_に理由を記録してfalse
      */
     bool writeDownloadChunk(const QByteArray& chunk);
     /**
      * @brief 受信ストリームの記述子を閉じる
      *
-     * @details ディスク上の一時ファイルは残す (確定または破棄は呼び出し元が行う)。
-     *          受信バイト数と書出しエラー記録はそのまま保持する。
+     * @details ディスク上の一時ファイルは残す (確定または破棄は呼び出し元が行う)
+     *          受信バイト数と書き出しエラーの記録は保持する
      */
     void closeDownloadStream();
     /**
      * @brief 受信ストリームを閉じて部分的な一時ファイルを削除する
      *
-     * @details 中断・エラー・取消経路で呼び出し、受信バイト数と書出しエラー記録も消去する。
+     * @details 中断・エラー・取り消しの経路で呼び出し、受信バイト数と書き出しエラーの記録も消去する
      */
     void discardPartialDownload();
     /**
-     * @brief UI読込中のdirty判定を抑止するガードを設定する
-     * @param loading 設定読込または内部同期中ならtrue
+     * @brief UI読み込み中のdirty判定を抑止するガードを設定する
+     * @param loading 設定読み込みまたは内部同期中ならtrue
      */
     void setConfigLoading(bool loading);
     /** @brief 現在のUI状態を保存済み設定との比較基準として記録する */
@@ -449,61 +462,34 @@ class MainWindow : public QWidget {
      */
     QString uiStateKey() const;
     /**
-     * @brief ダイアログボックスに属する[Apply]ボタンを取得する
-     * @return [Apply]ボタン、ダイアログボックスがなければnullptr
+     * @brief ボタンボックスに属する[Apply]ボタンを取得する
+     * @return [Apply]ボタン、ボタンボックスがなければnullptr
      */
     QPushButton* applyButton() const;
-    /** @brief AUTOUICが生成するUIを所有し、デストラクタで明示的に削除する */
-    Ui::MainWindow* ui_;
-    /** @brief 設定RPC、学習履歴操作、モデル再読込に使う値所有のコネクター */
-    ServerConnector server_;
-    /** @brief サーバから取得した設定の編集用作業コピー */
-    hazkey::config::CurrentConfig currentConfig_;
-    /** @brief currentConfig_のprofiles[0]を借用する非所有ポインタ */
-    hazkey::config::Profile* currentProfile_;
-    /** @brief Advancedからの反映中にBasic側の再入同期を防ぐガード */
-    bool isUpdatingFromAdvanced_;
-    /** @brief 設定読込と内部同期中にdirty基準を変更しないためのガード */
-    bool isLoadingConfig_;
-    /** @brief 最後に正常取得または正常保存されたUI状態の比較キー */
-    QString baselineKey_;
-    /** @brief 本ウィンドウを親に持ち、Qt親子関係で破棄される通信マネージャー */
-    QNetworkAccessManager* networkManager_;
-    /** @brief 実行中のモデル取得を表すreplyで、完了またはエラー時に解放する */
-    QNetworkReply* currentDownload_;
-    /** @brief モデル取得中だけ表示する進捗ダイアログで、終了時に破棄する */
-    QProgressDialog* downloadProgressDialog_;
-    /** @brief 選択または取得中のZenzaiモデルパス */
-    QString zenzaiModelPath_;
-    /** @brief 開いているモデル管理ダイアログを非所有で追跡し、破棄時は自動でnullになる */
-    QPointer<QDialog> zenzaiModelDialog_;
-    /** @brief 現在のモデル管理ダイアログだけで使う完全性検査結果 */
-    QSet<QString> zenzaiDownloadedSnapshot_;
-    /** @brief 初期ペイント中を含むモデル管理ダイアログの再入を防ぐ */
-    bool openingZenzaiModelDialog_ = false;
-    /** @brief 開いている学習履歴ダイアログを非所有で追跡し、破棄時は自動でnullになる */
-    QPointer<LearningHistoryDialog> learningHistoryDialog_;
-    /** @brief モデル選択ダイアログで取得開始前に選ばれたダウンロードURL */
-    QString currentDownloadUrl_;
-    /** @brief 取得完了後に検証する期待SHA256値 */
-    QString currentDownloadExpectedSha256_;
-    /** @brief 取得完了後に検証する期待バイト数、0以下はサイズ検証を省略する */
-    qint64 currentDownloadExpectedBytes_ = 0;
-    /** @brief 取得完了後の保存先と選択状態に使うモデルキー */
-    QString currentDownloadKey_;
-    /** @brief ダウンロード要求の応答確立前にモデル管理ダイアログを操作不能にするための印 */
-    bool zenzaiDownloadPending_ = false;
-    /** @brief 検証済みモデル保存先ディレクトリの記述子で、受信一時ファイルの作成と確定に使う (未使用は-1) */
-    int downloadDirectoryFd_ = -1;
-    /** @brief readyRead駆動で追記中の受信一時ファイルの記述子 (未使用は-1) */
-    int downloadTempFd_ = -1;
-    /** @brief 保存先ディレクトリ直下での受信一時ファイル名 */
-    QString downloadTempName_;
-    /** @brief 一時ファイルへ書き出した実際の受信バイト数 */
-    qint64 downloadReceivedBytes_ = 0;
-    /** @brief 一時ファイルの生成・書出しに失敗した理由で、空なら書出し正常 */
-    QString downloadFileError_;
-    /** @brief ユーザ辞書TSVと表ウィジェット間で共有する編集用エントリ一覧 */
-    QVector<UserDictEntry> userDictEntries_;
+    Ui::MainWindow* ui_;                                     ///< AUTOUIC生成のUI (デストラクタで明示的に削除する)
+    ServerConnector server_;                                 ///< 設定RPC・学習履歴操作・モデル再読み込み用のコネクター
+    hazkey::config::CurrentConfig currentConfig_;            ///< サーバから取得した設定の編集用作業コピー
+    hazkey::config::Profile* currentProfile_;                ///< currentConfig_のprofiles[0]を指す非所有ポインタ
+    bool isUpdatingFromAdvanced_;                            ///< Advancedからの反映中にBasic側の再入同期を防ぐガード
+    bool isLoadingConfig_;                                   ///< 設定読み込み・内部同期中にdirty基準を変更しないガード
+    QString baselineKey_;                                    ///< 最後に取得または保存に成功したUI状態の比較キー
+    QNetworkAccessManager* networkManager_;                  ///< 通信マネージャー (Qt親子関係で本ウィンドウが所有する)
+    QNetworkReply* currentDownload_;                         ///< 実行中のモデル取得のreply (完了・エラー時に解放する)
+    QProgressDialog* downloadProgressDialog_;                ///< モデル取得中の進捗ダイアログ (終了時に破棄する)
+    QString zenzaiModelPath_;                                ///< Zenzaiモデルのパス (現状は未使用)
+    QPointer<QDialog> zenzaiModelDialog_;                    ///< モデル管理ダイアログ (非所有、破棄時は自動でnull)
+    QSet<QString> zenzaiDownloadedSnapshot_;                 ///< 現在のモデル管理ダイアログ用のダウンロード済み確認結果
+    QPointer<LearningHistoryDialog> learningHistoryDialog_;  ///< 学習履歴ダイアログ (非所有、破棄時は自動でnull)
+    QString currentDownloadUrl_;                             ///< 選択したモデルのダウンロードURL
+    QString currentDownloadExpectedSha256_;                  ///< 取得完了後に検証する期待SHA256値
+    qint64 currentDownloadExpectedBytes_ = 0;                ///< 期待バイト数 (0以下は一致検証を省略し、既定の上限を適用する)
+    QString currentDownloadKey_;                             ///< 保存先と選択状態に使用するモデルキー
+    bool zenzaiDownloadPending_ = false;                     ///< 応答確立前にモデル管理ダイアログを操作不能にする印
+    int downloadDirectoryFd_ = -1;                           ///< 検証済み保存先ディレクトリの記述子 (未使用は-1)
+    int downloadTempFd_ = -1;                                ///< 受信一時ファイルの記述子 (未使用は-1)
+    QString downloadTempName_;                               ///< 保存先ディレクトリ直下の受信一時ファイル名
+    qint64 downloadReceivedBytes_ = 0;                       ///< 一時ファイルへ書き出した受信バイト数
+    QString downloadFileError_;                              ///< 保存失敗・サイズ超過の理由 (空なら正常)
+    QVector<UserDictEntry> userDictEntries_;                 ///< TSVと表で共有する編集用のユーザ辞書エントリ
 };
 #endif  // MAINWINDOW_H

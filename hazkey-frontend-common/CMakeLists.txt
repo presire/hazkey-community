@@ -117,7 +117,7 @@ target_link_libraries(hazkey-frontend-common PUBLIC Threads::Threads)
 
 # 共通通信層のテスト
 # IBus単独ビルドでも実行できるよう、このディレクトリで登録する
-# 各テストは1ソース・1実行ファイルで、実行ファイルの統合はしない
+# 小さな純粋関数のテストはhazkey_frontend_helpers_testにまとめる
 if(BUILD_TESTING)
     # テスト実行ファイルの共通設定 (リンク・NDEBUG解除・生成ヘッダ依存) をまとめる
     function(add_hazkey_frontend_test name source)
@@ -132,28 +132,14 @@ if(BUILD_TESTING)
 
     add_hazkey_frontend_test(hazkey_client_cache_test
         hazkey_client_cache_test.cpp)
-    add_hazkey_frontend_test(hazkey_client_config_revision_test
-        hazkey_client_config_revision_test.cpp)
     add_hazkey_frontend_test(hazkey_client_transact_safety_test
         hazkey_client_transact_safety_test.cpp)
-    # 両フロントエンドが共有する組成カーソル表示規則のテスト
-    add_hazkey_frontend_test(hazkey_composing_cursor_view_test
-        composing_cursor_view_test.cpp)
     # 両フロントエンドが共有する周辺テキストスナップショット生成規則のテスト
     add_hazkey_frontend_test(hazkey_surrounding_snapshot_test
         surrounding_text_snapshot_test.cpp)
-    # 両フロントエンドが共有する候補の注記の桁揃え (表示桁数) のテスト
-    add_hazkey_frontend_test(hazkey_candidate_annotation_test
-        candidate_annotation_test.cpp)
-    # 両フロントエンドが共有するGLib互換UTF-8修復のテスト
-    add_hazkey_frontend_test(hazkey_utf8_test
-        hazkey_utf8_test.cpp)
-    # 両フロントエンドが共有するテンキーの文字キーの分類と半角・全角変換のテスト
-    add_hazkey_frontend_test(hazkey_keypad_input_test
-        keypad_input_test.cpp)
-    # 両フロントエンドが共有するJISかな配列のキーの種類の判定のテスト
-    add_hazkey_frontend_test(hazkey_jis_kana_key_test
-        jis_kana_key_test.cpp)
+    # 両フロントエンドが共有する純粋関数 (表示・文字種・キー判定・間引き) のテスト
+    add_hazkey_frontend_test(hazkey_frontend_helpers_test
+        hazkey_frontend_helpers_test.cpp)
     # IBusのキー処理をブロックさせない非同期通信基盤のテスト
     add_hazkey_frontend_test(hazkey_frontend_async_test
         hazkey_frontend_async_test.cpp)

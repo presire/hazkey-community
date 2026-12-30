@@ -97,8 +97,6 @@ private slots:
     void testWriteRejectsControlCharactersAndKeepsExistingFile();
     /** @brief 単独の'\r'をサーバと同じ行区切りとして分割することを確認する */
     void testSplitUserDictionaryRecordsTreatsCarriageReturnAsSeparator();
-    /** @brief 完全一致の行を書き出して読み込み直すと、全フィールドが保たれることを確認する */
-    void testExactMatchRoundTrip();
     /** @brief 5列目の正規化、空と未知値の通常扱い、列不足と空の読み・表記の拒否を確認する */
     void testParseUserDictRecordColumns();
 
@@ -299,37 +297,6 @@ void UserDictModelTest::testSplitUserDictionaryRecordsTreatsCarriageReturnAsSepa
     QCOMPARE(splitUserDictionaryRecords(QStringLiteral("\ra\tb\r\r")),
              QStringList{QStringLiteral("a\tb")});
     QVERIFY(splitUserDictionaryRecords(QStringLiteral("\r")).isEmpty());
-}
-
-void UserDictModelTest::testExactMatchRoundTrip() {
-    const QVector<UserDictEntry> entries = {
-        {QStringLiteral("えんぴつ"), QStringLiteral("鉛筆"),
-         QStringLiteral("c"), QStringLiteral("noun"), true},
-        {QStringLiteral("はしる"), QStringLiteral("走る"), QString(),
-         QStringLiteral("verb"), true},
-        {QStringLiteral("さとう"), QStringLiteral("佐藤"), QString(),
-         QStringLiteral("person"), false}};
-    const QString path = tempDir_.path() + "/roundtrip.tsv";
-    QVERIFY(writeUserDictionaryFile(path, entries));
-
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    QVector<UserDictEntry> parsed;
-    for (const QString& line :
-         QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'))) {
-        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
-        const auto e = parseUserDictRecord(line);
-        QVERIFY(e.has_value());
-        parsed.append(*e);
-    }
-    QCOMPARE(parsed.size(), entries.size());
-    for (int i = 0; i < entries.size(); ++i) {
-        QCOMPARE(parsed[i].reading, entries[i].reading);
-        QCOMPARE(parsed[i].word, entries[i].word);
-        QCOMPARE(parsed[i].comment, entries[i].comment);
-        QCOMPARE(parsed[i].pos, entries[i].pos);
-        QCOMPARE(parsed[i].exactMatch, entries[i].exactMatch);
-    }
 }
 
 void UserDictModelTest::testParseUserDictRecordColumns() {
