@@ -115,6 +115,23 @@ final class TypoCorrectorTests: XCTestCase {
         }
     }
 
+    /// 英字の名前の代わりの文字の直後に残ったローマ字は訂正の対象にし、代わりの文字は変えない
+    func testStrayRomajiAfterMaskedNameIsCorrectedWithoutEditingTheMask() {
+        let mask = String(repeating: TypoCorrector.maskCharacter, count: 3)
+        let masked: [ComposingText.InputElement] = mask.map { .init(character: $0, inputStyle: .direct) }
+        var text = ComposingText()
+        text.insertAtCursorPosition(masked + compose("wtukau").input)
+        XCTAssertEqual(text.convertTarget, mask + "wつかう")
+        XCTAssertEqual(TypoCorrector.triggers(in: text.convertTarget).map(\.range), [3..<4])
+
+        let results = variants(of: text)
+        XCTAssertTrue(results.map(\.reading).contains(mask + "つかう"), "\(results.map(\.reading))")
+        for variant in results {
+            XCTAssertTrue(variant.reading.hasPrefix(mask), variant.reading)
+            XCTAssertEqual(Array(variant.composingText.input.prefix(masked.count)), masked, variant.reading)
+        }
+    }
+
     // MARK: - 訂正案
 
     /// 連打の長い並びがトリガーを消す最小の削除数に縮約されることを検証する

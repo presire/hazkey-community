@@ -373,6 +373,19 @@ class MainWindow : public QWidget {
      *          UI状態を読み取るのみで、保存や未保存変更の判定には影響しない
      */
     void updateCandidatePinHotkeysUi();
+    /**
+     * @brief ニューラル変換の有効状態に合わせて英字の名前の変換の有効状態とツールチップを更新する
+     *
+     * @details ニューラル変換が有効かつチェックされている時のみチェックボックスを有効にする
+     *          無効化してもチェック状態は保持する
+     *          UI状態を読み取るのみで、保存や未保存変更の判定には影響しない
+     */
+    void updateRomanNameConversionUi();
+    /**
+     * @brief ニューラル変換が有効かつチェックされているかを返す
+     * @return [AI]タブのニューラル変換が操作可能で、チェックされている場合はtrue
+     */
+    bool isNeuralConversionChecked() const;
     /** @brief ディスク状態とダウンロード状態からモデル管理ダイアログのボタンを復元する */
     void refreshZenzaiDialogButtonStates();
     /** @brief ダイアログ用のダウンロード済みモデル確認結果をディスクから再作成する */

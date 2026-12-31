@@ -1,13 +1,13 @@
 {
-  "originHash" : "75314a48af9de49674f5c42324d8a06e9332c76d8ee25cffc662473124ec8f89",
+  "originHash" : "458eeb286273442af6b34c81625237a7de722fa122a1bf2af831a6fcb027da93",
   "pins" : [
     {
       "identity" : "azookeykanakanjiconverter",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/presire/AzooKeyKanaKanjiConverter",
       "state" : {
-        "branch" : "hazkey",
-        "revision" : "23bf548a52f6912df95065566f754124ff3c1f09"
+        "branch" : "hazkey-roman-name",
+        "revision" : "fa831ef940a54272cde105f4bbd731c238ac91e0"
       }
     },
     {

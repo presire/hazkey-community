@@ -423,6 +423,8 @@ struct CheckboxDefaults {
     static constexpr bool POSTAL_CODE_CONVERSION = false;
     /** @brief 誤字の訂正候補を表示しない既定値 */
     static constexpr bool TYPO_CORRECTION = false;
+    /** @brief ローマ字で打った英字の名前を変換する既定値 */
+    static constexpr bool ROMAN_NAME_CONVERSION = true;
     /** @brief 桁区切り数字変換を使用しない既定値 */
     static constexpr bool COMMA_SEPARATED_NUMBER = false;
     /** @brief カレンダー変換を使用しない既定値 */

@@ -1,0 +1,1635 @@
+# ローマ字のまま打った綴りを英字の名前へ変換する一覧
+#
+# 形式: 3列 (綴り (英小文字と数字とハイフン) <TAB> 表記 (ASCII) <TAB> 位置)、または5列 (さらに 名前を選ぶ語 <TAB> 日本語を選ぶ語)
+#   語はカンマ区切りで、無い場合は空
+# 位置:
+#   first   どこでも変換する
+#   tail    直後が母音かyの時は文脈で選び、それ以外は変換する (日本語の読みの途中と重なる綴り)
+#   whole   単独で打った時は変換し、文中では文脈で選ぶ (日本語の文と重なる綴り)
+#   second  日本語の語と同じ綴り。単独では日本語を1番目、名前を2番目に出し、文中では文脈で選ぶ
+#   skip    変換しない語 (短い名前を含む英単語等)
+# 語 (5列の行):
+#   5列の行 (語が空の行を含む) では、直後が敬称 (「さん」等) の時に日本語を選ぶ。
+#   日本語を選ぶ語: 前後の文に含まれる場合に日本語を選ぶ。`^語`は名前の直後のみ、`語$`は名前の直前のみと照合する。日本語を選ぶ語を名前を選ぶ語より優先する。
+#     `*`を書いた綴りは、前後にどちらの語も無い場合に日本語を選ぶ (名前は2番目に残る)。日本語として使用する方がはるかに多い綴りのみに書く。
+#   名前を選ぶ語: 読みが日本語の語と同じ綴り (second と suica) のみに書く。
+
+# 基本
+openai	OpenAI	first
+chatgpt	ChatGPT	first
+claude	Claude	first
+anthropic	Anthropic	first
+deepseek	DeepSeek	first
+glm	GLM	first
+grok	Grok	first
+copilot	Copilot	first
+perplexity	Perplexity	first
+mistral	Mistral	first
+llama	Llama	first
+qwen	Qwen	first
+midjourney	Midjourney	first
+cursor	Cursor	first
+notebooklm	NotebookLM	first
+huggingface	Hugging Face	first
+ollama	Ollama	first
+stablediffusion	Stable Diffusion	first
+github	GitHub	first
+gitlab	GitLab	first
+bitbucket	Bitbucket	first
+docker	Docker	first
+kubernetes	Kubernetes	first
+stackoverflow	Stack Overflow	first
+qiita	Qiita	first
+npm	npm	first
+pypi	PyPI	first
+vercel	Vercel	first
+cloudflare	Cloudflare	first
+figma	Figma	first
+postman	Postman	first
+visualstudiocode	Visual Studio Code	first
+vscode	VSCode	first
+intellij	IntelliJ	first
+xcode	Xcode	first
+jenkins	Jenkins	first
+terraform	Terraform	first
+ansible	Ansible	first
+python	Python	first
+javascript	JavaScript	first
+typescript	TypeScript	first
+kotlin	Kotlin	first
+swift	Swift	first
+rust	Rust	first
+php	PHP	first
+perl	Perl	first
+nodejs	Node.js	first
+react	React	first
+nextjs	Next.js	first
+django	Django	first
+laravel	Laravel	first
+mysql	MySQL	first
+postgresql	PostgreSQL	first
+sqlite	SQLite	first
+mongodb	MongoDB	first
+redis	Redis	first
+linux	Linux	first
+windows	Windows	first
+macos	macOS	tail		
+android	Android	first
+ubuntu	Ubuntu	whole		
+debian	Debian	tail		
+fedora	Fedora	tail		帽子,ぼうし,中折れ,なかおれ,紳士,しんし,かぶる,被る,ふぁっしょん,れとろ,探偵,たんてい,洋服,ようふく
+opensuse	openSUSE	first
+archlinux	Arch Linux	first
+freebsd	FreeBSD	first
+redhat	Red Hat	first
+kde	KDE	first
+gnome	GNOME	first
+wayland	Wayland	first
+fcitx	Fcitx	first
+mozc	Mozc	first
+hazkey	Hazkey	first
+youtube	YouTube	first
+twitter	Twitter	first
+facebook	Facebook	first
+instagram	Instagram	first
+tiktok	TikTok	first
+line	LINE	first
+threads	Threads	first
+bluesky	Bluesky	first
+mastodon	Mastodon	first
+misskey	Misskey	first
+discord	Discord	first
+slack	Slack	first
+reddit	Reddit	first
+linkedin	LinkedIn	first
+pinterest	Pinterest	first
+twitch	Twitch	first
+whatsapp	WhatsApp	first
+telegram	Telegram	first
+zoom	Zoom	tail		写真,しゃしん,拡大,かくだい,縮小,しゅくしょう,光学,こうがく,動画,どうが,倍率,ばいりつ,望遠,ぼうえん,接写,せっしゃ,かめら,れんず,ぴんと
+skype	Skype	first
+pixiv	pixiv	first
+niconico	niconico	second	動画,どうが,生放送,なまほうそう,にこ生,超会議,ちょうかいぎ,再生数,さいせいすう,ぼかろ,弾幕,だんまく,ぷれみあむ会員,配信者,はいしんしゃ,youtube,ゆーちゅーぶ	わらっ,わらい,わらう,えがお,しながら,している,してる,していた,した顔,したかお,顔で,かおで
+google	Google	first
+yahoo	Yahoo	whole		
+yahoojapan	Yahoo Japan	first
+duckduckgo	DuckDuckGo	first
+firefox	Firefox	first
+chrome	Chrome	first
+chromium	Chromium	first
+microsoftedge	Microsoft Edge	first
+vivaldi	Vivaldi	first
+brave	Brave	first
+thunderbird	Thunderbird	first
+gmail	Gmail	first
+googlechrome	Google Chrome	first
+googlemaps	Google Maps	first
+googledrive	Google Drive	first
+outlook	Outlook	first
+wikipedia	Wikipedia	first
+microsoft	Microsoft	first
+apple	Apple	first
+aws	AWS	first
+nvidia	NVIDIA	first
+amd	AMD	first
+intel	Intel	first
+ibm	IBM	first
+oracle	Oracle	first
+panasonic	Panasonic	first
+samsung	Samsung	first
+qualcomm	Qualcomm	first
+cisco	Cisco	first
+dell	Dell	first
+lenovo	Lenovo	first
+tesla	Tesla	first
+spacex	SpaceX	first
+paypay	PayPay	first
+paypal	PayPal	first
+mercari	Mercari	first
+netflix	Netflix	first
+spotify	Spotify	first
+disney	Disney	first
+starbucks	Starbucks	first
+iphone	iPhone	first
+macbook	MacBook	first
+airpods	AirPods	first
+applewatch	Apple Watch	first
+pixel	Pixel	first
+galaxy	Galaxy	first
+xperia	Xperia	first
+thinkpad	ThinkPad	first
+geforce	GeForce	first
+radeon	Radeon	whole		
+ryzen	Ryzen	first
+raspberrypi	Raspberry Pi	first
+arduino	Arduino	first
+playstation	PlayStation	first
+xbox	Xbox	first
+steam	Steam	first
+nintendoswitch	Nintendo Switch	first
+minecraft	Minecraft	first
+photoshop	Photoshop	first
+illustrator	Illustrator	first
+excel	Excel	first
+powerpoint	PowerPoint	first
+onedrive	OneDrive	first
+dropbox	Dropbox	first
+notion	Notion	whole		
+evernote	Evernote	first
+obsidian	Obsidian	first
+libreoffice	LibreOffice	first
+blender	Blender	first
+virtualbox	VirtualBox	first
+vmware	VMware	first
+bluetooth	Bluetooth	first
+kindle	Kindle	first
+gemini	Gemini	second	google,ぐーぐる,生成ai,せいせいai,chatgpt,ちゃっとgpt,claude,くろーど,llm,ぷろんぷと,要約,ようやく,もでる,flash,ふらっしゅ,質問し,しつもんし,聞いてみ,きいてみ,api,ai	
+kimi	Kimi	second	moonshot,むーんしょっと,生成ai,せいせいai,llm,chatgpt,claude,くろーど,deepseek,でぃーぷしーく,qwen,ぷろんぷと,おーぷんうぇいと,api,推論もでる,すいろんもでる,k2	たまご,白身,しろみ,黄身,気味,好き,だいすき,悪い,わるい,のなは,の名は,どりいろ,ぼくは,ぼくの,ぼくが
+manus	Manus	second	ai,えーじぇんと,自律,じりつ,生成,せいせい,meta,めたが,たすく,自動化,じどうか,chatgpt,claude	
+ruby	Ruby	second	rails,れいるず,gem,じぇむ,python,ぱいそん,ぷろぐら,こーど,すくりぷと,言語,げんご,開発,かいはつ,めそっど,くらす,ばーじょん,いんすとーる,処理系,しょりけい	振り,ふりがな,漢字,かんじに,^を
+unity	Unity	second	げーむ,開発,かいはつ,えんじん,unreal,あんりある,しぇーだー,c#,あせっと,ぷれはぶ,すくりぷと,しーん,3d,vrchat,godot,ごどー	
+ipad	iPad	second	apple,あっぷる,iphone,あいふぉん,あぷり,たぶれっと,ぺんしる,手書き,てがき,画面,がめん,充電,じゅうでん,ipados,mac	
+adobe	Adobe	second	photoshop,ふぉとしょ,illustrator,いられ,いらすとれーたー,premiere,ぷれみあ,acrobat,あくろばっと,pdf,らいせんす,さぶすく,creative cloud,ふぉんと,編集そふと,へんしゅうそふと	
+azure	Azure	second	microsoft,まいくろそふと,くらうど,aws,gcp,さーば,でぷろい,devops,仮想ましん,かそうましん,さぶすくりぷしょん,りそーすぐるーぷ,openai,てなんと	
+asus	ASUS	second	ぱそこん,のーとpc,まざーぼーど,まざぼ,ぐらぼ,ぐらふぃっくぼーど,るーたー,もにたー,でぃすぷれい,bios,rog,zenbook,zenfone,台湾,たいわん,acer,えいさー	すぐに,ぐにいく,ぐに行
+uber	Uber	second	eats,いーつ,配達,はいたつ,配車,はいしゃ,たくしー,あぷり,でりばりー,出前,でまえ,どらいばー,lyft,出前館	宇部
+ios	iOS	second	android,あんどろいど,iphone,あいふぉん,ipad,apple,あっぷる,あぷり,あっぷでーと,xcode,swift,すいふと,macos,ばーじょん	
+opera	Opera	second	ぶらうざ,chrome,くろーむ,firefox,ふぁいあふぉっくす,edge,vivaldi,拡張機能,かくちょうきのう,いんすとーる,ぶっくまーく,vpn	うたう,歌劇,かげき,劇場,げきじょう,鑑賞,かんしょう,公演,こうえん,おーけすとら,みゅーじかる,観劇,かんげき,座の怪人,ざのかいじん,もーつぁると,ゔぇるでぃ,ありあ,ちけっと,をきく,をきい,をきき
+bing	Bing	second	microsoft,まいくろそふと,検索,けんさく,google,ぐーぐる,copilot,こぱいろっと,edge,えっじ,壁紙,かべがみ,ぶらうざ	景品,けいひん,びんご,^ご
+sony	Sony	second	てれび,かめら,playstation,ぷれすて,へっどほん,いやほん,うぉーくまん,xperia,えくすぺりあ,ぶらびあ,れんず,みらーれす,いめーじせんさ,panasonic,ぱなそにっく	
+ikea	IKEA	second	家具,かぐを,本棚,ほんだな,組み立て,くみたて,収納,しゅうのう,べっど,そふぁ,てーぶる,ですく,北欧,ほくおう,にとり,店舗,てんぽ	
+jira	Jira	second	ちけっと,課題,かだい,atlassian,あとらしあん,confluence,こんふる,すぷりんと,ばっくろぐ,redmine,れっどまいん,起票,きひょう,すてーたす,たすく,ばぐ報告,ばぐほうこく	焦ら,さないで,ぷれい
+safari	Safari	second	ぶらうざ,chrome,くろーむ,firefox,iphone,ipad,mac,apple,ios,拡張機能,かくちょうきのう,ぶっくまーく,きゃっしゅ,閲覧,えつらん,履歴,りれき,webkit,url	動物,どうぶつ,ぱーく,つあー,あふりか,らいおん,さばんな,じゃけっと,はっと,帽子,ぼうし,るっく,野生,やせい,きりん
+
+# EDA・回路
+cadence	Cadence	first
+orcad	OrCAD	first
+allegro	Allegro	first
+pspice	PSpice	first
+ltspice	LTspice	first
+spice	SPICE	first
+kicad	KiCad	tail		
+eagle	EAGLE	first
+altium	Altium	first
+altiumdesigner	Altium Designer	first
+easyeda	EasyEDA	first
+fritzing	Fritzing	first
+synopsys	Synopsys	first
+siemens	Siemens	second	plc,しーけんさ,制御,せいぎょ,どいつ,工場,こうじょう,simatic,cad,きゃど,回路図,かいろず,ぷりんと基板,ぷりんときばん,基板設計,きばんせっけい,配線,はいせん,いんばーた,医療機器,いりょうきき,おむろん,三菱,みつびし	
+zuken	Zuken	second	cad,きゃど,回路図,かいろず,ぷりんと基板,ぷりんときばん,基板設計,きばんせっけい,配線,はいせん,cr-5000,cr-8000,design force,e3.series,はーねす設計,はーねすせっけい,altium,cadence	
+proteus	Proteus	first
+multisim	Multisim	first
+gerber	Gerber	first
+
+# FPGA
+xilinx	Xilinx	first
+altera	Altera	first
+vivado	Vivado	first
+vitis	Vitis	first
+quartus	Quartus	first
+verilog	Verilog	first
+systemverilog	SystemVerilog	first
+vhdl	VHDL	first
+fpga	FPGA	first
+cpld	CPLD	first
+asic	ASIC	second	fpga,半導体,はんどうたい,回路,かいろ,設計,せっけい,ちっぷ,論理合成,ろんりごうせい,verilog,rtl,てーぷあうと,専用ic,せんようic,量産,りょうさん	水族館,すいぞくかん
+riscv	RISC-V	first
+zynq	Zynq	first
+
+# 半導体
+texasinstruments	Texas Instruments	first
+analogdevices	Analog Devices	first
+stmicroelectronics	STMicroelectronics	first
+microchip	Microchip	first
+atmel	Atmel	first
+infineon	Infineon	first
+nxp	NXP	first
+onsemi	onsemi	first
+renesas	Renesas	first
+rohm	ROHM	first
+broadcom	Broadcom	first
+espressif	Espressif	first
+nordic	Nordic	first
+nexperia	Nexperia	first
+vishay	Vishay	first
+maxim	Maxim	second	あなろぐ,analog devices,あなでば,電源ic,でんげんic,こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき	
+marvell	Marvell	first
+mediatek	MediaTek	first
+micron	Micron	first
+skhynix	SK hynix	first
+tsmc	TSMC	first
+wolfspeed	Wolfspeed	first
+arm	Arm	first
+cortex	Cortex	first
+
+# 部品
+murata	Murata	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,mlcc,ちっぷ,静電容量,せいでんようりょう,容量,耐圧,たいあつ,積層,せきそう,tdk,太陽誘電,たいようゆうでん,ふぇらいとびーず,せらろっく	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,製作所,せいさくしょ,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+tdk	TDK	first
+kemet	KEMET	first
+kyocera	KYOCERA	first
+nichicon	Nichicon	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,電解,でんかい,あるみ,静電容量,せいでんようりょう,耐圧,たいあつ,けみこん,おーでぃお用,おーでぃおよう,るびこん	
+rubycon	Rubycon	first
+alpsalpine	Alps Alpine	first
+omron	OMRON	first
+keyence	KEYENCE	first
+hirose	Hirose	second	こねくた,嵌合,かんごう,ぴっち,へっだ,はーねす,圧着,あっちゃく,でーたしーと,型番,かたばん,れせぷたくる,ぴんの,df13,jst,molex,もれっくす	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,電機,でんき,川の,かわの,通り,どおり,香美,こうみ,すずの,すずが,すずちゃん,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+jst	JST	first
+molex	Molex	first
+bourns	Bourns	first
+littelfuse	Littelfuse	first
+amphenol	Amphenol	first
+yageo	Yageo	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,ちっぷ抵抗,ちっぷていこう,台湾,たいわん,kemet,抵抗の,ていこうの	土産,みやげ
+nidec	Nidec	second	もーたー,ふぁん,冷却,れいきゃく,回転数,かいてんすう,ぶらしれす,bldc,いんばーた,日本電産,にほんでんさん,軸受,じくうけ	
+mitsumi	Mitsumi	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,電池,でんち,りちうむ,保護ic,ほごic,電源ic,でんげんic,みねべあ,もーたー,すいっち,せんさー,きーぼーど	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,はちみつ,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+
+# 基板・通販
+jlcpcb	JLCPCB	first
+pcbway	PCBWay	first
+elecrow	Elecrow	first
+seeedstudio	Seeed Studio	first
+digikey	Digi-Key	first
+mouser	Mouser	tail		
+adafruit	Adafruit	first
+sparkfun	SparkFun	first
+pololu	Pololu	first
+aliexpress	AliExpress	first
+monotaro	MonotaRO	first
+switchscience	Switch Science	first
+
+# 計測
+keysight	Keysight	first
+tektronix	Tektronix	first
+rigol	Rigol	first
+siglent	Siglent	first
+fluke	Fluke	first
+hioki	HIOKI	second	てすた,測定器,そくていき,計測,けいそく,まるちめーた,くらんぷ,抵抗計,ていこうけい,lcr,ろがー,絶縁抵抗,ぜつえんていこう,接地抵抗,せっちていこう,校正,こうせい,ぷろーぶ	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,鹿児島,かごしま,電機,でんき,市の,市内,日置市,市役所,しやくしょ,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+yokogawa	Yokogawa	second	計測,けいそく,測定器,そくていき,おしろすこーぷ,dcs,ぷらんと,制御しすてむ,せいぎょしすてむ,流量計,りゅうりょうけい,伝送器,でんそうき,ぱわーめーた,れこーだ,記録計,きろくけい,centum	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,えきで,えきから,えきまで,とうげ,釜めし,かまめし,さーびすえりあ,電機,でんき,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+rohdeschwarz	Rohde & Schwarz	first
+nationalinstruments	National Instruments	first
+labview	LabVIEW	first
+matlab	MATLAB	first
+simulink	Simulink	first
+
+# CAD・3D
+autocad	AutoCAD	tail		
+freecad	FreeCAD	first
+fusion	Fusion	tail		音楽,おんがく,じゃず,ろっく,料理,りょうり,核融合,かくゆうごう,融合,ゆうごう,ばんど,あるばむ,じゃんる,ぐるめ
+openscad	OpenSCAD	first
+tinkercad	Tinkercad	first
+autodesk	Autodesk	first
+
+# 工具
+hakko	HAKKO	second	はんだご,はんだづ,半田,こて先,こてさき,こて台,こてだい,温調,おんちょう,すてーしょん,fx-600,fx-888,吸取,すいとり,goot,ぐっと,白光	うする,うした,うして,うされ,うさせ,うしょくひん,酵母,こうぼ,納豆,なっとう,味噌,証明書,しょうめいしょ,ちけっと,書籍,しょせき,^かっ,^かう,^はんだづ,^あり,^ある,^たの,^ちゅ,^つか,^とど,^いる,^いり
+goot	goot	tail		
+weller	Weller	first
+hozan	HOZAN	first
+engineer	Engineer	second	ねじざうるす,ぺんち,にっぱー,圧着,あっちゃく,はんだ吸,工具,こうぐ,どらいばー,れんち,らちぇっと,とるく,六角,ろっかく	縁起,えんぎ
+
+# マイコン
+arduinoide	Arduino IDE	first
+platformio	PlatformIO	first
+microbit	micro:bit	first
+micropython	MicroPython	first
+circuitpython	CircuitPython	first
+raspberrypipico	Raspberry Pi Pico	first
+jetson	Jetson	first
+beaglebone	BeagleBone	first
+teensy	Teensy	tail		
+freertos	FreeRTOS	first
+zephyr	Zephyr	first
+mbed	Mbed	first
+openocd	OpenOCD	first
+jtag	JTAG	first
+esp	ESP	first
+stm	STM	first
+pic	PIC	second	まいこん,microchip,まいくろちっぷ,pickit,ぴっきっと,mplab,ふぁーむ,書き込み,かきこみ,れじすた,割り込み,わりこみ,あせんぶら,arduino,あるでぃーの,avr,stm32	
+avr	AVR	first
+msp430	MSP430	first
+msp432	MSP432	first
+mspm0	MSPM0	first
+msp	MSP	first
+atmega	ATmega	first
+atmega328p	ATmega328P	first
+attiny	ATtiny	tail		
+attiny85	ATtiny85	first
+atsamd21	ATSAMD21	first
+samd21	SAMD21	first
+samd51	SAMD51	first
+pic16	PIC16	first
+pic18	PIC18	first
+pic24	PIC24	first
+pic32	PIC32	first
+dspic	dsPIC	first
+stm32	STM32	first
+stm8	STM8	first
+esp32	ESP32	first
+esp8266	ESP8266	first
+rp2040	RP2040	first
+rp2350	RP2350	first
+nrf52	nRF52	first
+nrf52840	nRF52840	first
+nrf53	nRF53	first
+nrf54	nRF54	first
+kinetis	Kinetis	first
+imx	i.MX	first
+cc2640	CC2640	first
+cc3200	CC3200	first
+tm4c	TM4C	first
+c2000	C2000	first
+efm32	EFM32	first
+efr32	EFR32	first
+gd32	GD32	first
+ch32	CH32	first
+ch32v003	CH32V003	first
+ch340	CH340	first
+ch552	CH552	first
+rl78	RL78	first
+rx65n	RX65N	first
+psoc	PSoC	first
+tricore	Tricore	first
+aurix	AURIX	first
+xmega	XMEGA	first
+megaavr	megaAVR	first
+tinyavr	tinyAVR	first
+
+# 略語
+mosfet	MOSFET	first
+igbt	IGBT	first
+bjt	BJT	first
+jfet	JFET	first
+gpio	GPIO	first
+uart	UART	first
+spi	SPI	first
+pwm	PWM	first
+adc	ADC	first
+dac	DAC	second	adc,変換器,へんかんき,おーでぃお,あなろぐ,分解能,ぶんかいのう,びっと,i2s,出力電圧,しゅつりょくでんあつ,へっどほん,はいれぞ,あんぷ,まいこん,波形,はけい	
+mcu	MCU	first
+dsp	DSP	first
+rtos	RTOS	first
+led	LED	tail		
+oled	OLED	first
+lcd	LCD	first
+pcb	PCB	tail		
+bom	BOM	tail		
+drc	DRC	first
+erc	ERC	first
+cad	CAD	tail		
+cam	CAM	tail		噛む,噛んだ,かんだ,噛んで,かんで,かみつく,噛みつく,食べ物,たべもの,咀嚼,そしゃく,かむきこう,かむ機構,かむしゃふと,えんじん,ばるぶ,ちゅーいんがむ
+cae	CAE	second	解析,かいせき,しみゅれーしょん,fem,有限要素,ゆうげんようそ,熱流体,ねつりゅうたい,応力,おうりょく,めっしゅ,ansys,あんしす,cad,cam,強度計算,きょうどけいさん	帰宅,きたく,着替,きがえ
+eda	EDA	second	cad,きゃど,回路図,かいろず,ぷりんと基板,ぷりんときばん,基板設計,きばんせっけい,配線,はいせん,半導体,はんどうたい,回路設計,かいろせっけい,kicad,ききゃど,altium,cadence,synopsys,探索的,たんさくてき,でーた分析,でーたぶんせき	まめを,まめと,まめの,まめが,剪定,せんてい,を切,をきる,をきっ,をおる,わかれ,さくら,葉っぱ,はっぱ,の木,のきの,^にかか,^をたど,のばす,のばし,のはし,^にわか,^が
+plc	PLC	first
+ble	BLE	first
+usb	USB	first
+hdmi	HDMI	first
+poe	PoE	second	給電,きゅうでん,受電,じゅでん,lanけーぶる,らんけーぶる,すいっちんぐはぶ,かめら,ねっとわーく,あくせすぽいんと,いんじぇくた,ieee802,いーさねっと,るーたー	むみたい,むを書,むをかく,むっぽい,^む
+emc	EMC	first
+emi	EMI	second	のいず,emc,ふぃるた,ふぇらいと,放射のいず,電磁,でんじ,cispr,輻射,ふくしゃ,しーるど,妨害波,ぼうがいは	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,笑み,えがお,笑顔,微笑,ほほえ,浮かべ,うかべ,こぼれ,恵美,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+esd	ESD	first
+dip	DIP	tail		そーす,さるさ,ふむす,野菜,やさい,すてぃっく,くらっかー,つける,料理,りょうり,おやつ,ちっぷす,さわーくりーむ,でぃっぷそーす
+smd	SMD	first
+bga	BGA	first
+qfp	QFP	first
+qfn	QFN	first
+ldo	LDO	first
+pll	PLL	first
+cmos	CMOS	first
+ttl	TTL	first
+hdl	HDL	first
+iot	IoT	second	せんさー,くらうど,でばいす,げーとうぇい,mqtt,lpwa,らずぱい,esp32,通信,つうしん,家電,かでん,すまーと,組込,くみこみ,ねっとわーく,まいこん	
+fft	FFT	first
+fir	FIR	tail		
+iir	IIR	second	ふぃるた,fir,信号処理,しんごうしょり,係数,けいすう,dsp,ばたわーす,ろーぱす,はいぱす,次数,じすう,z変換,伝達関数,でんたつかんすう,biquad,でじたる	
+opamp	OPAMP	first
+i2c	I2C	second	spi,uart,sda,scl,せんさー,あどれす,れじすた,まいこん,ぷるあっぷ,通信,つうしん,eeprom,液晶,えきしょう,こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき	
+
+# 無線・規格
+wifi	Wi-Fi	first
+zigbee	ZigBee	first
+lora	LoRa	first
+lorawan	LoRaWAN	first
+modbus	Modbus	first
+ethercat	EtherCAT	first
+ethernet	Ethernet	first
+profinet	PROFINET	first
+canopen	CANopen	first
+xbee	XBee	first
+nfc	NFC	first
+rfid	RFID	first
+
+# 半導体メーカー
+siliconlabs	Silicon Labs	first
+nuvoton	Nuvoton	first
+gigadevice	GigaDevice	first
+wch	WCH	first
+holtek	Holtek	first
+winbond	Winbond	first
+macronix	Macronix	first
+realtek	Realtek	first
+latticesemiconductor	Lattice Semiconductor	first
+lattice	Lattice	first
+microsemi	Microsemi	first
+actel	Actel	first
+cypress	Cypress	first
+freescale	Freescale	first
+philips	Philips	first
+fairchild	Fairchild	first
+dialogsemiconductor	Dialog Semiconductor	first
+diodesincorporated	Diodes Incorporated	first
+monolithicpowersystems	Monolithic Power Systems	first
+maximintegrated	Maxim Integrated	first
+lineartechnology	Linear Technology	first
+allegromicrosystems	Allegro MicroSystems	first
+melexis	Melexis	first
+amsosram	ams OSRAM	first
+osram	OSRAM	first
+lumileds	Lumileds	first
+bridgetek	Bridgetek	first
+ftdi	FTDI	first
+semtech	Semtech	first
+skyworks	Skyworks	first
+qorvo	Qorvo	first
+cirruslogic	Cirrus Logic	first
+sensirion	Sensirion	first
+boschsensortec	Bosch Sensortec	first
+invensense	InvenSense	first
+tdkinvensense	TDK InvenSense	first
+alphaandomega	Alpha and Omega	first
+powerintegrations	Power Integrations	first
+ixys	IXYS	first
+genesic	GeneSiC	tail		
+navitas	Navitas	first
+ambiq	Ambiq	first
+synaptics	Synaptics	first
+rockchip	Rockchip	first
+allwinner	Allwinner	first
+telink	Telink	tail		
+rambus	Rambus	first
+hynix	Hynix	first
+sandisk	SanDisk	first
+kioxia	Kioxia	first
+everlight	Everlight	first
+kingbright	Kingbright	first
+vishaysiliconix	Vishay Siliconix	first
+internationalrectifier	International Rectifier	first
+
+# 部品メーカー
+teconnectivity	TE Connectivity	first
+samtec	Samtec	first
+phoenixcontact	Phoenix Contact	first
+weidmuller	Weidmuller	first
+wago	WAGO	second	端子台,たんしだい,端子,たんし,こねくた,配線,はいせん,電線,でんせん,圧着,あっちゃく,dinれーる,れーる,結線,けっせん,わんたっち,ふぇるーる,phoenix	漢語,かんご,和製,わせい,外来語,がいらいご,言葉,ことば,語彙,むでとめ,むをかけ,むでまと
+harting	Harting	first
+wurthelektronik	Wurth Elektronik	first
+coilcraft	Coilcraft	first
+pulseelectronics	Pulse Electronics	first
+epcos	EPCOS	first
+avx	AVX	first
+panasonicelectricworks	Panasonic Electric Works	first
+honeywell	Honeywell	first
+schurter	Schurter	first
+eaton	Eaton	tail		学校,がっこう,留学,りゅうがく,英国,えいこく,名門,めいもん,教育,きょういく,生徒,せいと,卒業,そつぎょう,全寮制,ぜんりょうせい,いーとんこう
+schneiderelectric	Schneider Electric	first
+abb	ABB	tail		
+rockwellautomation	Rockwell Automation	first
+meanwell	Mean Well	first
+tracopower	TRACO Power	first
+recom	RECOM	tail		
+vicor	Vicor	tail		
+xppower	XP Power	first
+cincon	Cincon	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,電源,でんげん,こんばーた,dc-dc,dcdc,ac-dc,絶縁型,ぜつえんがた,もじゅーる,出力電圧,しゅつりょくでんあつ	旅行,りょこう,夫婦,ふうふ,生活,せいかつ,結婚,けっこん,さんが,さんの,さんは
+tdklambda	TDK-Lambda	first
+cuidevices	CUI Devices	first
+sensata	Sensata	second	圧力,あつりょく,さーもすたっと,車載,しゃさい,温度すいっち,おんどすいっち,ぶれーかー,こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき	んたい,いおう,んまつ,んとう,いしょう,いぷの,んじゅん
+epson	Epson	first
+abracon	Abracon	first
+ohmite	Ohmite	first
+riedon	Riedon	tail		
+caddock	Caddock	first
+cornelldubilier	Cornell Dubilier	first
+walsin	Walsin	first
+samwha	Samwha	first
+wima	WIMA	first
+belfuse	Bel Fuse	first
+bussmann	Bussmann	first
+hammond	Hammond	first
+grayhill	Grayhill	first
+eswitch	E-Switch	first
+nkk	NKK	tail		
+lumberg	Lumberg	first
+neutrik	Neutrik	first
+switchcraft	Switchcraft	first
+stackpole	Stackpole	first
+susumu	Susumu	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,薄膜,うすまく,ちっぷ抵抗,ちっぷていこう,しゃんと抵抗,しゃんとていこう,高精度,こうせいど,ppm,抵抗の,ていこうの	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,工業,こうぎょう,方向,ほうこう,道を,みちを,につれ,一歩,いっぽ,先へ,さきへ,べきだ,べきで,べきか,ぐいぐい,どんどん,おもったより,思ったより,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき,が$,も$,く$,に$,へ$,を$,で$,と$
+
+# 販売
+farnell	Farnell	first
+element14	element14	first
+rscomponents	RS Components	first
+avnet	Avnet	first
+lcsc	LCSC	first
+tindie	Tindie	first
+banggood	Banggood	first
+waveshare	Waveshare	first
+dfrobot	DFRobot	first
+m5stack	M5Stack	first
+seeed	Seeed	first
+pimoroni	Pimoroni	first
+switchbot	SwitchBot	first
+tinypico	TinyPICO	first
+lilygo	LILYGO	first
+heltec	Heltec	first
+
+# 電動工具・工具
+makita	Makita	second	工具,こうぐ,電動,でんどう,どりる,どらいばー,いんぱくと,れんち,ばってりー,充電式,じゅうでんしき,丸のこ,まるのこ,ぐらいんだー,掃除機,そうじき,くりーなー,草刈,くさかり,18v,40vmax,充電,じゅうでん,ぶろわ,ぶろあ,ちぇーんそー,hikoki,はいこーき	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,種を,たねを,水を,みずを,糸を,いとを,包帯,ほうたい,海苔,のりで,方角,ほうがく,方位,ほういを,けーぶるを,こーどを,ひもを,ほーす,りーる,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき,を$,に$,く$,て$
+hikoki	HiKOKI	second	工具,こうぐ,電動,でんどう,どりる,どらいばー,いんぱくと,れんち,ばってりー,充電式,じゅうでんしき,丸のこ,まるのこ,ぐらいんだー,日立,ひたち,工機,まるちぼると,makita,まきた,掃除機,そうじき,釘打,くぎうち,はいこーき	空港,くうこう,空を,そらを
+bosch	Bosch	first
+dremel	Dremel	first
+proxxon	PROXXON	first
+wera	Wera	second	工具,こうぐ,どらいばー,れんち,ぺんち,にっぱー,らちぇっと,とるく,六角,ろっかく,どいつ,びっと,ねじ回し,ねじまわし,wiha,pbの	美容,びよう,からー剤,からーざい
+wiha	Wiha	second	工具,こうぐ,どらいばー,れんち,ぺんち,にっぱー,らちぇっと,とるく,六角,ろっかく,どいつ,絶縁,ぜつえん,びっと,ねじ回し,ねじまわし,wera,knipex,くにぺっくす	もう売,もうう
+knipex	Knipex	first
+dewalt	DeWALT	first
+milwaukee	Milwaukee	first
+ryobi	Ryobi	second	工具,こうぐ,電動,でんどう,どりる,どらいばー,いんぱくと,れんち,ばってりー,充電式,じゅうでんしき,丸のこ,まるのこ,ぐらいんだー,高圧洗浄,こうあつせんじょう,芝刈,しばかり,京せら,きょうせら,ちぇーんそー,とりまー,makita,まきた	
+tamiya	TAMIYA	second	模型,もけい,ぷらも,みに四駆,みによんく,塗料,とりょう,塗装,とそう,らじこん,接着剤,せっちゃくざい,にっぱー,あくりる,みりたりー,戦車,せんしゃ	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,伊右衛門,いえもん,四谷,よつや,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+stanley	STANLEY	first
+ridgid	RIDGID	first
+metabo	Metabo	second	工具,こうぐ,電動,でんどう,どりる,どらいばー,いんぱくと,れんち,ばってりー,充電式,じゅうでんしき,丸のこ,まるのこ,ぐらいんだー,どいつ,hikoki,はいこーき,makita,まきた,bosch,ぼっしゅ,研磨,けんま	健診,けんしん,検診,体型,たいけい,お腹,おなか,腹囲,ふくい,ぎみの,ぎみな,ぎみで,ぎみだ,だいえっと,予防,よぼう,症候群,しょうこうぐん,体重,たいじゅう,太っ,ふとっ,脂肪,しぼう,りっく,運動,うんどう,心配,しんぱい,きをつけ,の話,のはなし,気にし,気にす,きにし,きにす
+festool	Festool	first
+einhell	Einhell	first
+worx	WORX	first
+husqvarna	Husqvarna	first
+karcher	Karcher	first
+ktc	KTC	first
+snapon	Snap-on	first
+snap-on	Snap-on	first
+pbswisstools	PB Swiss Tools	first
+vessel	VESSEL	first
+tajima	TAJIMA	second	めじゃー,巻尺,まきじゃく,こんべっくす,墨つぼ,すみつぼ,かったー,下げ振り,さげふり,れーざー墨出し,すみだし,安全帯,あんぜんたい,はーねす,工具,こうぐ	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,但馬,ぎゅう,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき
+blackdecker	BLACK+DECKER	first
+hilti	Hilti	first
+bahco	Bahco	first
+facom	Facom	first
+gedore	Gedore	second	工具,こうぐ,どらいばー,れんち,ぺんち,にっぱー,らちぇっと,とるく,六角,ろっかく,どいつ,そけっと,とるくれんち,すぱな	おみや,土産
+hazet	Hazet	whole		
+stahlwille	Stahlwille	first
+olfa	OLFA	first
+ntcutter	NT Cutter	first
+loctite	Loctite	first
+wd40	WD-40	first
+wd-40	WD-40	first
+kure	KURE	second	潤滑,じゅんかつ,5-56,556,すぷれー,防錆,ぼうせい,接点復活,せってんふっかつ,さび止め,さびどめ,ぐりす,ぱーつくりーなー,潤滑油,じゅんかつゆ,wd-40	呉市,広島,ひろしま,軍港,ぐんこう,夕暮,ゆうぐれ,年の瀬,としのせ,途方,とほう,ると思,教え,おしえ,てつだっ,ないかな,ませんか,て$,で$,を$
+trusco	TRUSCO	first
+jbc	JBC	first
+pinecil	Pinecil	first
+miniware	MINIWARE	whole		
+fujiya	FUJIYA	second	工具,こうぐ,どらいばー,れんち,ぺんち,にっぱー,らちぇっと,とるく,六角,ろっかく,圧着,あっちゃく,けーぶるかったー,配線,はいせん,電工,でんこう,ふじ矢,knipex,くにぺっくす	不二家,けーき,菓子,かしを,みるきー,旅館,りょかん,の宿,のやど,ほてる,藤屋,ぺこちゃん,はこね,箱根
+mitutoyo	Mitutoyo	second	のぎす,まいくろめーた,測定,そくてい,だいやるげーじ,げーじ,寸法,すんぽう,校正,こうせい,精度,せいど,でじまちっく,三次元測定,さんじげん	三豊市,市の,市内,香川,かがわ,うどん
+shinwa	SHINWA	second	定規,じょうぎ,すけーる,曲尺,さしがね,差し金,水平器,すいへいき,温度計,おんどけい,のぎす,直尺,ちょくしゃく,大工,だいく,目盛,めもり	神話,親和,ぎりしゃ,北欧,ほくおう,物語,ものがたり,安全,あんぜん,崩壊,ほうかい,せいが,せいの,せいを,神々,かみがみ,古事記,こじき
+# 機械系CAD・解析
+solidworks	SolidWorks	first
+catia	CATIA	tail		
+creo	Creo	first
+inventor	Inventor	first
+siemensnx	Siemens NX	first
+solidedge	Solid Edge	first
+rhinoceros	Rhinoceros	first
+rhino	Rhino	first
+grasshopper	Grasshopper	first
+sketchup	SketchUp	first
+onshape	Onshape	first
+shapr3d	Shapr3D	first
+ansys	Ansys	first
+comsol	COMSOL	first
+abaqus	Abaqus	first
+nastran	Nastran	first
+openfoam	OpenFOAM	first
+paraview	ParaView	first
+revit	Revit	tail		
+archicad	Archicad	first
+vectorworks	Vectorworks	first
+bricscad	BricsCAD	first
+draftsight	DraftSight	first
+jwcad	Jw_cad	first
+autocadlt	AutoCAD LT	first
+nanocad	nanoCAD	tail		
+librecad	LibreCAD	first
+qcad	QCAD	first
+ironcad	IRONCAD	first
+mastercam	Mastercam	first
+solvespace	SolveSpace	first
+keyshot	KeyShot	first
+zbrush	ZBrush	first
+maya	Maya	second	3dcg,もでりんぐ,りぎんぐ,autodesk,おーとですく,blender,ぶれんだー,あにめーしょん,れんだりんぐ,ぽりごん,3ds max,houdini,めっしゅ	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,文明,ぶんめい,遺跡,いせき,こよみ,神殿,しんでん,ぴらみっど,古代,こだい,摩耶,かしの,^がき,^がい,^とはな,^といっ,^とそうだ,^とさぎょ,^にたの,^にわた,^にいわ,^にき,よげん
+3dsmax	3ds Max	first
+cinema4d	Cinema 4D	first
+houdini	Houdini	first
+meshmixer	Meshmixer	first
+meshlab	MeshLab	first
+stl	STL	first
+iges	IGES	second	step,stp,すてっぷふぁいる,cad,きゃど,回路図,かいろず,ぷりんと基板,ぷりんときばん,基板設計,きばんせっけい,配線,はいせん,中間ふぁいる,ちゅうかんふぁいる,えくすぽーと,いんぽーと,3dでーた,形状,けいじょう,parasolid	
+dxf	DXF	first
+dwg	DWG	first
+cnc	CNC	first
+nc	NC	whole		
+gcode	G-code	first
+g-code	G-code	first
+fem	FEM	tail		
+cfd	CFD	first
+fusion360	Fusion 360	first
+circuitmaker	CircuitMaker	first
+# 3Dプリンタ
+bambulab	Bambu Lab	first
+bambustudio	Bambu Studio	first
+prusa	Prusa	first
+prusaslicer	PrusaSlicer	first
+orcaslicer	OrcaSlicer	first
+creality	Creality	first
+ender	Ender	tail		
+klipper	Klipper	first
+marlin	Marlin	first
+octoprint	OctoPrint	first
+cura	Cura	whole		暮らし,くらし,暗い,くらい,比べる,くらべる,比べ,くらべ,くらす,さくら,暗記,あんき
+ultimaker	UltiMaker	first
+simplify3d	Simplify3D	first
+slic3r	Slic3r	first
+superslicer	SuperSlicer	first
+elegoo	ELEGOO	first
+anycubic	Anycubic	first
+flashforge	FlashForge	first
+qidi	QIDI	first
+formlabs	Formlabs	first
+raise3d	Raise3D	first
+snapmaker	Snapmaker	first
+voron	Voron	tail		
+reprap	RepRap	first
+bigtreetech	BIGTREETECH	first
+mainsail	Mainsail	first
+fluidd	Fluidd	first
+moonraker	Moonraker	first
+printables	Printables	first
+thingiverse	Thingiverse	first
+makerworld	MakerWorld	first
+makerbot	MakerBot	first
+polymaker	Polymaker	first
+esun	eSUN	second	ふぃらめんと,pla,petg,abs,tpu,3dぷり,ぷりんた,すぷーる,のずる,造形,ぞうけい	
+petg	PETG	first
+abs	ABS	first
+pla	PLA	first
+tpu	TPU	first
+asa	ASA	second	ふぃらめんと,pla,petg,abs,tpu,3dぷり,耐候性,たいこうせい,造形,ぞうけい,すぷーる,樹脂,じゅし	ごはん,起き,おきる,おきて,おきた,毎朝,まいあさ,今朝,ひるま,ばんまで,よるまで,がたに,麻の,生地,会議,かいぎ,散歩,さんぽ,けさは,けさの,ぬのの,きじの,^には,^にな,^から,^まで,^のう,^はや,^いち,^ばん,*
+hips	HIPS	first
+pva	PVA	first
+peek	PEEK	tail		ぴーくじ,山頂,さんちょう,頂上,ちょうじょう,最高,さいこう,混雑,こんざつ,時間帯,じかんたい,らっしゅ,電車,でんしゃ,通勤,つうきん,需要,じゅよう,売上,うりあげ,季節,きせつ,夏場,なつば
+fdm	FDM	first
+sla	SLA	first
+sls	SLS	first
+dlp	DLP	first
+# 無線・通信規格
+wi-fi	Wi-Fi	first
+wifi6	Wi-Fi 6	first
+wi-fi6	Wi-Fi 6	first
+wifi6e	Wi-Fi 6E	first
+wi-fi6e	Wi-Fi 6E	first
+wifi7	Wi-Fi 7	first
+wi-fi7	Wi-Fi 7	first
+bluetoothle	Bluetooth LE	first
+lte	LTE	first
+volte	VoLTE	first
+wimax	WiMAX	tail		
+wpa	WPA	first
+ssid	SSID	whole		
+matter	Matter	second	すまーとほーむ,thread,すれっど,homekit,alexa,あれくさ,google home,zigbee,iot,すまーと家電,すまーとかでん,照明,しょうめい,規格,きかく,対応機器,たいおうきき,switchbot	ちょっと,少し,すこし,待っ,^う,^い,^た,^な
+zwave	Z-Wave	first
+z-wave	Z-Wave	first
+enocean	EnOcean	first
+sigfox	Sigfox	first
+nbiot	NB-IoT	first
+nb-iot	NB-IoT	first
+gps	GPS	first
+gnss	GNSS	first
+glonass	GLONASS	first
+qzss	QZSS	first
+uwb	UWB	first
+rs232c	RS-232C	first
+rs-232c	RS-232C	first
+rs485	RS-485	first
+rs-485	RS-485	first
+rs422	RS-422	first
+rs-422	RS-422	first
+pcie	PCIe	first
+pciexpress	PCI Express	first
+sata	SATA	second	ssd,hdd,けーぶる,接続,せつぞく,nvme,どらいぶ,まざーぼーど,ぽーと,こねくた,転送速度,てんそうそくど,m.2,usb,raid	音沙汰,おとさた,無沙汰,ぶさた,地獄,じごく,警察,けいさつ,裁判,さいばん,狂気,きょうき
+nvme	NVMe	first
+scsi	SCSI	first
+usbc	USB-C	first
+usb-c	USB-C	first
+usbtypec	USB Type-C	first
+usbtype-c	USB Type-C	first
+typec	Type-C	first
+type-c	Type-C	first
+usba	USB-A	first
+usb-a	USB-A	first
+usbpd	USB PD	first
+thunderbolt	Thunderbolt	first
+displayport	DisplayPort	first
+dvi	DVI	first
+vga	VGA	first
+mipi	MIPI	whole		
+csi	CSI	first
+dsi	DSI	first
+i2s	I2S	first
+i3c	I3C	first
+can	CAN	whole		かんづめ,缶詰,びーる,じゅーす,飲料,いんりょう,空き缶,あきかん,炭酸,たんさん,自販機,じはんき,図書館,としょかん,美術館,びじゅつかん,会館,かいかん,館内,かんない,勘違い,かんちがい
+canfd	CAN FD	first
+lin	LIN	first
+flexray	FlexRay	first
+mqtt	MQTT	first
+coap	CoAP	tail		
+opcua	OPC UA	first
+cclink	CC-Link	first
+cc-link	CC-Link	first
+profibus	PROFIBUS	first
+devicenet	DeviceNet	first
+bacnet	BACnet	first
+knx	KNX	first
+ntp	NTP	first
+ieee	IEEE	whole		
+iso	ISO	second	規格,きかく,認証,にんしょう,9001,14001,27001,感度,かんど,いめーじふぁいる,監査,かんさ,国際標準,こくさいひょうじゅん,まうんと,しゃったーすぴーど,絞り,しぼり	がしい,がしく,がしさ,ぎんちゃく,べやき,ぎます,いでる,いでい,釣り,つりに,海の,うみの,香り,かおり,野さん,波平,なみへい,急い,急ぎ,をあるく,をあるい
+jis	JIS	second	規格,きかく,配列,はいれつ,きーぼーど,かな入力,かなにゅうりょく,漢字こーど,認証,にんしょう,日本産業規格,にほんさんぎょう,水準,すいじゅん,ansi,iso,ねじ規格,ねじきかく	
+ansi	ANSI	second	えすけーぷしーけんす,文字こーど,もじこーど,ascii,あすきー,たーみなる,からーこーど,shift_jis,utf,規格,きかく,iso,端末,たんまつ	ごーぐる,すこーぷ,かめら,んしてく,んしてつ,んしてね,んできる,んなので,んなきも
+iec	IEC	whole		
+rohs	RoHS	first
+fcc	FCC	first
+qr	QR	first
+rf	RF	first
+# CPU・計算機
+risc-v	RISC-V	first
+risc	RISC	first
+cisc	CISC	first
+mips	MIPS	first
+sparc	SPARC	first
+powerpc	PowerPC	first
+x86	x86	first
+x64	x64	first
+x8664	x86-64	first
+x86-64	x86-64	first
+aarch64	AArch64	first
+sifive	SiFive	first
+rv32	RV32	first
+rv64	RV64	first
+loongarch	LoongArch	first
+cortexm	Cortex-M	tail		
+cortex-m	Cortex-M	first
+cortexa	Cortex-A	first
+cortex-a	Cortex-A	first
+cortexr	Cortex-R	tail		
+cortex-r	Cortex-R	first
+cpu	CPU	first
+gpu	GPU	first
+npu	NPU	whole		
+ram	RAM	whole		らむ酒,らむしゅ,らむね,子羊,こひつじ,羊肉,ようにく,ういすきー,お酒,おさけ,飲み物,のみもの,焼き肉,やきにく
+rom	ROM	whole		くろむ,めっき,金属,きんぞく,合金,ごうきん,すてんれす,酸化,さんか,皮膜,ひまく,六価,ろっか,ぶらうざ,くろーむ
+ssd	SSD	first
+hdd	HDD	first
+nas	NAS	whole		茄子,なすび,焼きなす,やきなす,漬物,つけもの,夏野菜,なつやさい,料理,りょうり,味噌,煮物,にもの,焼いて,やいて,田楽,でんがく,野菜,やさい,酢の物,すのもの
+bios	BIOS	whole		
+uefi	UEFI	first
+dram	DRAM	first
+sram	SRAM	first
+ddr	DDR	first
+lpddr	LPDDR	first
+gddr	GDDR	first
+hbm	HBM	first
+vram	VRAM	first
+emmc	eMMC	first
+microsd	microSD	first
+sdxc	SDXC	first
+sdhc	SDHC	first
+raid	RAID	whole		らいど,乗る,乗って,のって,ばいく,自転車,じてんしゃ,さいくりんぐ,つーりんぐ,あとらく,てーまぱーく,遊園地,ゆうえんち,乗り物,のりもの,げーむ,あたっく,れいど
+pc	PC	first
+corei3	Core i3	first
+corei5	Core i5	first
+corei7	Core i7	first
+corei9	Core i9	first
+coreultra	Core Ultra	first
+xeon	Xeon	tail		
+pentium	Pentium	tail		
+celeron	Celeron	first
+threadripper	Threadripper	first
+epyc	EPYC	first
+athlon	Athlon	first
+snapdragon	Snapdragon	first
+dimensity	Dimensity	first
+exynos	Exynos	first
+tegra	Tegra	first
+rtx	RTX	first
+gtx	GTX	first
+quadro	Quadro	first
+cuda	CUDA	whole		果物,くだもの,水道,すいどう,ほーす,ぱいぷ,配管,はいかん,とんねる,果実,かじつ
+rocm	ROCm	first
+vulkan	Vulkan	first
+opengl	OpenGL	first
+opencl	OpenCL	first
+directx	DirectX	first
+tensorrt	TensorRT	first
+# ネットワーク・ファイル形式・略語
+lan	LAN	tail		記入欄,きにゅうらん,空欄,くうらん,備考欄,びこうらん,らんち,昼食,ちゅうしょく,らんだむ,らんきんぐ,らんにんぐ,らんく
+wan	WAN	second	lan,るーたー,回線,かいせん,vpn,ぽーと,ipあどれす,pppoe,ipoe,ねっとわーく,ぷろばいだ,ぐろーばるip,onu,ふぁいあうぉーる	ちゃん,茶碗,お椀,おわん,東京湾,とうきょうわん,湾岸,ぴーす,こそば,こいん,るーむ,わんわん,吠え,いぬの,いぬが,ほえる,ほえた,^と,が$
+vpn	VPN	first
+vlan	VLAN	first
+dns	DNS	first
+dhcp	DHCP	first
+http	HTTP	first
+https	HTTPS	tail		
+ftp	FTP	first
+sftp	SFTP	first
+ssh	SSH	whole		
+ssl	SSL	first
+tls	TLS	first
+tcp	TCP	first
+udp	UDP	first
+tcpip	TCP/IP	first
+ipv4	IPv4	first
+ipv6	IPv6	first
+url	URL	first
+html	HTML	first
+css	CSS	first
+xml	XML	first
+json	JSON	first
+yaml	YAML	first
+csv	CSV	first
+tsv	TSV	first
+pdf	PDF	first
+png	PNG	first
+jpeg	JPEG	first
+jpg	JPG	first
+gif	GIF	whole		岐阜,ぎふけん,飛騨,ひだたかやま,高山,たかやま,名古屋,なごや,中部,ちゅうぶ,観光,かんこう,旅行,りょこう,和菓子,わがし,岐阜城,ぎふじょう
+svg	SVG	first
+webp	WebP	first
+mp3	MP3	first
+mp4	MP4	first
+mpeg	MPEG	first
+avi	AVI	whole		浴びる,あびる,しゃわー,風呂,おふろ,日光,にっこう,ひかり,あびて,あびた
+mkv	MKV	first
+flac	FLAC	first
+wav	WAV	tail		
+zip	ZIP	whole		じっぱー,ふぁすなー,ちゃっく,洋服,ようふく,ぽけっと,かばん,閉める,しめる,開ける,あける,ずぼん
+sql	SQL	first
+nosql	NoSQL	first
+api	API	whole		あぴーる,訴える,うったえる,売り込み,うりこみ,印象,いんしょう,自己,じこあぴーる
+sdk	SDK	first
+ide	IDE	second	開発環境,かいはつかんきょう,vscode,eclipse,えくりぷす,intellij,えでぃた,びるど,でばっぐ,arduino,こんぱいら,ぷらぐいん,はーどでぃすく,sata,統合開発,とうごうかいはつ	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,さわい,いそい,およい
+gui	GUI	whole		ぐいぐい,ぐいっと,一気,いっき,飲む,飲んで,のんで,飲み干す,のみほす,勢い,いきおい,豪快,ごうかい,あおる
+cli	CLI	first
+graphql	GraphQL	first
+grpc	gRPC	first
+oauth	OAuth	tail		
+jwt	JWT	first
+cdn	CDN	tail		
+gcp	GCP	first
+saas	SaaS	whole		
+paas	PaaS	tail		
+iaas	IaaS	tail		
+devops	DevOps	first
+cicd	CI/CD	first
+cms	CMS	first
+crm	CRM	first
+erp	ERP	first
+seo	SEO	whole		背負う,せおう,背負って,せおって,りゅっく,荷物,にもつ,重い,瀬尾,名字,みょうじ
+kpi	KPI	first
+b2b	B2B	first
+b2c	B2C	first
+sns	SNS	first
+dm	DM	first
+ocr	OCR	first
+tts	TTS	whole		
+nlp	NLP	first
+llm	LLM	first
+gpt	GPT	first
+rag	RAG	whole		らぐまっと,敷物,しきもの,かーぺっと,りびんぐ,いんてりあ,らぐびー,ぼーる,試合,しあい,すぽーつ,高級,こうきゅう,贅沢,ぜいたく,らぐじゅ
+faq	FAQ	first
+diy	DIY	tail		
+vr	VR	first
+dvd	DVD	first
+cd	CD	first
+tv	TV	first
+bgm	BGM	first
+pv	PV	first
+gdp	GDP	first
+nhk	NHK	first
+ceo	CEO	first
+cto	CTO	first
+cfo	CFO	first
+npo	NPO	whole		
+os	OS	whole		押す,押して,おして,押した,おした,押し込む,おしこむ,ぼたん,すいっち,とびら,どあのぶ,押しぼたん,おしぼたん,圧力,あつりょく,ちから
+ai	AI	second	生成ai,せいせいai,画像生成,がぞうせいせい,文章生成,ぶんしょうせいせい,人工知能,じんこうちのう,機械学習,きかいがくしゅう,でぃーぷらーにんぐ,chatgpt,ちゃっとgpt,llm,claude,くろーど,gemini,openai,ぷろんぷと,ちゃっとぼっと,えーじぇんと,推論,すいろん,にゅーらる	さんが,さんに,さんの,さんは,さんと,さんも,さんへ,さんから,さんです,さん。,さん、,ちゃん,くんが,くんの,くんは,くんに,先生,せんせい,先輩,せんぱい,課長,かちょう,部長,ぶちょう,選手,せんしゅ,情を,じょうを,じょうが,こいと,てにし,てのこと,さつを,さつし,しょうが,しょうの,ちゃく,かわらず,結婚,けっこん,づちを,してるよ,してるわ,しているよ
+ui	UI	second	ux,でざいん,画面,がめん,ぼたん,ふろんとえんど,れいあうと,あぷり,操作性,そうさせい,こんぽーねんと,だーくもーど,figma,ふぃぐま,使いやす,つかいやす,めにゅー,うぃじぇっと	ういしい,すきー,るすが,るすに,るすを,るすの,るす対策,ろうを,じんを
+ux	UX	whole		
+# AI
+gpt-4	GPT-4	first
+gpt-4o	GPT-4o	first
+gpt-5	GPT-5	first
+claudecode	Claude Code	first
+codex	Codex	first
+openrouter	OpenRouter	first
+vllm	vLLM	first
+langchain	LangChain	first
+llamaindex	LlamaIndex	first
+pytorch	PyTorch	first
+tensorflow	TensorFlow	first
+keras	Keras	whole		
+scikit-learn	scikit-learn	first
+numpy	NumPy	first
+pandas	pandas	whole		ぱんだ,動物園,どうぶつえん,白黒,しろくろ,中国,ちゅうごく,上野,うえの,かわいい,赤ちゃん,あかちゃん,繁殖,はんしょく,絶滅危惧,ぜつめつきぐ
+matplotlib	Matplotlib	first
+scipy	SciPy	first
+jupyter	Jupyter	first
+googlecolab	Google Colab	first
+kaggle	Kaggle	first
+runway	Runway	first
+elevenlabs	ElevenLabs	first
+comfyui	ComfyUI	first
+replit	Replit	first
+devin	Devin	tail		
+windsurf	Windsurf	first
+opencode	OpenCode	first
+cline	Cline	first
+xai	xAI	second	grok,ぐろっく,elon,いーろん,ますく氏,ますくし,生成ai,せいせいai,llm,chatgpt,openai,説明可能,せつめいかのう	
+moonshotai	Moonshot AI	first
+minimax	MiniMax	first
+gemma	Gemma	first
+whisper	Whisper	first
+alexa	Alexa	first
+dalle	DALL-E	first
+deepl	DeepL	first
+siri	Siri	second	iphone,apple,あっぷる,ipad,homepod,音声,おんせい,話しかけ,はなしかけ,あしすたんと,alexa,あれくさ,しょーとかっと,apple watch,呼びかけ,よびかけ	あいの,あいに,あいが,たいの,たいと,たいです,もちを,もちをつ,とりで,とりを,あがり,すぼみ,ぬぐい,ーずの,ーずを,ーずで,こんの,こんば,あるつう,あるぽーと,あるばんごう,滅裂,めつれつ,ませんが,ませんで,ませんか,ません。,を$,^、,^ま,^たい
+# 言語・開発
+java	Java	first
+dart	Dart	first
+scala	Scala	first
+haskell	Haskell	first
+elixir	Elixir	first
+erlang	Erlang	first
+clojure	Clojure	first
+lua	Lua	tail		るあー,釣り,釣り竿,つりざお,さかな,仕掛け,しかけ,ふぃっしんぐ,疑似餌,ぎじえ,すぷーん
+julia	Julia	first
+fortran	Fortran	first
+cobol	COBOL	first
+pascal	Pascal	first
+delphi	Delphi	first
+lisp	Lisp	first
+ocaml	OCaml	first
+zig	Zig	whole		治具,固定,こてい,工作,こうさく,機械,きかい,加工,かこう,溶接,ようせつ,位置決め,いちぎめ,じぐそー,ぱずる,工具,こうぐ,装置,そうち,くらんぷ,定盤,ていばん
+bash	Bash	whole		場所,ばしょ,予約,よやく,指定,してい,集合,しゅうごう,待ち合わせ,まちあわせ,ばしっ,叩く,たたく,殴る,なぐる,衝撃,しょうげき,びんた
+zsh	Zsh	first
+powershell	PowerShell	first
+visualbasic	Visual Basic	first
+vba	VBA	first
+vbnet	VB.NET	first
+aspnet	ASP.NET	first
+objectivec	Objective-C	first
+objective-c	Objective-C	first
+webassembly	WebAssembly	first
+wasm	Wasm	first
+solidity	Solidity	first
+scratch	Scratch	first
+vim	Vim	tail		
+neovim	Neovim	first
+emacs	Emacs	first
+git	Git	whole		
+githubactions	GitHub Actions	first
+githubcopilot	GitHub Copilot	first
+subversion	Subversion	first
+cmake	CMake	first
+ninja	Ninja	second	びるど,cmake,しーめいく,makefile,こんぱいる,meson,build.ninja,kawasaki,かわさき,ばいく,排気量,はいきりょう,つーりんぐ,車検,しゃけん	手裏剣,しゅりけん,伊賀,甲賀,こうかの,さむらい,くのいち,修行,しゅぎょう,はっとり,屋敷,やしき,忍者,漫画,まんが,忍術,にんじゅつ,のさと
+gcc	GCC	first
+clang	Clang	first
+llvm	LLVM	first
+gdb	GDB	first
+valgrind	Valgrind	first
+homebrew	Homebrew	first
+yarn	Yarn	first
+pnpm	pnpm	first
+vite	Vite	first
+webpack	webpack	first
+babel	Babel	first
+eslint	ESLint	first
+prettier	Prettier	first
+jest	Jest	first
+playwright	Playwright	first
+selenium	Selenium	first
+puppeteer	Puppeteer	first
+storybook	Storybook	first
+tailwindcss	Tailwind CSS	first
+tailwind	Tailwind	first
+bootstrap	Bootstrap	first
+jquery	jQuery	first
+vue	Vue	first
+vuejs	Vue.js	first
+nuxt	Nuxt	first
+angular	Angular	first
+svelte	Svelte	first
+astro	Astro	first
+nestjs	NestJS	first
+flask	Flask	first
+fastapi	FastAPI	first
+rails	Rails	first
+rubyonrails	Ruby on Rails	first
+springboot	Spring Boot	first
+flutter	Flutter	first
+reactnative	React Native	first
+swiftui	SwiftUI	first
+unrealengine	Unreal Engine	first
+godot	Godot	whole		
+electron	Electron	first
+qt	Qt	first
+gtk	GTK	first
+opencv	OpenCV	first
+# サーバ・クラウド
+helm	Helm	first
+podman	Podman	first
+prometheus	Prometheus	first
+grafana	Grafana	first
+elasticsearch	Elasticsearch	first
+kibana	Kibana	whole		木花,きばな,さくら,植物,しょくぶつ,植える,うえる,咲く,つばき,植木,うえき,花壇,かだん
+splunk	Splunk	first
+datadog	Datadog	first
+nginx	nginx	first
+apache	Apache	first
+tomcat	Tomcat	first
+kafka	Kafka	first
+rabbitmq	RabbitMQ	first
+memcached	Memcached	first
+mariadb	MariaDB	first
+dynamodb	DynamoDB	first
+firebase	Firebase	first
+supabase	Supabase	first
+snowflake	Snowflake	first
+bigquery	BigQuery	first
+netlify	Netlify	first
+heroku	Heroku	whole		
+digitalocean	DigitalOcean	first
+sentry	Sentry	first
+auth0	Auth0	first
+okta	Okta	first
+twilio	Twilio	first
+stripe	Stripe	first
+shopify	Shopify	first
+wordpress	WordPress	first
+drupal	Drupal	first
+wix	Wix	first
+zapier	Zapier	first
+airtable	Airtable	first
+trello	Trello	first
+asana	Asana	whole		朝な,あさな,毎朝,まいあさ,朝方,あさがた,朝夕,ちょうせき,夕な,ゆうな,毎日,まいにち
+backlog	Backlog	first
+zendesk	Zendesk	first
+salesforce	Salesforce	first
+hubspot	HubSpot	first
+docusign	DocuSign	first
+miro	Miro	second	ほわいとぼーど,ぼーど,付箋,ふせん,figma,figjam,ぶれすと,わーくしょっぷ,共同編集,きょうどうへんしゅう,まいんどまっぷ,notion,のーしょん	のんで,のみもの,牛乳,ぎゅうにゅう,ここあ,ねすれ,じょあん,美術,びじゅつ,絵画,かいが,画家,がかの,展覧,てんらん,これを,よくみ,ちゃんと,を$,て$,^と,^よ
+googlecloud	Google Cloud	first
+# OS
+xfce	Xfce	first
+lxqt	LXQt	first
+cinnamon	Cinnamon	first
+hyprland	Hyprland	first
+x11	X11	first
+xorg	Xorg	first
+linuxmint	Linux Mint	first
+manjaro	Manjaro	whole		
+gentoo	Gentoo	whole		
+nixos	NixOS	first
+alpinelinux	Alpine Linux	first
+centos	CentOS	first
+almalinux	AlmaLinux	first
+rockylinux	Rocky Linux	first
+suse	SUSE	second	linux,りなっくす,opensuse,leap,tumbleweed,たんぶるうぃーど,rpm,zypper,yast,でぃすとり,sles,rancher,red hat,れっどはっと,ubuntu,fedora	
+raspberrypios	Raspberry Pi OS	first
+chromeos	ChromeOS	first
+ipados	iPadOS	first
+watchos	watchOS	first
+visionos	visionOS	first
+wsl	WSL	first
+harmonyos	HarmonyOS	first
+steamos	SteamOS	first
+solaris	Solaris	first
+openbsd	OpenBSD	first
+netbsd	NetBSD	first
+openwrt	OpenWrt	first
+lineageos	LineageOS	first
+proxmox	Proxmox	first
+esxi	ESXi	first
+hyperv	Hyper-V	first
+hyper-v	Hyper-V	first
+qemu	QEMU	first
+kvm	KVM	first
+wine	Wine	whole		わいん,赤わいん,あかわいん,白わいん,しろわいん,ぶどう,葡萄,お酒,おさけ,飲む,のんで,ぐらす,ぼとる,ちーず,料理,りょうり,そむりえ,醸造,じょうぞう,銘柄,めいがら,好き
+proton	Proton	first
+azookey	AzooKey	first
+zenzai	Zenzai	second	変換,へんかん,hazkey,azookey,もでる,にゅーらる,gguf,llama,推論,すいろん,vulkan,かな漢字,かなかんじ,zenz,ime	もちを,もちの,甘い,あまい,小豆,あずき,食べ,汁粉,しるこ,お椀,おわん,白玉,しらたま,鏡開き,かがみびらき,たべる,たべた,たべて,たべよ
+vocaloid	Vocaloid	first
+# アプリ・サービス
+canva	Canva	first
+adobexd	Adobe XD	first
+premierepro	Premiere Pro	first
+aftereffects	After Effects	first
+indesign	InDesign	first
+lightroom	Lightroom	first
+acrobat	Acrobat	first
+finalcutpro	Final Cut Pro	first
+davinciresolve	DaVinci Resolve	first
+ableton	Ableton	first
+gimp	GIMP	first
+inkscape	Inkscape	first
+krita	Krita	first
+audacity	Audacity	first
+obs	OBS	first
+obsstudio	OBS Studio	first
+vlc	VLC	first
+ffmpeg	FFmpeg	first
+handbrake	HandBrake	first
+7zip	7-Zip	tail		
+7-zip	7-Zip	tail		
+winrar	WinRAR	first
+putty	PuTTY	tail		
+winscp	WinSCP	first
+filezilla	FileZilla	first
+wireshark	Wireshark	first
+youtuber	YouTuber	first
+vtuber	VTuber	first
+youtubemusic	YouTube Music	first
+youtubepremium	YouTube Premium	first
+hulu	Hulu	first
+tver	TVer	first
+unext	U-NEXT	first
+u-next	U-NEXT	first
+dazn	DAZN	first
+applemusic	Apple Music	first
+appletv	Apple TV	first
+applepay	Apple Pay	first
+googlepay	Google Pay	first
+googleplay	Google Play	first
+googlemeet	Google Meet	first
+microsoftteams	Microsoft Teams	first
+teams	Teams	first
+office	Office	first
+word	Word	first
+microsoftoffice	Microsoft Office	first
+onenote	OneNote	first
+sharepoint	SharePoint	first
+webex	Webex	first
+chatwork	Chatwork	first
+snapchat	Snapchat	first
+tumblr	Tumblr	first
+quora	Quora	first
+substack	Substack	first
+patreon	Patreon	first
+booth	BOOTH	tail		ぶーす,展示,てんじ,会場,かいじょう,出展,しゅってん,展示会,てんじかい,個室,こしつ,仕切り,しきり,座席,ざせき,屋台,やたい,すぺーす,暗幕,あんまく
+ebay	eBay	whole		
+etsy	Etsy	first
+temu	Temu	whole		
+shein	SHEIN	tail		
+zozotown	ZOZOTOWN	first
+ubereats	Uber Eats	first
+airbnb	Airbnb	first
+suica	Suica	whole	改札,かいさつ,交通系,こうつうけい,icかーど,かーど,ちゃーじ,乗車,じょうしゃ,電車,でんしゃ,運賃,うんちん,残高,ざんだか,たっち,路線ばす,ろせんばす,定期券,ていきけん,おーとちゃーじ,あぷり,もばいる,通勤,つうきん,をつか,ではら,で払,はらい,支払	すいか,果物,くだもの,夏場,なつば,赤い,あかい,甘い,あまい,美味しい,おいしい,はたけ,冷たい,つめたい,果汁,かじゅう,大玉,おおだま,でざーと,食べる,たべる,切る,切って,きって,水分,すいぶん,さらだ,じゅーす,すむーじー,りょうり,料理,れしぴ,をわる,をわって,冷蔵庫,れいぞうこ,包丁,ほうちょう,八百屋,やおや
+pasmo	PASMO	first
+linepay	LINE Pay	first
+visa	Visa	whole		査証,さしょう,大使館,たいしかん,入国,にゅうこく,渡航,とこう,ぱすぽーと,旅行,りょこう,海外,かいがい,申請,しんせい,取得,しゅとく,滞在,たいざい,留学,りゅうがく,手続き,てつづき
+mastercard	Mastercard	first
+jcb	JCB	first
+americanexpress	American Express	first
+soundcloud	SoundCloud	first
+bandcamp	Bandcamp	first
+shazam	Shazam	tail		
+# PC・家電・スマートフォン
+chromebook	Chromebook	first
+chromecast	Chromecast	first
+imac	iMac	whole		
+mac	Mac	whole		巻く,巻いた,まいた,巻いて,まいて,巻き,巻き寿司,まきずし,巻物,まきもの,開幕,かいまく,幕末,ばくまつ,終幕,しゅうまく,映画,えいが,劇場,げきじょう,撒く,蒔く
+macbookair	MacBook Air	first
+macbookpro	MacBook Pro	first
+macmini	Mac mini	first
+macstudio	Mac Studio	first
+airpodspro	AirPods Pro	first
+airtag	AirTag	first
+firetv	Fire TV	first
+aquos	AQUOS	first
+vaio	VAIO	whole		ばいお,ばいおてく,遺伝子,いでんし,生物,せいぶつ,技術,ぎじゅつ,研究,けんきゅう,実験,じっけん,dna,細胞,さいぼう,科学,かがく,ばいおます,ばいおねん,有機,ゆうき,農業,のうぎょう
+dynabook	dynabook	first
+softbank	SoftBank	first
+kddi	KDDI	first
+ntt	NTT	whole		
+nec	NEC	whole		
+sharp	SHARP	first
+jvc	JVC	first
+kenwood	KENWOOD	first
+pioneer	Pioneer	first
+canon	Canon	tail		かのん,音楽,おんがく,楽曲,がっきょく,ぱっへるべる,くらしっく,教会,きょうかい,合唱,がっしょう,旋律,せんりつ,作曲,さっきょく,演奏,えんそう,結婚式,けっこんしき
+nikon	Nikon	whole		
+olympus	OLYMPUS	first
+brother	brother	first
+buffalo	BUFFALO	first
+elecom	ELECOM	first
+logicool	Logicool	first
+logitech	Logitech	first
+razer	Razer	tail		
+corsair	Corsair	first
+hyperx	HyperX	first
+steelseries	SteelSeries	first
+asrock	ASRock	first
+gigabyte	GIGABYTE	first
+msi	MSI	first
+zotac	ZOTAC	first
+seagate	Seagate	first
+westerndigital	Western Digital	first
+crucial	Crucial	first
+kingston	Kingston	first
+transcend	Transcend	first
+anker	Anker	tail		あんかー,いかり,固定,こてい,係留,けいりゅう,みなと,ろーぷ,ちぇーん,重い,沈む,しずむ,きゃすたー,にゅーす,司会,しかい,番組,ばんぐみ,くいず
+belkin	Belkin	first
+ugreen	UGREEN	first
+synology	Synology	first
+qnap	QNAP	first
+tplink	TP-Link	first
+tp-link	TP-Link	first
+netgear	NETGEAR	first
+ubiquiti	Ubiquiti	first
+mikrotik	MikroTik	first
+huawei	Huawei	first
+xiaomi	Xiaomi	first
+oppo	OPPO	second	すまほ,android,あんどろいど,reno,端末,たんまつ,simふりー,しむふりー,coloros,機種,きしゅ,xiaomi,しゃおみ	動物,どうぶつ,しっぽ,尻尾,をふる,をふっ,をふり,いぬの,いぬが,ねこの,ねこが
+oneplus	OnePlus	first
+htc	HTC	first
+lg	LG	first
+motorola	Motorola	first
+nokia	Nokia	whole		
+blackberry	BlackBerry	first
+hp	HP	first
+acer	Acer	first
+alienware	Alienware	first
+surface	Surface	first
+dji	DJI	first
+gopro	GoPro	first
+garmin	Garmin	first
+fitbit	Fitbit	first
+dyson	Dyson	first
+irobot	iRobot	whole		
+roomba	Roomba	first
+braun	Braun	first
+bose	Bose	whole		母性,ぼせい,母性愛,ぼせいあい,墓石,ぼせき,お墓,おはか,石材,せきざい,線香,せんこう
+sennheiser	Sennheiser	first
+audiotechnica	Audio-Technica	first
+audio-technica	Audio-Technica	first
+shure	SHURE	whole		しゅれっだー,書類,しょるい,裁断,さいだん,機密,きみつ,廃棄,はいき,破砕,はさい,しゅれー,量子,りょうし,物理学,ぶつりがく
+akg	AKG	first
+jbl	JBL	first
+fender	Fender	tail		泥除け,どろよけ,たいや,ほいーる,車体,しゃたい,修理,しゅうり,板金,ばんきん,塗装,とそう,ばいく,自転車,じてんしゃ,とらっく
+gibson	Gibson	first
+roland	Roland	first
+korg	KORG	first
+cubase	Cubase	whole		
+# 企業・ブランド・乗り物
+bmw	BMW	first
+audi	Audi	first
+mercedesbenz	Mercedes-Benz	first
+mercedes-benz	Mercedes-Benz	first
+porsche	Porsche	first
+ferrari	Ferrari	first
+lamborghini	Lamborghini	first
+volvo	Volvo	first
+volkswagen	Volkswagen	first
+ford	Ford	first
+jeep	Jeep	first
+byd	BYD	first
+hyundai	Hyundai	first
+lexus	LEXUS	first
+mazda	Mazda	first
+harleydavidson	Harley-Davidson	first
+harley-davidson	Harley-Davidson	first
+ducati	Ducati	first
+vespa	Vespa	first
+boeing	Boeing	first
+airbus	Airbus	first
+nasa	NASA	whole		なさそう,なさい,なさる,なさら,情け,なさけ,なさけない,皆様,みなさま,無さ
+jaxa	JAXA	second	宇宙,うちゅう,ろけっと,衛星,打ち上げ,うちあげ,はやぶさ,探査機,たんさき,nasa,航空,こうくう,月面,げつめん,種子島,たねがしま,h3,飛行士,ひこうし	よろし,おやすみ,ばいばい,そろそろ,またね,またあと,またあし
+starlink	Starlink	first
+blueorigin	Blue Origin	first
+rocketlab	Rocket Lab	first
+uniqlo	UNIQLO	first
+nike	Nike	whole		
+adidas	adidas	first
+puma	PUMA	whole		
+reebok	Reebok	tail		
+gucci	Gucci	first
+louisvuitton	Louis Vuitton	first
+chanel	Chanel	first
+rolex	Rolex	first
+citizen	CITIZEN	first
+mcdonalds	McDonald's	first
+kfc	KFC	first
+# ゲーム
+ps3	PS3	first
+ps4	PS4	first
+ps5	PS5	first
+epicgames	Epic Games	first
+fortnite	Fortnite	first
+apexlegends	Apex Legends	first
+valorant	VALORANT	first
+leagueoflegends	League of Legends	first
+overwatch	Overwatch	first
+finalfantasy	Final Fantasy	first
+roblox	Roblox	first
+eldenring	Elden Ring	first
+nintendods	Nintendo DS	first
+# マイコン・開発環境
+mplab	MPLAB	first
+stm32cubeide	STM32CubeIDE	first
+stm32cubemx	STM32CubeMX	first
+keil	Keil	first
+eclipse	Eclipse	first
+segger	SEGGER	first
+jlink	J-Link	first
+j-link	J-Link	first
+stlink	ST-LINK	first
+st-link	ST-LINK	first
+cmsis	CMSIS	first
+lvgl	LVGL	first
+littlefs	LittleFS	first
+esphome	ESPHome	first
+tasmota	Tasmota	first
+homeassistant	Home Assistant	first
+nodered	Node-RED	first
+node-red	Node-RED	first
+espidf	ESP-IDF	first
+esp-idf	ESP-IDF	first
+espnow	ESP-NOW	first
+esp-now	ESP-NOW	first
+esp32s3	ESP32-S3	first
+esp32-s3	ESP32-S3	first
+esp32c3	ESP32-C3	first
+esp32-c3	ESP32-C3	first
+esp32c6	ESP32-C6	first
+esp32-c6	ESP32-C6	first
+xiao	XIAO	first
+nodemcu	NodeMCU	first
+m5stickc	M5StickC	first
+atoms3	AtomS3	first
+raspi	RasPi	first
+raspberrypizero	Raspberry Pi Zero	first
+jetsonnano	Jetson Nano	first
+arduinouno	Arduino Uno	first
+arduinonano	Arduino Nano	first
+arduinomega	Arduino Mega	first
+tensorflowlite	TensorFlow Lite	first
+yocto	Yocto	first
+buildroot	Buildroot	first
+uboot	U-Boot	tail		
+u-boot	U-Boot	tail		
+busybox	BusyBox	first
+petalinux	PetaLinux	first
+stm32f4	STM32F4	first
+# FPGA・EDA
+ngspice	ngspice	first
+qspice	QSPICE	first
+diptrace	DipTrace	first
+quadcept	Quadcept	first
+gtkwave	GTKWave	first
+verilator	Verilator	first
+yosys	Yosys	first
+nextpnr	nextpnr	first
+ghdl	GHDL	first
+systemc	SystemC	first
+uvm	UVM	first
+axi	AXI	second	amba,apb,ahb,fpga,verilog,zynq,vivado,xilinx,いんたーこねくと,ばーすと,すとりーむ,stream,dma,れじすた,ばす幅,ばすはば,ばすの	
+ice40	iCE40	first
+ecp5	ECP5	first
+gowin	GOWIN	whole		強引,ごういん,強引に,ごういんに,無理やり,むりやり,押し切り,おしきり,強行,きょうこう,乱暴,らんぼう,力ずく,ちからずく,半ば,なかば,手段,しゅだん,交渉,こうしょう
+tangnano	Tang Nano	first
+spartan	Spartan	first
+artix	Artix	first
+kintex	Kintex	first
+virtex	Virtex	first
+ultrascale	UltraScale	first
+cyclone	Cyclone	first
+stratix	Stratix	first
+agilex	Agilex	first
+efinix	Efinix	first
+modelsim	ModelSim	first
+questa	Questa	first
+hls	HLS	first
+# 電子部品・回路の略語
+fet	FET	tail		
+eeprom	EEPROM	first
+fram	FRAM	first
+mram	MRAM	first
+psram	PSRAM	first
+nand	NAND	second	ふらっしゅ,げーと,論理回路,ろんりかいろ,nor,xor,ssd,めもり,tlc,qlc,半導体,はんどうたい,こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき	えすか,えしょう,えすよ,あろう,あっけ
+fifo	FIFO	tail		
+dma	DMA	first
+swd	SWD	first
+usart	USART	first
+qspi	QSPI	first
+sdio	SDIO	first
+lvds	LVDS	first
+rgb	RGB	first
+lipo	LiPo	first
+nimh	NiMH	first
+dc	DC	first
+ac	AC	whole		
+dcdc	DC/DC	first
+dc-dc	DC-DC	first
+acdc	AC/DC	first
+lsi	LSI	first
+ic	IC	whole		
+mems	MEMS	first
+tvs	TVS	tail		
+spdt	SPDT	first
+dpdt	DPDT	first
+spst	SPST	first
+mlcc	MLCC	first
+smt	SMT	first
+sma	SMA	first
+bnc	BNC	first
+vcc	VCC	first
+gnd	GND	first
+vdd	VDD	first
+vss	VSS	first
+sda	SDA	first
+scl	SCL	first
+miso	MISO	second	spi,sclk,sck,信号線,しんごうせん,まいこん,すれーぶ,ろじあな,配線,はいせん,i2c,uart,mosi,ともし	しるを,しるの,味噌,煮込,にこみ,らーめん,醤油,しょうゆ,料理,りょうり,大豆,だいず,こうじ,さばの,かつを,でんがく,づけの,づけに,づけや
+mosi	MOSI	second	miso,みそと,sclk,sck,ろじあな	よかったら,よければ,かして,かすると,可能なら,かのうなら,場合,ばあい,模試,試験,しけん,受験,じゅけん,偏差値,へんさち,もしもし
+sck	SCK	first
+rtc	RTC	first
+pid	PID	whole		
+sic	SiC	whole		しっく,おしゃれ,上品,じょうひん,洋服,ようふく,服装,ふくそう,すたいる,ものとーん,いんてりあ,大人,おとな,落ち着いた,おちついた,敷く,布団,ふとん,下に,したに,かーぺっと
+gan	GaN	second	ぱわー半導体,ぱわーはんどうたい,充電器,じゅうでんき,sic,mosfet,hemt,高周波,こうしゅうは,青色,あおいろ,うえは,すいっちんぐ,電源,でんげん,敵対的,てきたいてき,生成もでる,せいせいもでる	ばって,ばろう,検診,けんしん,治療,ちりょう,保険,ほけん,病院,びょういん,患者,かんじゃ,手術,しゅじゅつ,胃の,いの一番,肺の,はいの,ばります,ばりま,ばりた,ばれば,ばれる,ばれた,じょうな,じょうで,じょうさ
+gaas	GaAs	whole		
+lidar	LiDAR	first
+ros	ROS	whole		損失,そんしつ,無駄,時間,じかん,たいむろす,ろすする,ろさんぜるす,あめりか,かりふぉ,都市,失う,うしなう,紛失,ふんしつ,こすと
+pcm	PCM	tail		
+hmi	HMI	first
+scada	SCADA	first
+bldc	BLDC	first
+# 型番
+bmp280	BMP280	first
+bme280	BME280	first
+dht11	DHT11	first
+dht22	DHT22	first
+mpu6050	MPU6050	first
+mpu-6050	MPU-6050	first
+hcsr04	HC-SR04	first
+hc-sr04	HC-SR04	first
+sg90	SG90	first
+ssd1306	SSD1306	first
+ili9341	ILI9341	first
+st7789	ST7789	first
+max485	MAX485	first
+cp2102	CP2102	first
+ft232	FT232	first
+pca9685	PCA9685	first
+ne555	NE555	first
+lm358	LM358	first
+lm317	LM317	first
+2sc1815	2SC1815	first
+ws2812b	WS2812B	first
+neopixel	NeoPixel	first
+drv8825	DRV8825	first
+a4988	A4988	first
+tb6612	TB6612	first
+l298n	L298N	first
+ams1117	AMS1117	first
+tp4056	TP4056	first
+uln2003	ULN2003	first
+74hc595	74HC595	first
+# 計測・無線機器
+agilent	Agilent	first
+hantek	Hantek	tail		
+owon	OWON	tail		
+uni-t	UNI-T	tail		
+keithley	Keithley	first
+advantest	Advantest	first
+teledyne	Teledyne	first
+lecroy	LeCroy	first
+picoscope	PicoScope	first
+nanovna	NanoVNA	first
+hackrf	HackRF	first
+rtlsdr	RTL-SDR	first
+rtl-sdr	RTL-SDR	first
+gnuradio	GNU Radio	first
+flipperzero	Flipper Zero	first
+saleae	Saleae	first
+pulseview	PulseView	first
+sigrok	sigrok	first
+lcr	LCR	first
+vna	VNA	first
+sdr	SDR	first
+# 産業機器・部品
+toshiba	Toshiba	second	家電,かでん,冷蔵庫,れいぞうこ,洗濯機,せんたくき,てれび,れぐざ,こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,とらんじすた,mosfet,だいおーど,hdd,だいなぶっく	すてい,かりと,かり取,すのりば,すの中,すの運,すに乗,すにのっ,すを待,すをまっ,すを降,すをおり
+sanken	Sanken	second	こんでんさ,いんだくた,抵抗器,ていこうき,抵抗値,ていこうち,こねくた,でーたしーと,型番,かたばん,実装,じっそう,電子部品,でんしぶひん,基板,はんだづ,digikey,でじきー,mouser,秋月,あきづき,電源ic,でんげんic,れぎゅれーた,ぱわー半導体,ぱわーはんどうたい,mosfet,だいおーど,もーたどらいば	ぶんりつ,分立,電気,でんき,案件,あんけん,三軒,散見,おみせ,のみせ,^ある,^あり,^たの,^とど,^き,^かく,^で
+torex	Torex	tail		
+ablic	ABLIC	first
+socionext	Socionext	first
+richtek	Richtek	first
+silergy	Silergy	first
+puya	Puya	whole		
+fanuc	FANUC	first
+kuka	KUKA	second	ろぼっと,あーむ,どいつ,fanuc,ふぁなっく,安川,やすかわ,自動化,じどうか,産業用,さんぎょうよう,てぃーちんぐ,協働,きょうどう	かくせい,んない,んりょうきん,かしょ,市か,^とは
+smc	SMC	first
+thk	THK	first
+igus	igus	tail		
+nsk	NSK	first
+ntn	NTN	first
+dynamixel	Dynamixel	first
+realsense	RealSense	first
+kinect	Kinect	first
+# 変換しない語
+dai2c	dai2c	skip
+online	online	skip
+offline	offline	skip
+outline	outline	skip
+airline	airline	skip
+airlines	airlines	skip
+deadline	deadline	skip
+guideline	guideline	skip
+baseline	baseline	skip
+pipeline	pipeline	skip
+headline	headline	skip
+timeline	timeline	skip
+newline	newline	skip
+inline	inline	skip
+pineapple	pineapple	skip
+intelligent	intelligent	skip
+intelligence	intelligence	skip
+excellent	excellent	skip
+reaction	reaction	skip
+reactive	reactive	skip
+trust	trust	skip
+frustration	frustration	skip
+francisco	francisco	skip
+fedorama	fedorama	skip
+fedoraya	fedoraya	skip
+cytochrome	cytochrome	skip
+smart	smart	skip
+small	small	skip
+language	language	skip
+place	place	skip
+plastic	plastic	skip
+platform	platform	skip
+absolute	absolute	skip
+abstract	abstract	skip
+slave	slave	skip
+helmet	helmet	skip
+triangular	triangular	skip
+rectangular	rectangular	skip
+decline	decline	skip
+incline	incline	skip
+defender	defender	skip
+debiankawo	debiankawo	skip
+debiankaga	debiankaga	skip
+debiankaha	debiankaha	skip
+debiankano	debiankano	skip
+debiankani	debiankani	skip
+debiankato	debiankato	skip

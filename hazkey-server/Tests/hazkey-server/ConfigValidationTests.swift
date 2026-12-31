@@ -517,6 +517,23 @@ final class ConfigValidationTests: XCTestCase {
                 }
             ),
             (
+                "missing romanNameConversion",
+                { $0.clearUseRomanNameConversion() },
+                {
+                    XCTAssertTrue($0.hasUseRomanNameConversion)
+                    XCTAssertTrue($0.useRomanNameConversion)
+                }
+            ),
+            (
+                "disabled romanNameConversion",
+                { $0.useRomanNameConversion = false },
+                {
+                    XCTAssertTrue($0.hasUseRomanNameConversion)
+                    XCTAssertFalse($0.useRomanNameConversion)
+                    XCTAssertFalse($0.romanNameConversionEffective)
+                }
+            ),
+            (
                 "missing symbol conversion",
                 { $0.specialConversionMode.clearSymbol() },
                 {

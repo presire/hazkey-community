@@ -291,3 +291,7 @@ if(HAZKEY_SYMBOL_DICTIONARY_SIZE GREATER 1048576)
 endif()
 install(FILES ${HAZKEY_SYMBOL_DICTIONARY_FILE}
     DESTINATION ${CMAKE_INSTALL_FULL_DATADIR}/hazkey-community/SymbolDictionary)
+
+# 英字の名前の一覧をインストールする (ローマ字の名前の変換)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NameDictionary/names.tsv
+    DESTINATION ${CMAKE_INSTALL_FULL_DATADIR}/hazkey-community/NameDictionary)

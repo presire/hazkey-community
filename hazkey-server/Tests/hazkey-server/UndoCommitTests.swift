@@ -197,7 +197,7 @@ final class UndoCommitTests: XCTestCase {
         try commitKanji(
             .fromTypoCorrection(
                 candidate: syntheticCandidate("感じ", "カンジ", count: 3), correctedReading: "かんじ",
-                originalPrefixCount: 3),
+                originalPrefixCount: 3, containsName: false),
             kind: .commitCandidate, word: "感じ", in: state, stub: stub)
         XCTAssertEqual(state.createComposingTextInstanse().status, .success)
 

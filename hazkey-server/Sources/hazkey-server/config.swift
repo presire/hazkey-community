@@ -187,6 +187,10 @@ class HazkeyServerConfig {
     ///
     /// - Note: 実在の確認は読み込み時 (SymbolDictionaryProvider.init?(tsvURL:)) に行い、環境変数のパスが無くてもシステム配備へはフォールバックしない
     let symbolDictionaryPath: URL
+    /// 英字の名前の一覧 (names.tsv) のファイルパス
+    ///
+    /// 環境変数[HAZKEY_ROMAN_NAMES]が設定されている場合はその値のみを使用し、未設定の場合はシステム配備の[NameDictionary/names.tsv]を使用する
+    let romanNameDictionaryPath: URL
     /// ニューラル変換が利用可能かどうかを示す
     ///
     /// バックエンドデバイスとモデルパスの両方が揃った場合に真になる
@@ -294,6 +298,15 @@ class HazkeyServerConfig {
                 URL(fileURLWithPath: systemResourcePath)
                     .appendingPathComponent("SymbolDictionary", isDirectory: true)
                     .appendingPathComponent("symbol_dictionary.tsv", isDirectory: false)
+            }
+
+        romanNameDictionaryPath =
+            if let envPath = ProcessInfo.processInfo.environment["HAZKEY_ROMAN_NAMES"] {
+                URL(filePath: envPath)
+            } else {
+                URL(fileURLWithPath: systemResourcePath)
+                    .appendingPathComponent("NameDictionary", isDirectory: true)
+                    .appendingPathComponent("names.tsv", isDirectory: false)
             }
 
         self.zenzaiModelPath = nil
@@ -561,6 +574,7 @@ class HazkeyServerConfig {
         newConf.useEngineeringDictionary = false
         newConf.usePostalCodeConversion = false
         newConf.useTypoCorrection = false
+        newConf.useRomanNameConversion = true
         newConf.zenzaiRightContext = false
         newConf.zenzaiAlignmentSeparator = false
         newConf.zenzaiCpuTiledMatmul = false
@@ -1145,6 +1159,9 @@ class HazkeyServerConfig {
         }
         if !normalized.hasUseTypoCorrection {
             normalized.useTypoCorrection = defaults.useTypoCorrection
+        }
+        if !normalized.hasUseRomanNameConversion {
+            normalized.useRomanNameConversion = defaults.useRomanNameConversion
         }
         if !normalized.hasZenzaiRightContext {
             normalized.zenzaiRightContext = defaults.zenzaiRightContext
@@ -1971,6 +1988,16 @@ extension Hazkey_Config_Profile {
 
     var useTypoCorrectionEffective: Bool {
         hasUseTypoCorrection ? useTypoCorrection : false
+    }
+
+    /// 英字の名前の変換設定[use_roman_name_conversion]の実効値
+    ///
+    /// 旧設定または項目欠落時は既定の有効として扱う
+    ///
+    /// 打鍵とかなの対応が違う入力テーブルでは誤検出を防げないため、組み込みのローマ字入力のみの場合に限る
+    var romanNameConversionEffective: Bool {
+        (hasUseRomanNameConversion ? useRomanNameConversion : true)
+            && enabledTables.count == 1 && enabledTables[0].isBuiltIn && enabledTables[0].filename == "Romaji"
     }
 
     var zenzaiRightContextEffective: Bool {

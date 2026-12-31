@@ -48,7 +48,8 @@ final class SymbolCandidatePromotionTests: XCTestCase {
         client.isTypoCorrection = true
         entry = Entry(
             client: client,
-            server: .fromTypoCorrection(candidate: candidate, correctedReading: "アアア", originalPrefixCount: 3))
+            server: .fromTypoCorrection(
+                candidate: candidate, correctedReading: "アアア", originalPrefixCount: 3, containsName: false))
         return entry
     }
 
@@ -87,7 +88,8 @@ final class SymbolCandidatePromotionTests: XCTestCase {
     private static func text(_ candidate: DisplayedCandidate) -> String {
         switch candidate {
         case .fromConverter(let candidate): candidate.text
-        case .fromTypoCorrection(let candidate, _, _): candidate.text
+        case .fromTypoCorrection(let candidate, _, _, _): candidate.text
+        case .fromNameConversion(let candidate, _, _): candidate.text
         case .fromUserDict(let word, _), .fromDateProvider(let word, _), .fromKanaNumberProvider(let word, _), .fromEmoji(let word, _),
             .fromPostalCode(let word, _), .fromSymbol(let word, _):
             word

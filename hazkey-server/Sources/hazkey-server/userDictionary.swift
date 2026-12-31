@@ -121,11 +121,17 @@ struct UserDictionaryEntry {
 /// [reading]はUnicodeの正規化形式C (NFC) へ揃える
 class UserDictionary {
     /// 保持中のエントリ一覧
-    private var entries: [UserDictionaryEntry] = []
+    private(set) var entries: [UserDictionaryEntry] = [] {
+        didSet { revision += 1 }
+    }
+    /// エントリ一覧を差し替えた回数 (一覧から作る索引の作り直しの判定に使用する)
+    private(set) var revision = 0
     /// 完全一致の語の索引
     ///
     /// キーはカタカナへ変換した読みとし、値は表記をファイル順で重複なく並べる
     private var exactMatchIndex: [String: [String]] = [:]
+    /// 英小文字に直した読みから、完全一致の語の表記列への索引 (ローマ字の打鍵列との照合に使用する)
+    private var exactMatchSpellingIndex: [String: [String]] = [:]
     /// 前回読込時の更新時刻
     private var lastModified: Date? = nil
     /// 前回読込時のリンク先の識別子 (デバイス・inode・サイズ)
@@ -229,15 +235,19 @@ class UserDictionary {
     ///
     /// 読みごとにファイル順で重複を除き、上限の件数とバイト数を超える語は読み飛ばす
     ///
-    /// - Parameter entries: 対象のエントリ列
-    /// - Returns: カタカナの読みから表記列への索引
-    static func buildExactMatchIndex(_ entries: [UserDictionaryEntry]) -> [String: [String]] {
+    /// - Parameters:
+    ///   - entries: 対象のエントリ列
+    ///   - key: 読みを索引のキーに直す処理 (既定はカタカナ)
+    /// - Returns: 索引のキーから表記列への索引
+    static func buildExactMatchIndex(
+        _ entries: [UserDictionaryEntry], key: (String) -> String = { $0.toKatakana() }
+    ) -> [String: [String]] {
         var index: [String: [String]] = [:]
         var seen: Set<[String]> = []
         var usedBytes: [String: Int] = [:]
         var skippedCount = 0
         for entry in entries where entry.exactMatch {
-            let key = entry.reading.toKatakana()
+            let key = key(entry.reading)
             guard !seen.contains([key, entry.word]) else { continue }
             let bytes = entry.word.utf8.count
             guard (index[key]?.count ?? 0) < maxExactMatchWordsPerReading,
@@ -285,6 +295,7 @@ class UserDictionary {
             if !entries.isEmpty || lastModified != nil {
                 entries = []
                 exactMatchIndex = [:]
+                exactMatchSpellingIndex = [:]
                 lastModified = nil
             }
             lastLoadedPath = url.path
@@ -313,6 +324,9 @@ class UserDictionary {
             }
             entries = newEntries
             exactMatchIndex = Self.buildExactMatchIndex(newEntries)
+            exactMatchSpellingIndex = Self.buildExactMatchIndex(newEntries.filter { $0.reading.allSatisfy(\.isASCII) }) {
+                $0.lowercased()
+            }
             lastModified = mtime
             lastFileIdentity = identity
             lastLoadedPath = url.path
@@ -343,6 +357,12 @@ class UserDictionary {
         if reading.isEmpty { return [] }
         return exactMatchIndex[reading.toKatakana()] ?? []
     }
+
+    /// 読みがローマ字の打鍵列と完全一致する完全一致の語を返す
+    ///
+    /// - Parameter spelling: 照合する打鍵列 (英小文字、読みの大文字と小文字は区別しない)
+    /// - Returns: 表記をファイル順で重複なく並べた配列、該当が無ければ空
+    func exactMatchWords(spelling: String) -> [String] { exactMatchSpellingIndex[spelling] ?? [] }
 
     /// 完全一致でないエントリを展開して変換エンジン用の要素列を作る
     ///

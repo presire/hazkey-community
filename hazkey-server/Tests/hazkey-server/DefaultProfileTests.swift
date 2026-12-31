@@ -75,6 +75,10 @@ final class DefaultProfileTests: XCTestCase {
         XCTAssertTrue(profile.hasNagamochiUserDictionaryHistory)
         XCTAssertTrue(profile.nagamochiUserDictionaryHistory)
 
+        // 期待: ローマ字の名前の変換は既定で有効になる
+        XCTAssertTrue(profile.hasUseRomanNameConversion)
+        XCTAssertTrue(profile.useRomanNameConversion)
+
         // 期待: 候補選択の数字キーは選択のみで、確定しない
         XCTAssertTrue(profile.hasCandidateDigitKeyAction)
         XCTAssertEqual(profile.candidateDigitKeyAction, .candidateDigitMoveCursor)

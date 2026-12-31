@@ -1047,6 +1047,18 @@ Symbols beyond the limit appear just before the first candidate that converts on
                 </property>
                </widget>
               </item>
+              <item row="4" column="0" colspan="3">
+               <widget class="QCheckBox" name="useRomanNameConversion">
+                <property name="toolTip">
+                 <string>Converts names typed in lowercase romaji, such as github, into their English spelling without pressing [Shift].
+The surrounding context decides between Japanese and the name.
+Only works while neural conversion is enabled.</string>
+                </property>
+                <property name="text">
+                 <string>Convert names typed in romaji (GitHub, YouTube, etc.)</string>
+                </property>
+               </widget>
+              </item>
              </layout>
            </item>
            <item>

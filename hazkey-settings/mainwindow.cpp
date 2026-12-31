@@ -297,6 +297,7 @@ QString MainWindow::uiStateKey() const {
     state.insert("useEngineeringDict", ui_->useEngineeringDict->isChecked());
     state.insert("usePostalCodeConversion", ui_->usePostalCodeConversion->isChecked());
     state.insert("useTypoCorrection", ui_->useTypoCorrection->isChecked());
+    state.insert("useRomanNameConversion", ui_->useRomanNameConversion->isChecked());
     state.insert("commaSeparatedNumCoversion", ui_->commaSeparatedNumCoversion->isChecked());
     state.insert("calendarConversion", ui_->calendarConversion->isChecked());
     state.insert("timeConversion", ui_->timeConversion->isChecked());
@@ -482,6 +483,7 @@ void MainWindow::connectSignals() {
     connect(ui_->enableZenzai, &QCheckBox::toggled, this,
             [this](bool) {
                 updateCandidatePinHotkeysUi();
+                updateRomanNameConversionUi();
                 recomputeDirtyState();
             });
     connect(ui_->zenzaiContextualConversion, &QCheckBox::toggled, this,
@@ -517,6 +519,8 @@ void MainWindow::connectSignals() {
     connect(ui_->usePostalCodeConversion, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->useTypoCorrection, &QCheckBox::toggled, this,
+            [this](bool) { recomputeDirtyState(); });
+    connect(ui_->useRomanNameConversion, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
     connect(ui_->commaSeparatedNumCoversion, &QCheckBox::toggled, this,
             [this](bool) { recomputeDirtyState(); });
@@ -792,6 +796,7 @@ void MainWindow::updateZenzaiAvailabilityUi() {
 
     updateGpuKeepaliveUi();
     updateCandidatePinHotkeysUi();
+    updateRomanNameConversionUi();
 }
 
 void MainWindow::updateConditioningUi() {
@@ -930,7 +935,7 @@ void MainWindow::updateGpuKeepaliveUi() {
 void MainWindow::updateCandidatePinHotkeysUi() {
     // 候補の固定・解除はニューラル変換が有効かつチェックされている時のみ機能する
     // 無効表示でもキーの値は保持し、保存や未保存変更の判定には影響させない
-    const bool available = ui_->enableZenzai->isEnabled() && ui_->enableZenzai->isChecked();
+    const bool available = isNeuralConversionChecked();
     ui_->acceptPredictionHotkey->setEnabled(available);
     ui_->acceptPredictionHotkeyLabel->setEnabled(available);
     ui_->unpinCandidateHotkey->setEnabled(available);
@@ -949,6 +954,22 @@ void MainWindow::updateCandidatePinHotkeysUi() {
     ui_->acceptPredictionHotkeyLabel->setToolTip(pinTip);
     ui_->unpinCandidateHotkey->setToolTip(unpinTip);
     ui_->unpinCandidateHotkeyLabel->setToolTip(unpinTip);
+}
+
+void MainWindow::updateRomanNameConversionUi() {
+    // 英字の名前の変換はニューラル変換が有効かつチェックされている時のみ機能する
+    // 無効表示でもチェック状態は保持し、保存や未保存変更の判定には影響させない
+    const bool available = isNeuralConversionChecked();
+    ui_->useRomanNameConversion->setEnabled(available);
+    ui_->useRomanNameConversion->setToolTip(
+        available ? tr("Converts names typed in lowercase romaji, such as github, into their English spelling without pressing [Shift].\n"
+                       "The surrounding context decides between Japanese and the name.\n"
+                       "Only works while neural conversion is enabled.")
+                  : tr("Unavailable because neural conversion is disabled."));
+}
+
+bool MainWindow::isNeuralConversionChecked() const {
+    return ui_->enableZenzai->isEnabled() && ui_->enableZenzai->isChecked();
 }
 
 bool MainWindow::loadCurrentConfig(bool fetchConfig) {
@@ -1154,6 +1175,13 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
     SET_CHECKBOX(ui_->useTypoCorrection, useTypoCorrection,
                  ConfigDefs::CheckboxDefaults::TYPO_CORRECTION);
 
+    const bool useRomanNameConversion =
+        currentProfile_->has_use_roman_name_conversion()
+            ? currentProfile_->use_roman_name_conversion()
+            : ConfigDefs::CheckboxDefaults::ROMAN_NAME_CONVERSION;
+    SET_CHECKBOX(ui_->useRomanNameConversion, useRomanNameConversion,
+                 ConfigDefs::CheckboxDefaults::ROMAN_NAME_CONVERSION);
+
     ui_->stopStoreNewHistory->setEnabled(currentProfile_->use_input_history());
     onUseZenzaiCustomWeightToggled(ui_->useZenzaiCustomWeight->isChecked());
 
@@ -1271,6 +1299,7 @@ bool MainWindow::loadCurrentConfig(bool fetchConfig) {
 
     updateGpuKeepaliveUi();
     updateCandidatePinHotkeysUi();
+    updateRomanNameConversionUi();
 
     setConfigLoading(false);
 
@@ -1372,6 +1401,8 @@ bool MainWindow::saveCurrentConfig() {
         GET_CHECKBOX_BOOL(ui_->usePostalCodeConversion));
     currentProfile_->set_use_typo_correction(
         GET_CHECKBOX_BOOL(ui_->useTypoCorrection));
+    currentProfile_->set_use_roman_name_conversion(
+        GET_CHECKBOX_BOOL(ui_->useRomanNameConversion));
 
     currentProfile_->set_submode_entry_point_chars(
         GET_LINEEDIT_STRING(ui_->submodeEntryPointChars));
@@ -2272,6 +2303,10 @@ void MainWindow::onCheckAllConversion() {
     ui_->useEngineeringDict->setChecked(true);
     ui_->usePostalCodeConversion->setChecked(true);
     ui_->useTypoCorrection->setChecked(true);
+    // 無効表示の間は、値を変えない
+    if (ui_->useRomanNameConversion->isEnabled()) {
+        ui_->useRomanNameConversion->setChecked(true);
+    }
 }
 
 void MainWindow::onUncheckAllConversion() {
@@ -2290,6 +2325,9 @@ void MainWindow::onUncheckAllConversion() {
     ui_->useEngineeringDict->setChecked(false);
     ui_->usePostalCodeConversion->setChecked(false);
     ui_->useTypoCorrection->setChecked(false);
+    if (ui_->useRomanNameConversion->isEnabled()) {
+        ui_->useRomanNameConversion->setChecked(false);
+    }
 }
 
 void MainWindow::onClearLearningData() {

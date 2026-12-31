@@ -114,6 +114,11 @@ enum TypoCorrector {
         let range: Range<Int>
     }
 
+    /// 訂正の対象にしない部分 (英字の名前) の代わりに、直接入力で置く文字
+    ///
+    /// 名前の英字を、読みに残ったローマ字と区別するために使用する
+    static let maskCharacter: Character = "\u{E000}"
+
     /// 訂正箇所の数の上限
     ///
     /// 同じ位置の母音補完5通りは1箇所とみなすため、返る訂正案がこの数を超える場合がある
@@ -248,7 +253,9 @@ enum TypoCorrector {
             while index < chars.count, chars[index].isASCII, chars[index].isLetter { index += 1 }
             // 読みの先頭に残ったローマ字 ([mちがい]) も対象にする
             // 末尾の英字は、通常変換や文節境界調整など入力確定時 (allowsTrailingRomaji == true) かつ直前がかなの場合だけ対象にする
-            let followedByKana = index < chars.count && isKana(chars[index]) && (start == 0 || isKana(chars[start - 1]))
+            // 英字の名前の直後に残ったローマ字 ([GitHubwつかう]) は、後ろにかなが続く場合のみ対象にする
+            let followedByKana = index < chars.count && isKana(chars[index])
+                && (start == 0 || isKana(chars[start - 1]) || chars[start - 1] == maskCharacter)
             let trailingAfterKana = allowsTrailingRomaji && index == chars.count && start > 0 && isKana(chars[start - 1])
             if followedByKana || trailingAfterKana {
                 found.append(Trigger(range: start..<index))
@@ -824,8 +831,9 @@ enum TypoCorrector {
     private static func collapsedRepeatsVariant(of text: ComposingText) -> (variant: Variant, siteCount: Int)? {
         let readingChars = Array(text.convertTarget)
         guard !readingChars.isEmpty else { return nil }
-        // 直接入力は編集しない (組成に1つでも含まれる場合は縮約を見送る)
-        guard !text.input.contains(where: { $0.inputStyle == .direct }) else { return nil }
+        // 直接入力は編集しない (英字の名前以外の直接入力を1つでも含む場合は縮約を見送る)
+        guard !text.input.contains(where: { $0.inputStyle == .direct && $0.piece != .character(maskCharacter) })
+        else { return nil }
         // 末尾で入力途中の ASCII 英字は縮約の対象にしない
         var trailingAsciiStart = readingChars.count
         while trailingAsciiStart > 0, readingChars[trailingAsciiStart - 1].isASCII,

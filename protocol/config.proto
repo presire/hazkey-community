@@ -304,6 +304,11 @@ message Profile {
     //
     // - Note: フィールドが無い場合は[Shift] + [無変換]キー (Shift+Muhenkan)、空文字列の場合は無効
     optional string fullwidth_direct_hotkey = 145;
+
+    // ローマ字入力のまま打った英字の名前 (GitHub・YouTube等) を、英字の表記へ変換する
+    //
+    // - Note: デフォルトはON (フィールドが無い場合を含む)。入力テーブルが組み込みのRomajiのみの場合に有効
+    optional bool use_roman_name_conversion = 146;
 }
 
 // リクエスト用メッセージ

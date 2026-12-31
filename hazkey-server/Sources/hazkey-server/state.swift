@@ -22,7 +22,9 @@ enum DisplayedCandidate {
     ///   - candidate: 変換エンジンが返した訂正後の候補
     ///   - correctedReading: カタカナに正規化した訂正後の読み (学習の注釈と削除で使う)
     ///   - originalPrefixCount: 確定で消費する元の入力の先頭文字数
-    case fromTypoCorrection(candidate: Candidate, correctedReading: String, originalPrefixCount: Int)
+    ///   - containsName: 英字の名前を含むかどうか (含む場合は、[fromNameConversion]と同じく学習しない)
+    case fromTypoCorrection(
+        candidate: Candidate, correctedReading: String, originalPrefixCount: Int, containsName: Bool)
     /// ユーザ辞書の完全一致の語の候補
     ///
     /// 変換エンジンへ注入せず、読み全体が一致したときだけ候補の先頭へ差し込む
@@ -63,6 +65,12 @@ enum DisplayedCandidate {
     ///
     /// 学習は行わず、共有の学習dirtyフラグも変更しない
     case fromSymbol(word: String, composingCount: ComposingCount)
+    /// 英字の名前を置き換えた写し (RomanNameConversion) を変換した候補
+    ///
+    /// [composingCount]は元の組成の消費数に直した値で、確定時はその範囲のみを消費する
+    ///
+    /// 名前の前後の日本語の順位を変えないように学習は行わず、共有の学習dirtyフラグも変更しない
+    case fromNameConversion(candidate: Candidate, composingCount: ComposingCount, conversion: RomanNameConversion)
 
     /// クライアントへ返した候補表記
     ///
@@ -72,7 +80,8 @@ enum DisplayedCandidate {
     var surfaceText: String {
         switch self {
         case .fromConverter(let candidate): return candidate.text
-        case .fromTypoCorrection(let candidate, _, _): return candidate.text
+        case .fromTypoCorrection(let candidate, _, _, _): return candidate.text
+        case .fromNameConversion(let candidate, _, _): return candidate.text
         case .fromUserDict(let word, _),
              .fromDateProvider(let word, _),
              .fromKanaNumberProvider(let word, _),
@@ -332,6 +341,10 @@ class HazkeySharedResources {
     private(set) var postalCodeProviderLoadState: PostalCodeProviderLoadState = .notAttempted
     /// 補助記号辞書の読み込み状態 (記号変換を有効にした時点で1度だけ読み込む)
     private(set) var symbolDictionaryLoadState: SymbolDictionaryLoadState = .notAttempted
+    /// 同梱の英字の名前の一覧 (読み込みを試みていない場合はnil、読み込めない場合は空)
+    private var bundledRomanNames: RomanNameDictionary?
+    /// 同梱の一覧にユーザ辞書の英字の綴りを加えた辞書と、作った時点のユーザ辞書の状態
+    private var mergedRomanNames: (dictionary: RomanNameDictionary, userRevision: Int?)?
     /// 工学辞書の補助辞書ソースID
     static let engineeringDictionarySourceID = "engineering"
 
@@ -504,6 +517,7 @@ class HazkeySharedResources {
         syncConverterAddressDictionary()
         loadPostalCodeProviderIfNeeded()
         loadSymbolDictionaryIfNeeded()
+        loadRomanNamesIfNeeded()
         var learningInitializationOptions = baseConvertRequestOptions
         learningInitializationOptions.zenzaiMode = .off
         _ = converter.requestCandidates(
@@ -623,6 +637,7 @@ extension HazkeySharedResources {
         syncConverterAddressDictionary()
         loadPostalCodeProviderIfNeeded()
         loadSymbolDictionaryIfNeeded()
+        loadRomanNamesIfNeeded()
         // ホットパス側のユーザ辞書の再読み込みはスロットルされるため、設定適用時はスロットルを迂回して強制再読み込みして、辞書編集を取りこぼさない
         userDictionary.reloadIfNeeded(force: true)
         // エンジンに残る前の辞書を空にしてから、userDictInjectedを倒す
@@ -697,6 +712,32 @@ extension HazkeySharedResources {
         } else {
             symbolDictionaryLoadState = .failed
         }
+    }
+
+    /// 英字の名前の変換が有効な場合に、同梱の一覧を読み込む
+    ///
+    /// 最初の変換で読み込みの費用がかからないよう、サーバの起動時と設定の適用時に呼ぶ
+    ///
+    /// - Note: 1度試みた後は、失敗した場合も含めて読み込み直さない
+    func loadRomanNamesIfNeeded() {
+        guard serverConfig.currentProfile.romanNameConversionEffective, bundledRomanNames == nil else { return }
+        let names = RomanNameDictionary(tsvURL: serverConfig.romanNameDictionaryPath) ?? RomanNameDictionary()
+        bundledRomanNames = names
+        hazkeyLog("[hazkey] Loaded \(names.count) roman names")
+    }
+
+    /// 同梱の一覧と、ユーザ辞書の英字の綴りを合わせた名前の辞書
+    ///
+    /// ユーザ辞書の内容か[ユーザ辞書を使用]の設定が変わった場合に作り直す
+    var romanNames: RomanNameDictionary {
+        let userRevision = serverConfig.currentProfile.useUserDictionaryEffective ? userDictionary.revision : nil
+        if let mergedRomanNames, mergedRomanNames.userRevision == userRevision { return mergedRomanNames.dictionary }
+        loadRomanNamesIfNeeded()
+        var userNames = RomanNameUserEntries(inputStyle: .mapped(id: .tableName(currentTableName)))
+        let dictionary = (bundledRomanNames ?? RomanNameDictionary()).overriding(
+            with: userRevision == nil ? [] : userNames.names(from: userDictionary.entries))
+        mergedRomanNames = (dictionary, userRevision)
+        return dictionary
     }
 
     /// 学習設定 (学習の種類・保存件数の上限・保存先ディレクトリ) を変換エンジンへ即時に反映する
@@ -811,8 +852,7 @@ extension HazkeySharedResources {
             }
         }
 
-        let expectedStatus = "load \(modelPath.resolvingSymlinksInPath().absoluteString)"
-        guard converter.zenzStatus == expectedStatus else {
+        guard converter.zenzStatus == Self.loadedZenzStatus(for: modelPath) else {
             return Hazkey_ResponseEnvelope.with {
                 $0.status = .failed
                 $0.errorMessage = "Zenzai model warmup failed: \(converter.zenzStatus)"
@@ -821,6 +861,17 @@ extension HazkeySharedResources {
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
         }
+    }
+
+    /// モデルの読み込みに成功した場合に変換エンジンが返す状態 (失敗した場合は、この後に空白とエラーの文が続く)
+    private static func loadedZenzStatus(for modelPath: URL) -> String {
+        "load \(modelPath.resolvingSymlinksInPath().absoluteString)"
+    }
+
+    /// 現在のモデルの直前の読み込みが失敗したかどうか (まだ読み込んでいない場合はfalse)
+    var zenzaiModelLoadFailed: Bool {
+        guard let modelPath = serverConfig.zenzaiModelPath else { return false }
+        return converter.zenzStatus.hasPrefix(Self.loadedZenzStatus(for: modelPath) + " ")
     }
 
     /// 現在のプロファイルの学習データを消去する
@@ -1424,6 +1475,16 @@ class HazkeyServerState {
     ///
     /// 基準値は接続ごとに一度求めればよいため、必要になった時点で1つだけ確保する
     private var typoBaselineSessionID: KanaKanjiConverter.ConversionSessionID?
+    /// 英字の名前を置き換えた写し (RomanNameConversion) を変換するための変換セッションID
+    ///
+    /// 変換エンジンは直前の結果を次の要求へ引き継ぐため、主セッションで変換すると、綴りの続きが日本語だった場合に候補が変わる
+    private var nameConversionSessionID: KanaKanjiConverter.ConversionSessionID?
+    /// 日本語か名前かを辞書の点数で比べる変換に使用するセッション
+    private var nameScoringSessionID: KanaKanjiConverter.ConversionSessionID?
+    /// この組成で採点した、モデルと左文脈と名前にした場合の読みと日本語の読みごとの、名前の方が文脈に合う度合い (採点できなかった場合はnil)
+    private var romanNameScores: [[String]: Float?] = [:]
+    /// 直前の変換の要求が、名前の変換用のセッションを使用したかどうか
+    private var lastRequestUsedNameSession = false
     /// 区切り全文要求で読みを超えたために除外した候補の累計件数 (テストから観測する)
     var droppedAlignmentCandidateCount = 0
     /// 読み超過候補の除外をログへ出力済みかどうか (1接続につき1回だけ出す)
@@ -1479,6 +1540,8 @@ class HazkeyServerState {
         let learningAction: PendingLearningAction?
         /// 最後の確定を加えた、訂正履歴へ記録する列 (記録しない設定の場合はnil)
         let nagamochiComposition: NagamochiComposition?
+        /// 確定前の組成の、固定で英字に置き換えた名前
+        let pinnedNames: [PinnedRomanName]
     }
 
     /// 確定取消待ちの直前全確定スナップショット
@@ -1761,7 +1824,7 @@ class HazkeyServerState {
         shared.unregisterServerState(self)
         shared.unregisterConversionSession(conversionSessionID)
         converter.removeSession(conversionSessionID)
-        // 訂正用の補助セッションも主セッションと同様に解放する
+        // 補助セッションも主セッションと同様に解放する
         // 解放漏れがあると変換エンジン内部にセッション状態が残り続ける
         for id in typoCorrectionSessionIDs {
             shared.unregisterConversionSession(id)
@@ -1773,6 +1836,12 @@ class HazkeyServerState {
             converter.removeSession(id)
             typoBaselineSessionID = nil
         }
+        for id in [nameConversionSessionID, nameScoringSessionID].compactMap({ $0 }) {
+            shared.unregisterConversionSession(id)
+            converter.removeSession(id)
+        }
+        nameConversionSessionID = nil
+        nameScoringSessionID = nil
     }
 
     /// この接続の変換セッションを選んで処理を実行する
@@ -1784,7 +1853,14 @@ class HazkeyServerState {
     /// - Parameter body: 変換セッションを選んだ状態で実行する処理
     /// - Returns: 処理の戻り値 (変換セッションが使えない場合はnil)
     private func withConversionSession<T>(_ body: () throws -> T) -> T? {
-        do { return try converter.withSession(conversionSessionID, operation: body) }
+        withConversionSession(conversionSessionID, body)
+    }
+
+    /// 指定した変換セッションを選んで処理を実行する
+    private func withConversionSession<T>(
+        _ id: KanaKanjiConverter.ConversionSessionID, _ body: () throws -> T
+    ) -> T? {
+        do { return try converter.withSession(id, operation: body) }
         catch { hazkeyLog("[hazkey] Conversion session unavailable: \(error)"); return nil }
     }
 
@@ -1925,17 +2001,20 @@ class HazkeyServerState {
         // 新しい組成の開始時にこの接続の変換セッションを破棄して、同じ入力でも前の組成のラティスを再利用して新たに学習した候補が隠れないようにする
         // 1つの組成内での逐次変換ではセッションを引き続き再利用する
         _ = withConversionSession { converter.stopComposition() }
-        resetTypoCorrectionSessions()
+        resetAuxiliarySessions()
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
         }
     }
 
-    /// 誤字の訂正案と基準値を評価する補助セッションの組成状態を破棄する
-    private func resetTypoCorrectionSessions() {
-        for id in typoCorrectionSessionIDs + [typoBaselineSessionID].compactMap({ $0 }) {
+    /// 誤字の訂正と英字の名前の変換に使用する補助セッションの組成状態を破棄する
+    private func resetAuxiliarySessions() {
+        romanNameScores = [:]
+        lastRequestUsedNameSession = false
+        let singleSessionIDs = [typoBaselineSessionID, nameConversionSessionID, nameScoringSessionID]
+        for id in typoCorrectionSessionIDs + singleSessionIDs.compactMap({ $0 }) {
             do { try converter.withSession(id) { converter.stopComposition() } }
-            catch { hazkeyLog("[hazkey] Failed to reset typo correction session \(id): \(error)") }
+            catch { hazkeyLog("[hazkey] Failed to reset auxiliary session \(id): \(error)") }
         }
     }
 
@@ -2269,7 +2348,7 @@ class HazkeyServerState {
                 switch entry {
                 case .fromConverter(let candidate):
                     liveComposingCount = candidate.composingCount
-                case .fromUserDict(_, let composingCount):
+                case .fromUserDict(_, let composingCount), .fromNameConversion(_, let composingCount, _):
                     liveComposingCount = composingCount
                 default:
                     return Hazkey_ResponseEnvelope.with {
@@ -2291,6 +2370,7 @@ class HazkeyServerState {
         settlePendingCommit()
 
         let preCommitComposing = composingText.value
+        let preCommitPinnedNames = composingText.pinnedNames
         let preCommitInputMode = inputMode
         let preCommitLeftContext = zenzaiLeftContext
         let preCommitRightContext = zenzaiRightContext
@@ -2322,11 +2402,12 @@ class HazkeyServerState {
             }
         case .commitRaw, .commitLive:
             pendingNagamochi = nagamochiCompositionAppending(
-                .init(reading: preCommitComposing.convertTarget, surface: committedText),
+                preCommitPinnedNames.isEmpty
+                    ? .init(reading: preCommitComposing.convertTarget, surface: committedText) : nil,
                 explicitSelection: false,
                 leftContext: candidateLeftContextSnapshot ?? zenzaiLeftContextForModel)
             composingText = ComposingTextBox()
-            resetTypoCorrectionSessions()
+            resetAuxiliarySessions()
             currentCandidateList = nil
             isFullCommit = true
             learningAction = nil
@@ -2348,7 +2429,7 @@ class HazkeyServerState {
             zenzaiRightContext = ""
             lastSurroundingContext = nil
             restoreLiveConversionComposition = nil
-            resetTypoCorrectionSessions()
+            resetAuxiliarySessions()
             pendingCommit = PendingCommitSnapshot(
                 commitKind: kind,
                 committedText: committedText,
@@ -2357,7 +2438,8 @@ class HazkeyServerState {
                 zenzaiLeftContext: preCommitLeftContext,
                 zenzaiRightContext: preCommitRightContext,
                 learningAction: learningAction,
-                nagamochiComposition: pendingNagamochi)
+                nagamochiComposition: pendingNagamochi,
+                pinnedNames: preCommitPinnedNames)
         }
 
         return Hazkey_ResponseEnvelope.with {
@@ -2394,6 +2476,7 @@ class HazkeyServerState {
         pendingCommit = nil
         composingText = ComposingTextBox()
         composingText.value = snap.composingText
+        composingText.pinnedNames = snap.pinnedNames
         currentCandidateList = nil
         inputMode = snap.inputMode
         isShiftPressedAlone = false
@@ -2403,7 +2486,7 @@ class HazkeyServerState {
         lastSurroundingContext = nil
         restoreLiveConversionComposition =
             restoreLiveConversion ? snap.composingText.convertTarget : nil
-        resetTypoCorrectionSessions()
+        resetAuxiliarySessions()
 
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -2529,9 +2612,9 @@ class HazkeyServerState {
             candidate.data.contains { $0.metadata.contains(.isFromUserDictionary) }
         }
         switch entry {
-        case .fromTypoCorrection(let candidate, _, _):
+        case .fromTypoCorrection(let candidate, _, _, let containsName):
             // 訂正前の読みは検索に使用しないため、前後の部分と連結しない
-            return usesUserDictionary(candidate) ? nil : .init(reading: nil, surface: candidate.text)
+            return containsName || usesUserDictionary(candidate) ? nil : .init(reading: nil, surface: candidate.text)
         case .fromConverter(let candidate):
             guard candidate.isLearningTarget, !usesUserDictionary(candidate),
                 !isSpecialConversionSurface(candidate.text)
@@ -2556,7 +2639,8 @@ class HazkeyServerState {
                 : Set(top.map { ZenzaiCheckpointTerm.fromConfirmedCandidate($0, includeWords: true) } ?? [])
             part.terms.removeAll(where: unchanged.contains)
             return part
-        case .fromUserDict, .fromDateProvider, .fromKanaNumberProvider, .fromEmoji, .fromPostalCode, .fromSymbol:
+        case .fromUserDict, .fromDateProvider, .fromKanaNumberProvider, .fromEmoji, .fromPostalCode, .fromSymbol,
+            .fromNameConversion:
             return nil
         }
     }
@@ -2640,6 +2724,7 @@ class HazkeyServerState {
         if let failure = staleCandidateFailure() { return .failed(failure) }
         // 部分確定では固定が解除されるため、先に取っておく
         let isPinned = !pinnedText.isEmpty
+        let containsPinnedName = !composingText.pinnedNames.isEmpty
         let input = composingText.value.convertTarget
         // 範囲を先に確認する
         // Swiftの配列添字は範囲外でトラップするため、不正なクライアント添字でサーバをクラッシュさせない
@@ -2658,7 +2743,7 @@ class HazkeyServerState {
             if let failure = completeComposingPrefix(completedCandidate.composingCount) {
                 return .failed(failure)
             }
-            let learnsFromCandidate = !completedCandidate.data.contains {
+            let learnsFromCandidate = !containsPinnedName && !completedCandidate.data.contains {
                 $0.metadata.contains(.isFromUserDictionary)
             }
             let leftContext = candidateLeftContextSnapshot ?? zenzaiLeftContextForModel
@@ -2687,7 +2772,7 @@ class HazkeyServerState {
                     recordProtectedLearnedWord(completedCandidate, leftContext: leftContext)
                 }
             }
-        case .fromTypoCorrection(let correctedCandidate, _, let originalPrefixCount):
+        case .fromTypoCorrection(let correctedCandidate, _, let originalPrefixCount, let containsName):
             // 元の入力の先頭だけを消費し、訂正対象でない接尾辞は組成に残して変換可能なまま保つ
             if originalPrefixCount < composingText.value.convertTarget.count {
                 if let failure = completeComposingPrefix(.surfaceCount(originalPrefixCount)) {
@@ -2696,7 +2781,7 @@ class HazkeyServerState {
             } else {
                 composingText = ComposingTextBox()
             }
-            let learnsFromCandidate = !correctedCandidate.data.contains {
+            let learnsFromCandidate = !containsName && !correctedCandidate.data.contains {
                 $0.metadata.contains(.isFromUserDictionary)
             }
             let leftContext = candidateLeftContextSnapshot ?? zenzaiLeftContextForModel
@@ -2747,17 +2832,26 @@ class HazkeyServerState {
             // 補助記号辞書の記号候補はカーソルまでの読みだけを消費し、右側の読みを保持する
             // 変換エンジンの確定 / 学習APIには触れず、共有dirtyフラグも変更しない
             if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
+        case .fromNameConversion(_, let composingCount, _):
+            if let failure = completeComposingPrefix(composingCount) { return .failed(failure) }
+            // 確定した範囲を変換エンジンへ伝えないため、主セッションに残る変換の経過を捨てて最初からやり直す
+            // 全確定では、確定取消で固定も戻せるように残す (後始末はsettlePendingCommitで行う)
+            if !composingText.value.isEmpty {
+                _ = withConversionSession { converter.stopComposition() }
+            }
         }
         let isFullCommit = composingText.value.isEmpty
         var composition = nagamochiCompositionAppending(
-            nagamochiPart(for: entry, input: input, isExplicitSelection: isExplicitSelection, isPinned: isPinned),
+            containsPinnedName
+                ? nil
+                : nagamochiPart(for: entry, input: input, isExplicitSelection: isExplicitSelection, isPinned: isPinned),
             explicitSelection: isExplicitSelection,
             leftContext: candidateLeftContextSnapshot ?? zenzaiLeftContextForModel)
         if !(deferFullCommitLearning && isFullCommit), let added = composition {
             nagamochiComposition = added
             composition = nil
         }
-        resetTypoCorrectionSessions()
+        resetAuxiliarySessions()
         currentCandidateList = nil
         return .applied(
             isFullCommit: isFullCommit, learningAction: learningAction, nagamochiComposition: composition)
@@ -2807,6 +2901,8 @@ class HazkeyServerState {
     ///
     /// ライブ変換の候補を固定する時に末尾が確定前の[n]の場合は、[ん]に確定して変換し直した結果を固定する
     ///
+    /// 英字の名前を含む候補は、固定する範囲の名前を英字の直接入力に置き換えて固定する
+    ///
     /// - Parameter candidateIndex: 候補リスト内の固定する候補の位置
     /// - Returns: 成功時は[.success]、候補が見つからない場合や固定できない場合、組成の保持上限に抵触する場合は[.failed]を含むレスポンス
     /// - Note: 固定のホットキーは設定で変更できる (既定は[F5]キー)
@@ -2825,9 +2921,10 @@ class HazkeyServerState {
             return Self.pinFailure(
                 .neuralConversionDisabled, "Pinning a candidate requires neural conversion.")
         }
-        if candidateIndex == currentLiveCandidateIndex,
-            trailingNResolvedReading(of: candidateRequestText(is_suggest: true)) != nil
-        {
+        var requestText = candidateRequestText(is_suggest: true)
+        // [Python]等の名前の末尾の[n]は確定済みとして扱う
+        if case .fromNameConversion(_, _, let conversion) = list[candidateIndex] { requestText = conversion.composing }
+        if candidateIndex == currentLiveCandidateIndex, trailingNResolvedReading(of: requestText) != nil {
             return pinLiveCandidateResolvingTrailingN()
         }
         return pinCandidate(list[candidateIndex], at: candidateIndex)
@@ -2877,8 +2974,17 @@ class HazkeyServerState {
     /// - Returns: 固定の結果を含むレスポンス
     /// - Note: 失敗した場合は組成と候補リストを変更しない
     private func pinCandidate(_ entry: DisplayedCandidate, at candidateIndex: Int) -> Hazkey_ResponseEnvelope {
+        let source: (candidate: Candidate, text: ComposingText, names: [PinnedRomanName])?
+        switch entry {
+        case .fromConverter(let candidate):
+            source = (candidate, composingText.value, [])
+        case .fromNameConversion(let candidate, _, let conversion):
+            source = conversion.pinning(candidate).map { (candidate, $0.text, $0.names) }
+        default:
+            source = nil
+        }
         // 半角カタカナを固定すると、続きの変換まで半角になるため対象外とする
-        guard case .fromConverter(let candidate) = entry,
+        guard case (let candidate, var composing, let names)? = source,
             !candidate.text.unicodeScalars.contains(where: { (0xFF61...0xFF9F).contains($0.value) })
         else {
             return Self.pinFailure(.notPinnable, "Candidate index \(candidateIndex) cannot be pinned.")
@@ -2889,11 +2995,10 @@ class HazkeyServerState {
         guard !Self.exceedsComposingLimit(candidateReading) else {
             return Self.composingLimitFailure()
         }
-        guard Self.predictionInputElementUpperBound(reading: candidateReading, composing: composingText.value)
+        guard Self.predictionInputElementUpperBound(reading: candidateReading, composing: composing)
             <= Self.maxComposingInputElements else {
             return Self.composingInputLimitFailure()
         }
-        var composing = composingText.value
         let accepted = withConversionSession {
             converter.acceptPredictionCandidate(candidate, composingText: &composing)
         } ?? false
@@ -2902,6 +3007,7 @@ class HazkeyServerState {
                 .notPinnable, "Candidate index \(candidateIndex) does not match the composing text.")
         }
         composingText.value = composing
+        composingText.pinnedNames += names
         currentCandidateList = nil
         return Hazkey_ResponseEnvelope.with {
             $0.status = .success
@@ -2924,12 +3030,17 @@ class HazkeyServerState {
     ///
     /// それより前の段は残る
     ///
-    /// 組成テキストは変更せず、候補リストは表記が変わるため破棄する
+    /// 解除した範囲の英字の名前は元の打鍵に戻し、候補リストは表記が変わるため破棄する
     ///
     /// - Returns: 固定の有無に関わらず.successを含むレスポンス
     func unpinCandidate() -> Hazkey_ResponseEnvelope {
         settlePendingCommit()
-        _ = withConversionSession { converter.removeLastAcceptedPrefix() }
+        let remaining = withConversionSession {
+            converter.removeLastAcceptedPrefix()
+            return converter.acceptedPrefixCandidate(for: composingText.value)
+        }
+        composingText.restorePinnedNames(
+            after: remaining.flatMap { $0 }.map { $0.data.map(\.ruby).joined().count } ?? 0)
         currentCandidateList = nil
         return Hazkey_ResponseEnvelope.with { $0.status = .success }
     }
@@ -2998,7 +3109,7 @@ class HazkeyServerState {
         let clampedOffset = max(min(offset, maxForwardOffset), maxBackwardOffset)
         _ = composingText.value.moveCursorFromCursorPosition(count: clampedOffset)
 
-        resetTypoCorrectionSessions()
+        resetAuxiliarySessions()
         // 文節境界の移動は打鍵ごとの処理ではなく、新しい読みでニューラル変換が走り時間予算を超えやすいため、時間予算を適用しない
         let (candidatesResult, serverCandidates) = makeCandidatesResult(
             is_suggest: false, appliesTypoTimeBudget: false)
@@ -3267,6 +3378,218 @@ class HazkeyServerState {
         }
     }
 
+    /// ローマ字の名前の変換を使用できるかどうか (設定とニューラル変換が有効で、モデルの読み込みに失敗していない)
+    private var canConvertRomanNames: Bool {
+        serverConfig.currentProfile.romanNameConversionEffective && serverConfig.isZenzaiUsable
+            && !shared.zenzaiModelLoadFailed
+    }
+
+    /// 変換の対象の組成に英字の名前がある場合に、名前を置き換えた写しを作る
+    ///
+    /// - Parameters:
+    ///   - request: 変換の対象の組成 (candidateRequestText(is_suggest:)の結果)
+    ///   - isTyping: 入力中の要求かどうか
+    ///   - zenzaiSnapshot: 変換の要求で使用するニューラル変換の設定
+    ///   - options: 変換の要求で使用する設定
+    /// - Returns: 選んだ写しと、2番目に出す写し (機能かニューラル変換を使用できない場合や、写しでは固定した候補を保てない場合は無し)
+    private func selectRomanNameConversion(
+        request: ComposingText, isTyping: Bool, zenzaiSnapshot: HazkeyServerConfig.ZenzaiRequestSnapshot,
+        options: ConvertRequestOptions
+    ) -> RomanNameConversion.Selection {
+        let none = RomanNameConversion.Selection(chosen: nil, hasAlternative: false, alternative: nil)
+        guard canConvertRomanNames else { return none }
+        let pinned = withConversionSession { converter.acceptedPrefixCandidate(for: composingText.value) }.flatMap { $0 }
+        let selection = RomanNameConversion.select(
+            request: request, original: composingText.value, dictionary: shared.romanNames,
+            inputStyle: .mapped(id: .tableName(currentTableName)),
+            fixedReadingLength: pinned.map { $0.data.map(\.ruby).joined().count } ?? 0,
+            isTyping: isTyping,
+            nameScore: { self.romanNameScore($0, zenzaiSnapshot: zenzaiSnapshot, options: options) })
+        guard let pinned else { return selection }
+        // 固定した候補がある場合は、固定を保つ変換のみを行う
+        guard let chosen = selection.chosen else { return none }
+        // 変換エンジンは写しの読みで固定の有無を判定する
+        let kept = withConversionSession { converter.acceptedPrefixCandidate(for: chosen.composing) }.flatMap { $0 }
+        return kept?.text == pinned.text ? .init(chosen: chosen, hasAlternative: false, alternative: nil) : none
+    }
+
+    /// 日本語と名前のどちらにも読める入力で、選ばなかった方を変換する
+    ///
+    /// - Parameters:
+    ///   - conversion: 選ばなかった方の写し (日本語のみの場合はnil)
+    ///   - request: 変換の対象の組成
+    ///   - options: 本変換の設定
+    /// - Returns: 読み全体を覆う最良の候補 (無い場合はnil) と、読みを途中まで確定する候補
+    private func romanNameAlternative(
+        _ conversion: RomanNameConversion?, request: ComposingText, options: ConvertRequestOptions
+    ) -> (full: Candidate?, partials: [Candidate]) {
+        let text = conversion?.composing ?? request
+        let result = withConversionSession(conversion == nil ? conversionSessionID : nameSessionID()) {
+            withGPUCrashGuard(deviceName: gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)) {
+                PerfProbe.akkcCall(.aux) { converter.requestCandidates(text, options: options) }
+            }
+        }
+        let candidates = result?.mainResults ?? []
+        let readingLength = text.convertTarget.count
+        return (
+            candidates.first { $0.rubyCount == readingLength },
+            candidates.filter {
+                $0.rubyCount < readingLength
+                    && (conversion == nil || conversion?.consumption(for: $0.composingCount) != nil)
+            }
+        )
+    }
+
+    /// 名前の変換用のセッションを返す (初回に作成する)
+    private func nameSessionID() -> KanaKanjiConverter.ConversionSessionID {
+        auxiliarySessionID(\.nameConversionSessionID)
+    }
+
+    /// 補助セッションを返す (初回に作成する)
+    private func auxiliarySessionID(
+        _ keyPath: ReferenceWritableKeyPath<HazkeyServerState, KanaKanjiConverter.ConversionSessionID?>
+    ) -> KanaKanjiConverter.ConversionSessionID {
+        if let id = self[keyPath: keyPath] { return id }
+        let id = converter.createSession()
+        shared.registerConversionSession(id)
+        self[keyPath: keyPath] = id
+        return id
+    }
+
+    /// 訂正した読みで、日本語か名前かを選び直して変換する
+    ///
+    /// 打ち間違いがある読みでは名前かどうかを正しく判定できないため、訂正した後の読みで判定する
+    ///
+    /// 日本語と名前のどちらにも読める場合は、[Space]の変換と同じ基準で、選ばなかった方も返す
+    ///
+    /// 訂正した読みで初めて名前になる場合は、偶然の一致もあるため、名前にしない変換も返す
+    ///
+    /// - Parameters:
+    ///   - typed: 訂正した打鍵 (名前も打鍵のまま)
+    ///   - evaluated: 訂正の採否を決めた時の読みと変換結果 (同じ読みは変換し直さずに使用する)
+    ///   - zenzaiSnapshot: 変換の要求で使用するニューラル変換の設定
+    ///   - options: 変換の要求で使用する設定
+    /// - Returns: 選んだ順の候補と、名前を含むかどうか (採否を決めた時の変換のままでよい場合は空)
+    private func correctedNameCandidates(
+        for typed: ComposingText, evaluated: (text: ComposingText, candidate: Candidate),
+        zenzaiSnapshot: HazkeyServerConfig.ZenzaiRequestSnapshot, options: ConvertRequestOptions
+    ) -> [(candidate: Candidate, containsName: Bool)] {
+        let selection = RomanNameConversion.select(
+            request: typed, original: typed, dictionary: shared.romanNames,
+            inputStyle: .mapped(id: .tableName(currentTableName)),
+            nameScore: { self.romanNameScore($0, zenzaiSnapshot: zenzaiSnapshot, options: options) })
+        // 打ち間違いを含む読みでのみ名前になった場合 ([misoshru]の[MISOshル]等) は、日本語で変換し直す
+        guard selection.chosen != nil || selection.alternative != nil || typed.input != evaluated.text.input
+        else { return [] }
+        var conversions = [selection.chosen]
+        if selection.hasAlternative {
+            conversions.append(selection.alternative)
+        } else if evaluated.text.input == typed.input, !typed.convertTarget.contains(where: { $0.isASCII && $0.isLetter }) {
+            conversions.append(nil)
+        }
+        return conversions.compactMap { conversion in
+            let text = conversion?.composing ?? typed
+            let candidate = text.input == evaluated.text.input
+                ? evaluated.candidate : dictionaryConversion(of: text, options: options)
+            return candidate.map { ($0, conversion != nil) }
+        }
+    }
+
+    /// 日本語の読みと重なる綴りで、名前の方が文脈に合う度合いを返す
+    ///
+    /// 読みの自然さを採点できるモデル (zenz) ではモデルで、それ以外では辞書の点数で比べる
+    ///
+    /// 同じモデルと読みと文脈の判定は、組成が終わるまで使い回す
+    ///
+    /// - Parameters:
+    ///   - reading: 名前にした場合と日本語にした場合の読み
+    ///   - zenzaiSnapshot: 変換の要求で使用するニューラル変換の設定
+    ///   - options: 変換の要求で使用する設定
+    /// - Returns: 0より大きい場合は名前の方が合う、判定できない場合はnil
+    private func romanNameScore(
+        _ reading: RomanNameConversion.Reading, zenzaiSnapshot: HazkeyServerConfig.ZenzaiRequestSnapshot,
+        options: ConvertRequestOptions
+    ) -> Float? {
+        var modelPath = ""
+        if case .on(let resolvedModelURL, _) = zenzaiSnapshot { modelPath = resolvedModelURL.path }
+        let key = [modelPath, zenzaiLeftContextForModel, reading.name, reading.japanese]
+        if let known = romanNameScores[key] { return known }
+        let neural = neuralRomanNameScore(reading, zenzaiSnapshot: zenzaiSnapshot)
+        let base = neural ?? dictionaryRomanNameScore(reading, options: options)
+        let cue = reading.entry.cue(
+            context: zenzaiLeftContextForModel, before: reading.before, after: reading.after)
+        let score = base.map { base in
+            switch cue {
+            case .none: return base
+            // モデルの点数は前の文も見て決まるため、語による加点を辞書の点数より小さくする
+            case .nameInComposition: return base + (neural != nil ? 6 : 12)
+            case .nameInContext: return base + 4
+            case .japanese:
+                // 語で日本語を選んだ場合も、元の点数で2番目に出る名前は2番目に残す
+                let floor = -RomanNameConversion.offeredScoreMargin + 0.1
+                return base > floor ? max(base - 12, floor) : base
+            }
+        }
+        romanNameScores.updateValue(score, forKey: key)
+        return score
+    }
+
+    /// 左文脈の後に続く読みとしての自然さを、ニューラル変換のモデルで比べる
+    private func neuralRomanNameScore(
+        _ reading: RomanNameConversion.Reading, zenzaiSnapshot: HazkeyServerConfig.ZenzaiRequestSnapshot
+    ) -> Float? {
+        let mode = serverConfig.genZenzaiMode(snapshot: zenzaiSnapshot, leftContext: zenzaiLeftContext)
+        let preference = withGPUCrashGuard(deviceName: gpuCrashGuardDeviceName(for: mode, config: serverConfig)) {
+            converter.zenzaiReadingPreference(of: reading.name, over: reading.japanese, zenzaiMode: mode)
+        }
+        // 日本語の読みは名前より高く採点されるため、下限を0より小さくする
+        // 3文字以下の綴りと、日本語の語と同じ綴り ([hirose]等) は、普通の日本語の文に現れることが多いため、厳しくする
+        let entry = reading.entry
+        let minimum: Float = entry.spelling.utf8.count <= 3 || entry.placement == .second ? -6 : -10
+        return preference.map { $0 - minimum }
+    }
+
+    /// 最も良い日本語の変換と、名前にした場合の変換の、辞書の点数を比べる
+    private func dictionaryRomanNameScore(
+        _ reading: RomanNameConversion.Reading, options: ConvertRequestOptions
+    ) -> Float? {
+        // 辞書に無い名前は1文字ずつに分かれて点数が下がるため、どの名前も辞書にある同じ語に置き換えて比べる
+        func conversion(of reading: String) -> Candidate? {
+            var text = ComposingText()
+            text.insertAtCursorPosition(reading, inputStyle: .direct)
+            return dictionaryConversion(of: text, options: options)
+        }
+        guard let name = conversion(of: reading.before + "NEC" + reading.after),
+            let japanese = conversion(of: reading.japanese)
+        else { return nil }
+        // 綴りの範囲が日本語の変換でも語の切れ目に一致する場合は、同じ読みの語 ([suica]の[スイカ]等) がある
+        var end = 0
+        var boundaries: Set<Int> = [0]
+        for word in japanese.data {
+            end += word.ruby.count
+            boundaries.insert(end)
+        }
+        let hasHomophone = reading.japanese.hasPrefix(reading.before) && reading.japanese.hasSuffix(reading.after)
+            && boundaries.contains(reading.before.count)
+            && boundaries.contains(reading.japanese.count - reading.after.count)
+        // 評価用の文で、普通の日本語の文を壊さないことを優先して決めた下限
+        // 辞書の点数では同じ読みの語のどちらの意図かを決められないため、日本語の語と同じ綴りは日本語に寄せる
+        let minimum: Float = !hasHomophone ? 3 : reading.entry.placement == .second ? 2 : 0
+        return name.value - japanese.value - minimum
+    }
+
+    /// 読みをニューラル変換なしで変換し、読み全体を覆う最良の候補を返す
+    private func dictionaryConversion(of text: ComposingText, options: ConvertRequestOptions) -> Candidate? {
+        var scoringOptions = TypoCorrector.correctionOptions(from: options)
+        // 1にすると最良でない変換が返る場合があり、点数を比べられない
+        scoringOptions.N_best = options.N_best
+        return withConversionSession(auxiliarySessionID(\.nameScoringSessionID)) {
+            PerfProbe.akkcCall(.aux) {
+                converter.requestCandidates(text, options: scoringOptions)
+            }
+        }.flatMap { TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: text.convertTarget.count) }
+    }
+
     /// 変換エンジンで候補を生成し、クライアント向けの候補リストとサーバ側の候補リストを作る
     ///
     /// 処理の流れは次の通り
@@ -3314,32 +3637,6 @@ class HazkeyServerState {
             return !isSuggest || currentCount < limit
         }
 
-        // 変換エンジンの候補を、クライアント向け・サーバ側・注釈用の読みの3つのリストへ同じ位置で追加する
-        func appendCandidate(
-            _ candidate: Candidate,
-            fullHiraganaPreedit: String,
-            requestHiraganaPreeditLen: Int,
-            serverCandidates: inout [DisplayedCandidate],
-            clientCandidates: inout [Hazkey_Commands_CandidatesResult.Candidate]
-        ) {
-            appendedTexts.insert(candidate.text)
-            if candidate.rubyCount == requestHiraganaPreeditLen {
-                fullReadingAppendedTexts.insert(candidate.text)
-            }
-
-            var clientCandidate = Hazkey_Commands_CandidatesResult.Candidate()
-            clientCandidate.text = candidate.text
-
-            let endIndex = min(candidate.rubyCount, requestHiraganaPreeditLen)
-            clientCandidate.subHiragana = String(fullHiraganaPreedit.dropFirst(endIndex))
-            annotationReadings.append(
-                candidate.learningReadings(
-                    truncatedTo: String(fullHiraganaPreedit.prefix(endIndex))))
-
-            clientCandidates.append(clientCandidate)
-            serverCandidates.append(.fromConverter(candidate))
-        }
-
         var options = baseConvertRequestOptions
         let N_best = {
             if is_suggest
@@ -3376,47 +3673,7 @@ class HazkeyServerState {
             alignmentApplies = HazkeyServerConfig.alignmentSeparatorApplies(
                 profile: serverConfig.currentProfile, modelURL: resolvedModelURL)
         }
-        let sendFullReading = Self.shouldSendFullReadingForAlignment(
-            fullText: composingText.value,
-            isSuggest: is_suggest,
-            zenzaiOn: zenzai == "on",
-            alignmentApplies: alignmentApplies)
-        options.zenzaiMode = serverConfig.genZenzaiMode(
-            snapshot: zenzaiSnapshot,
-            leftContext: zenzaiLeftContext,
-            rightContext: zenzaiRightContext,
-            requestRichCandidates: HazkeyServerConfig.requestRichCandidates(
-                for: serverConfig.currentProfile, isSuggestion: is_suggest),
-            sendsFullReadingForAlignment: sendFullReading)
-        if zenzai == "on", serverConfig.currentProfile.useInputHistory {
-            options.zenzaiMode.protectedLearnedWords = shared.protectedLearnedWords.words(
-                forLeftContext: zenzaiLeftContextForModel)
-        }
         userDictionaryStartedAt = perfProbe?.now()
-        defer {
-            if let candidateStartedAt, let userDictionaryStartedAt, let userDictionaryFinishedAt {
-                perfProbe?.recordCandidateStages(
-                    userDictionaryStartedAt: userDictionaryStartedAt,
-                    userDictionaryFinishedAt: userDictionaryFinishedAt,
-                    candidateStartedAt: candidateStartedAt,
-                    zenzai: zenzai)
-            }
-        }
-
-        let copiedComposingText = candidateRequestText(is_suggest: is_suggest)
-        releaseStalePin(for: copiedComposingText)
-        let isPinned = !pinnedText.isEmpty
-        if let perfProbe {
-            let request = CandidateRequestSignature(
-                composingText: composingText.value,
-                isSuggest: is_suggest,
-                leftContext: zenzaiLeftContext,
-                rightContext: zenzaiRightContext,
-                configRevision: serverConfig.configRevision)
-            perfProbe.recordCount("identical_request", request == previousCandidateRequest ? 1 : 0)
-            previousCandidateRequest = request
-        }
-
         // ユーザ辞書を変換エンジンに注入して、各エントリが指定品詞 (CID) の接続コスト順位付けに参加するようにする
         // 注入自体はインスタンス単位 (全接続で共有) の処理なので、変換セッション外で実行する
         if serverConfig.currentProfile.useUserDictionaryEffective {
@@ -3432,15 +3689,69 @@ class HazkeyServerState {
         }
         userDictionaryFinishedAt = perfProbe?.now()
 
+        let copiedComposingText = candidateRequestText(is_suggest: is_suggest)
+        releaseStalePin(for: copiedComposingText)
+        let isPinned = !pinnedText.isEmpty
+        let nameSelection = selectRomanNameConversion(
+            request: copiedComposingText, isTyping: is_suggest, zenzaiSnapshot: zenzaiSnapshot, options: options)
+        let nameConversion = nameSelection.chosen
+        // 変換エンジンへ渡す組成 (英字の名前がある場合は、名前を置き換えた写し)
+        let requestText = nameConversion?.composing ?? copiedComposingText
+        let sendFullReading = nameConversion == nil && Self.shouldSendFullReadingForAlignment(
+            fullText: composingText.value,
+            isSuggest: is_suggest,
+            zenzaiOn: zenzai == "on",
+            alignmentApplies: alignmentApplies)
+        options.zenzaiMode = serverConfig.genZenzaiMode(
+            snapshot: zenzaiSnapshot,
+            leftContext: zenzaiLeftContext,
+            rightContext: zenzaiRightContext,
+            requestRichCandidates: HazkeyServerConfig.requestRichCandidates(
+                for: serverConfig.currentProfile, isSuggestion: is_suggest),
+            sendsFullReadingForAlignment: sendFullReading)
+        if zenzai == "on", serverConfig.currentProfile.useInputHistory {
+            options.zenzaiMode.protectedLearnedWords = shared.protectedLearnedWords.words(
+                forLeftContext: zenzaiLeftContextForModel)
+        }
+        defer {
+            if let candidateStartedAt, let userDictionaryStartedAt, let userDictionaryFinishedAt {
+                perfProbe?.recordCandidateStages(
+                    userDictionaryStartedAt: userDictionaryStartedAt,
+                    userDictionaryFinishedAt: userDictionaryFinishedAt,
+                    candidateStartedAt: candidateStartedAt,
+                    zenzai: zenzai)
+            }
+        }
+
+        if let perfProbe {
+            let request = CandidateRequestSignature(
+                composingText: composingText.value,
+                isSuggest: is_suggest,
+                leftContext: zenzaiLeftContext,
+                rightContext: zenzaiRightContext,
+                configRevision: serverConfig.configRevision)
+            perfProbe.recordCount("identical_request", request == previousCandidateRequest ? 1 : 0)
+            previousCandidateRequest = request
+        }
+
         var candidatesResult = Hazkey_Commands_CandidatesResult()
         let mainRequestStartedAt = ContinuousClock.now
         let guardDeviceName = gpuCrashGuardDeviceName(for: options.zenzaiMode, config: serverConfig)
-        let convertedResult = withConversionSession {
+        // 固定した候補は主セッションが保持するため、固定中は名前の変換にも主セッションを使用する
+        let usesNameSession = nameConversion != nil && !isPinned
+        let sessionID = usesNameSession ? nameSessionID() : conversionSessionID
+        // 名前がそろった最初の要求では、名前より前の下書きを主セッションから引き継ぐ
+        let adoptsMainDraft = usesNameSession && !lastRequestUsedNameSession
+        lastRequestUsedNameSession = usesNameSession
+        if adoptsMainDraft {
+            _ = withConversionSession(sessionID) { converter.adoptDraft(from: conversionSessionID) }
+        }
+        let convertedResult = withConversionSession(sessionID) {
             withGPUCrashGuard(deviceName: guardDeviceName) {
                 // 本変換のAKKC呼び出しを本変換の枠へ積む
                 PerfProbe.akkcCall(.main) {
                     converter.requestCandidates(
-                        sendFullReading ? composingText.value : copiedComposingText, options: options)
+                        sendFullReading ? composingText.value : requestText, options: options)
                 }
             }
         }
@@ -3460,6 +3771,24 @@ class HazkeyServerState {
         let fullHiraganaPreedit = composingText.value.toHiragana()
         let hiraganaPreedit = copiedComposingText.toHiragana()
         let hiraganaPreeditLen = hiraganaPreedit.count
+        // 変換エンジンへ渡した読みの長さ (英字の名前がある場合は、元の読みの長さと異なる)
+        let requestReadingLength = requestText.convertTarget.count
+        if let nameConversion {
+            // 名前の途中で切れる候補は、元の組成に確定できる位置が無いため除外し、名前を途中で切らない候補に差し替える
+            // 名前で始まる場合は、切れる候補が無くても、助詞までの文節の候補を文の候補の直後に加える
+            let cutIndex = converted.mainResults.firstIndex {
+                nameConversion.consumption(for: $0.composingCount) == nil
+                    || nameConversion.startsWithName && ($0.rubyCount < requestReadingLength || $0.data.count == 1)
+            }
+            converted.mainResults.removeAll { nameConversion.consumption(for: $0.composingCount) == nil }
+            if let cutIndex, !isPinned {
+                let parts = converted.mainResults.filter { $0.rubyCount == requestReadingLength }
+                    .map(nameConversion.leadingParts(of:))
+                converted.mainResults.insert(contentsOf: parts.compactMap(\.clause), at: cutIndex)
+                converted.mainResults.append(contentsOf: parts.compactMap(\.word))
+            }
+            converted.predictionResults.removeAll { nameConversion.consumption(for: $0.composingCount) == nil }
+        }
         if sendFullReading {
             let main = Self.candidatesWithinReading(
                 converted.mainResults, readingLength: hiraganaPreeditLen)
@@ -3478,7 +3807,7 @@ class HazkeyServerState {
         // 重複排除と注入の前の変換候補から、読みごとの先頭候補を覚える
         nagamochiTopCandidates = [:]
         nagamochiCandidateRequest = nil
-        if zenzai == "on" {
+        if zenzai == "on", nameConversion == nil {
             nagamochiCandidateRequest = (sendFullReading ? composingText.value : copiedComposingText, options)
             nagamochiTopCandidates = Dictionary(
                 converted.mainResults.map { ($0.data.map(\.ruby).joined(), $0) },
@@ -3491,6 +3820,45 @@ class HazkeyServerState {
         var serverCandidates: [DisplayedCandidate] = []
         var clientCandidates: [Hazkey_Commands_CandidatesResult.Candidate] = []
         candidatesResult.liveTextIndex = -1
+
+        // 変換エンジンの候補を、サーバ側の候補と、確定した後に残る読みに直す
+        func displayed(
+            _ candidate: Candidate, of nameConversion: RomanNameConversion?
+        ) -> (entry: DisplayedCandidate, remainingReading: String) {
+            if let nameConversion, let consumption = nameConversion.consumption(for: candidate.composingCount) {
+                return (
+                    .fromNameConversion(
+                        candidate: candidate, composingCount: consumption.count, conversion: nameConversion),
+                    consumption.remainingReading
+                )
+            }
+            let endIndex = min(candidate.rubyCount, hiraganaPreeditLen)
+            return (.fromConverter(candidate), String(fullHiraganaPreedit.dropFirst(endIndex)))
+        }
+
+        // 変換エンジンの候補を、クライアント向け・サーバ側・注釈用の読みの3つのリストへ同じ位置で追加する
+        func appendCandidate(_ candidate: Candidate, of nameConversion: RomanNameConversion?) {
+            appendedTexts.insert(candidate.text)
+            let readingLength = nameConversion?.composing.convertTarget.count ?? hiraganaPreeditLen
+            if candidate.rubyCount == readingLength {
+                fullReadingAppendedTexts.insert(candidate.text)
+            }
+
+            let (entry, remainingReading) = displayed(candidate, of: nameConversion)
+            var clientCandidate = Hazkey_Commands_CandidatesResult.Candidate()
+            clientCandidate.text = candidate.text
+            clientCandidate.subHiragana = remainingReading
+            // 英字の名前を含む変換は学習しないため、注釈の読みを空にして位置だけを対応させる
+            annotationReadings.append(
+                nameConversion == nil
+                    ? candidate.learningReadings(
+                        truncatedTo: String(
+                            fullHiraganaPreedit.prefix(min(candidate.rubyCount, hiraganaPreeditLen))))
+                    : CandidateLearningReadings(prefixReading: "", fullRuby: ""))
+
+            clientCandidates.append(clientCandidate)
+            serverCandidates.append(entry)
+        }
 
         // === ユーザ辞書の完全一致の語を先頭へ差し込む ===
         // 変換エンジンへ注入しない語のため、カーソルまでの読み全体が一致したときだけ、予測候補より前に置く
@@ -3513,6 +3881,13 @@ class HazkeyServerState {
                 // 末尾が確定前の「n」のとき、変換の確定時に「ん」へ補われる読みの語も、ライブ変換の表記を変えずに候補へ並べる
                 exactWords = userDictionary.exactMatchWords(reading: nResolvedReading)
                 setsLiveText = false
+            }
+            if exactWords.isEmpty, !is_suggest, canConvertRomanNames,
+                let spelling = RomanNameConversion.spelling(
+                    of: copiedComposingText, inputStyle: .mapped(id: .tableName(currentTableName)))
+            {
+                // 英字の読みは打鍵列と照合する。入力中の表示がちらつくのを防ぐため、[Space]等の変換のみに出す
+                exactWords = userDictionary.exactMatchWords(spelling: spelling)
             }
             for word in exactWords {
                 guard
@@ -3549,17 +3924,16 @@ class HazkeyServerState {
 
             if appendedTexts.contains(candidate.text) { continue }
 
-            appendCandidate(
-                candidate,
-                fullHiraganaPreedit: fullHiraganaPreedit,
-                requestHiraganaPreeditLen: hiraganaPreeditLen,
-                serverCandidates: &serverCandidates,
-                clientCandidates: &clientCandidates)
+            appendCandidate(candidate, of: nameConversion)
         }
 
-        var hiddenLiveCandidate: Candidate? = nil
+        // 日本語と名前のどちらにも読める入力では、選ばなかった方の変換を先頭の候補の直後に置く
+        var nameAlternative = nameSelection.hasAlternative
+            ? romanNameAlternative(nameSelection.alternative, request: copiedComposingText, options: options)
+            : (full: nil, partials: [])
+        var hiddenLiveCandidate: DisplayedCandidate? = nil
         for candidate in converted.mainResults {
-            let isExactMatch = candidate.rubyCount == hiraganaPreedit.count
+            let isExactMatch = candidate.rubyCount == requestReadingLength
             let limitReached = !canAppend(
                 isSuggest: is_suggest, currentCount: serverCandidates.count, limit: N_best)
 
@@ -3569,7 +3943,8 @@ class HazkeyServerState {
                 // 既に追加したエントリと重複する (同じ表記が学習済み予測/先行結果として出力済み)
                 // 表記だけでなく読み消費量も全読み一致する場合に限り先行エントリへ関連付ける
                 if let keptIndex = Self.matchingFullReadingLiveIndex(
-                    in: serverCandidates, text: candidate.text, readingLength: hiraganaPreeditLen)
+                    in: serverCandidates, text: candidate.text, readingLength: hiraganaPreeditLen,
+                    nameConversionCount: nameConversion?.fullCount)
                 {
                     candidatesResult.liveTextIndex = Int32(keptIndex)
                     if limitReached { break }
@@ -3580,7 +3955,7 @@ class HazkeyServerState {
                 {
                     // 上限到達時や、同じ表記で読み消費量の異なる先行エントリがある場合は、
                     // クライアント候補へ二重表示せず全注入後のサーバ候補末尾へ追加して liveTextIndex を紐付ける
-                    hiddenLiveCandidate = candidate
+                    hiddenLiveCandidate = displayed(candidate, of: nameConversion).entry
                     if limitReached { break }
                     continue
                 }
@@ -3599,20 +3974,35 @@ class HazkeyServerState {
                 continue
             }
 
-            appendCandidate(
-                candidate,
-                fullHiraganaPreedit: fullHiraganaPreedit,
-                requestHiraganaPreeditLen: hiraganaPreeditLen,
-                serverCandidates: &serverCandidates,
-                clientCandidates: &clientCandidates
-            )
+            appendCandidate(candidate, of: nameConversion)
+            if let alternative = nameAlternative.full {
+                nameAlternative.full = nil
+                if !appendedTexts.contains(alternative.text) {
+                    appendCandidate(alternative, of: nameSelection.alternative)
+                }
+            }
+        }
+        // 名前を選んだ場合も、日本語の読みを途中まで確定する候補を選べるようにする
+        if nameConversion != nil {
+            for candidate in nameAlternative.partials where !appendedTexts.contains(candidate.text) {
+                appendCandidate(candidate, of: nameSelection.alternative)
+            }
         }
 
         // 誤字訂正の区間を[typo_correction_ms]へ積む
         let typoStartedAt = perfProbe?.now()
         let profile = serverConfig.currentProfile
-        let inputReading = copiedComposingText.toHiragana()
         let allowsTrailingRomaji = !is_suggest
+        // 英字の名前は訂正の対象にしない
+        // 名前以外に訂正の対象が無く、名前が日本語の語の途中にある場合は、打ち間違いで偶然できた綴りとみなして元の打鍵を訂正する
+        let keptNames = nameConversion.flatMap { names in
+            names.mayBeInsideWord
+                && TypoCorrector.triggers(
+                    in: names.typoCorrectionInput.toHiragana(), allowsTrailingRomaji: allowsTrailingRomaji).isEmpty
+                ? nil : names
+        }
+        let correctable = keptNames?.typoCorrectionInput ?? copiedComposingText
+        let inputReading = correctable.toHiragana()
         let typoProfileEligible = profile.useTypoCorrectionEffective
             && !(is_suggest && profile.suggestionListMode == .suggestionListDisabled)
             && inputReading.count <= TypoCorrector.maxReadingLength
@@ -3625,18 +4015,18 @@ class HazkeyServerState {
             let triggers = TypoCorrector.triggers(
                 in: inputReading, allowsTrailingRomaji: allowsTrailingRomaji)
             let typoInput: ComposingText
-            if !is_suggest, copiedComposingText.input.last?.piece != .compositionSeparator {
-                var withSeparator = copiedComposingText
+            if !is_suggest, correctable.input.last?.piece != .compositionSeparator {
+                var withSeparator = correctable
                 withSeparator.insertAtCursorPosition([
                     ComposingText.InputElement(
                         piece: .compositionSeparator,
                         inputStyle: .mapped(id: .tableName(currentTableName)))
                 ])
                 typoInput =
-                    withSeparator.convertTarget == copiedComposingText.convertTarget
-                    ? withSeparator : copiedComposingText
+                    withSeparator.convertTarget == correctable.convertTarget
+                    ? withSeparator : correctable
             } else {
-                typoInput = copiedComposingText
+                typoInput = correctable
             }
             let usesRomajiInputTable =
                 !profile.enabledKeymaps.contains { $0.isJISKana }
@@ -3653,7 +4043,7 @@ class HazkeyServerState {
             if !variants.isEmpty {
                 var correctionOptions = TypoCorrector.correctionOptions(from: options)
                 correctionOptions.N_best = 1
-                var evaluated: [(candidate: Candidate, reading: String, editCount: Int, kind: TypoCorrector.EditKind, adjustedValue: Double)] = []
+                var evaluated: [(candidate: Candidate, text: ComposingText, source: ComposingText, reading: String, editCount: Int, kind: TypoCorrector.EditKind, adjustedValue: Double)] = []
                 let evaluationStartedAt = typoClock()
                 // 訂正案ごとに専用セッションを遅延確保する
                 // 同じ接続での再変換では確保済みのセッションを再利用し、主変換とは別のラティスを保つ
@@ -3669,15 +4059,17 @@ class HazkeyServerState {
                         typoCorrectionSessionIDs.append(id)
                         shared.registerConversionSession(id)
                     }
+                    let variantText = keptNames?.restoringNames(in: variant.composingText, as: .surface)
+                        ?? variant.composingText
                     let result = try? converter.withSession(typoCorrectionSessionIDs[index]) {
                         // 誤字訂正のAKKC呼び出しをaux_の枠へ積む
                         PerfProbe.akkcCall(.aux) {
-                            converter.requestCandidates(variant.composingText, options: correctionOptions)
+                            converter.requestCandidates(variantText, options: correctionOptions)
                         }
                     }
                     if let candidate = result.flatMap({ TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: variant.reading.count) }) {
                         evaluated.append((
-                            candidate, variant.reading, variant.editCount, variant.edit.kind,
+                            candidate, variantText, variant.composingText, variant.reading, variant.editCount, variant.edit.kind,
                             Double(candidate.value)
                                 - TypoCorrector.penalty(
                                     editCount: variant.editCount, kind: variant.edit.kind, isSuggest: is_suggest)))
@@ -3690,7 +4082,7 @@ class HazkeyServerState {
                     baselineValue = nil
                 } else if case .off = options.zenzaiMode {
                     baselineValue = TypoCorrector.bestExactMatch(
-                        in: converted.mainResults, readingLength: hiraganaPreeditLen
+                        in: converted.mainResults, readingLength: requestReadingLength
                     ).map { Double($0.value) }
                 } else if appliesTypoTimeBudget && typoClock() - evaluationStartedAt >= typoEvaluationBudget {
                     // 予算による打ち切りを記録する
@@ -3703,13 +4095,19 @@ class HazkeyServerState {
                         typoBaselineSessionID = id
                         shared.registerConversionSession(id)
                     }
+                    // 名前を含む読みと、名前を含まない訂正案を比べる場合は、名前を辞書にある語に置き換える
+                    let baselineText = keptNames != nil
+                        ? requestText
+                        : nameConversion.map { $0.restoringNames(in: $0.typoCorrectionInput, as: .dictionaryWord) } ?? requestText
                     baselineValue = typoBaselineSessionID.flatMap { id in
                         (try? converter.withSession(id) {
                             // 誤字訂正の基準のAKKC呼び出しをaux_の枠へ積む
                             PerfProbe.akkcCall(.aux) {
-                                converter.requestCandidates(copiedComposingText, options: correctionOptions)
+                                converter.requestCandidates(baselineText, options: correctionOptions)
                             }
-                        }).flatMap { TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: hiraganaPreeditLen) }
+                        }).flatMap {
+                            TypoCorrector.bestExactMatch(in: $0.mainResults, readingLength: baselineText.convertTarget.count)
+                        }
                             .map { Double($0.value) }
                     }
                 }
@@ -3734,8 +4132,29 @@ class HazkeyServerState {
                         allowsTrailingRomaji: allowsTrailingRomaji,
                         reading: { $0.reading }),
                     adjustedValue: { $0.adjustedValue })
+                // 訂正した読みに英字の名前がある場合は、名前の変換と日本語の変換を、文脈に合う方から並べる
+                // 打鍵時に評価の予算を使い切った場合と、候補を固定している場合は、名前を選び直さない
+                var corrections: [(candidate: Candidate, reading: String, containsName: Bool)] = []
+                for (index, correction) in preferred.enumerated() where corrections.count < TypoCorrector.maxVariants {
+                    if canConvertRomanNames, !isPinned,
+                        !(appliesTypoTimeBudget && typoClock() - evaluationStartedAt >= typoEvaluationBudget)
+                    {
+                        let typed = keptNames?.restoringNames(in: correction.source, as: .typed) ?? correction.source
+                        let candidates = correctedNameCandidates(
+                            for: typed, evaluated: (correction.text, correction.candidate),
+                            zenzaiSnapshot: zenzaiSnapshot, options: options)
+                        if !candidates.isEmpty {
+                            // 2番目以降の訂正は、ほかの訂正を押し出さないように、文脈に合う方のみを出す
+                            corrections += candidates.prefix(index == 0 ? candidates.count : 1)
+                                .map { ($0.candidate, typed.convertTarget, $0.containsName) }
+                            continue
+                        }
+                    }
+                    corrections.append((correction.candidate, correction.reading, keptNames != nil))
+                }
                 var insertionIndex = min(1, clientCandidates.count)
-                for correction in preferred where !fullReadingAppendedTexts.contains(correction.candidate.text) {
+                for correction in corrections.prefix(TypoCorrector.maxVariants)
+                where !fullReadingAppendedTexts.contains(correction.candidate.text) {
                     let needsPushout = is_suggest && clientCandidates.count >= N_best
                     let hasPushable = !needsPushout
                         || clientCandidates.indices.contains {
@@ -3751,8 +4170,11 @@ class HazkeyServerState {
                     clientCandidates.insert(client, at: insertionIndex)
                     serverCandidates.insert(.fromTypoCorrection(
                         candidate: correction.candidate, correctedReading: katakanaNormalized(correction.reading),
-                        originalPrefixCount: copiedComposingText.convertTarget.count), at: insertionIndex)
-                    annotationReadings.insert(CandidateLearningReadings(prefixReading: katakanaNormalized(correction.reading), fullRuby: katakanaNormalized(correction.reading)), at: insertionIndex)
+                        originalPrefixCount: copiedComposingText.convertTarget.count,
+                        containsName: correction.containsName), at: insertionIndex)
+                    // 英字の名前を含む変換は学習しないため、注釈の読みを空にして位置だけを対応させる
+                    let learnedReading = correction.containsName ? "" : katakanaNormalized(correction.reading)
+                    annotationReadings.insert(CandidateLearningReadings(prefixReading: learnedReading, fullRuby: learnedReading), at: insertionIndex)
                     if Int32(insertionIndex) <= candidatesResult.liveTextIndex { candidatesResult.liveTextIndex += 1 }
                     insertionIndex += 1
                     // サジェストは候補数に上限があるため、挿入で押し出された末尾の非訂正・非ライブ候補を除去して上限を保つ
@@ -4058,7 +4480,7 @@ class HazkeyServerState {
 
         if let hiddenLiveCandidate {
             candidatesResult.liveTextIndex = Int32(serverCandidates.count)
-            serverCandidates.append(.fromConverter(hiddenLiveCandidate))
+            serverCandidates.append(hiddenLiveCandidate)
         }
 
         candidatesResult.candidates = clientCandidates
@@ -4076,7 +4498,7 @@ class HazkeyServerState {
         {
             let minChars = serverConfig.currentProfile.autoConvertMinChars > 0
                 ? Int(serverConfig.currentProfile.autoConvertMinChars) : 3
-            if !bypassAutoConvertMinChars && !isPinned && hiraganaPreedit.count < minChars {
+            if !bypassAutoConvertMinChars && !isPinned && requestReadingLength < minChars {
                 candidatesResult.liveText = ""
                 candidatesResult.liveTextIndex = -1
             }
@@ -4111,18 +4533,22 @@ class HazkeyServerState {
     ///   - serverCandidates: 検索する候補リスト
     ///   - text: 比較する候補の表記
     ///   - readingLength: 比較する読みの消費量
+    ///   - nameConversionCount: 英字の名前を置き換えて変換した場合の、読み全体の消費数
     /// - Returns: 一致する候補の位置 (見つからない場合はnil)
     /// - Note: 表記はUTF-8バイト列で比較するため、正準等価でもバイト列が異なる場合は一致しない
     static func matchingFullReadingLiveIndex(
         in serverCandidates: [DisplayedCandidate],
         text: String,
-        readingLength: Int
+        readingLength: Int,
+        nameConversionCount: ComposingCount? = nil
     ) -> Int? {
         serverCandidates.firstIndex { entry in
-            if case .fromConverter(let kept) = entry {
-                return kept.text.utf8.elementsEqual(text.utf8) && kept.rubyCount == readingLength
+            guard entry.surfaceText.utf8.elementsEqual(text.utf8) else { return false }
+            return switch entry {
+            case .fromConverter(let kept): kept.rubyCount == readingLength
+            case .fromNameConversion(_, let composingCount, _): composingCount == nameConversionCount
+            default: false
             }
-            return false
         }
     }
 
@@ -4203,7 +4629,7 @@ class HazkeyServerState {
             let requestHiraganaPreeditLen = candidateRequestText(is_suggest: currentCandidateListIsSuggest).toHiragana().count
             candidateReadings = candidate.learningReadings(
                 truncatedTo: String(fullHiraganaPreedit.prefix(min(candidate.rubyCount, requestHiraganaPreeditLen))))
-        case .fromTypoCorrection(let value, let reading, _):
+        case .fromTypoCorrection(let value, let reading, _, false):
             candidate = value
             candidateReadings = CandidateLearningReadings(prefixReading: reading, fullRuby: reading)
         default:
