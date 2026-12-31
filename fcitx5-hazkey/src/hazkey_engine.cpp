@@ -23,6 +23,20 @@ bool isSecureInput(InputContext *inputContext) {
            flags.test(CapabilityFlag::Sensitive);
 }
 
+/// 能力フラグの変化による有効化・無効化の時に、パネルのアイコンを更新する
+///
+/// この場合のみFcitx 5が切替を通知しない
+/// 別の入力欄のアイコンを上書きしないよう、最後にフォーカスされた入力コンテキストに限る
+void refreshPanelIcon(Instance *instance, const InputContextEvent &event) {
+    auto *inputContext = event.inputContext();
+    if (event.type() == EventType::InputContextSwitchInputMethod &&
+        static_cast<const InputContextSwitchInputMethodEvent &>(event)
+                .reason() == InputMethodSwitchedReason::CapabilityChanged &&
+        instance->lastFocusedInputContext() == inputContext) {
+        inputContext->updateUserInterface(UserInterfaceComponent::StatusArea);
+    }
+}
+
 }  // namespace
 
 /// プロパティを登録し、初期設定を読み込む
@@ -85,6 +99,7 @@ void HazkeyEngine::activate([[maybe_unused]] const InputMethodEntry &entry,
     state->discardSurroundingCarry();
     state->invalidateServerProfile();
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
+    refreshPanelIcon(instance_, event);
 }
 
 /// 無効化時に必要なpreeditの確定を行い、状態を消去する
@@ -118,6 +133,7 @@ void HazkeyEngine::deactivate([[maybe_unused]] const InputMethodEntry &entry,
     }
 
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
+    refreshPanelIcon(instance_, event);
 }
 
 /// リセット要求時に入力状態と表示を整合させる

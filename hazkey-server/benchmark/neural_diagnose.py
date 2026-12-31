@@ -22,6 +22,7 @@ python3 neural_diagnose.py follow --setup
 0 = 問題なし
 1 = 異常終了・タイムアウト・CPUへの切替・推論なし・空の候補・失敗した構成のいずれかがある
 2 = 実行できない (サーバ・モデル・依存が無い、rootで実行)
+130 = 途中で中断した
 """
 
 import argparse
@@ -31,6 +32,7 @@ import ctypes
 import datetime
 import glob
 import gzip
+import itertools
 import json
 import os
 import re
@@ -105,9 +107,15 @@ COUNTER_KEYS = [  # 打鍵ごとの証跡のうち、セッションの合計を
     ("zenzai_inference_count", "推論"), ("zenzai_evaluation_count", "評価"), ("zenzai_redraft_count", "再ドラフト"),
     ("zenzai_retry_count", "再試行"), ("zenzai_draft_count", "ドラフト"),
     ("zenzai_alternative_draft_count", "代替ドラフト"), ("zenzai_rich_inference_count", "rich logits"),
+    ("zenzai_reading_state_hit_count", "先読みの使用"),
 ]
 CACHE_KEYS = [("zenzai_evaluation_cache", "評価"), ("zenzai_resolved_conversion_cache", "変換"),
               ("zenzai_draft_cache", "ドラフト"), ("zenzai_prompt_token_cache", "トークン")]
+# 要求の合間にサーバが自分で行う処理 (Nagamochi) の証跡の種類と表示名
+# 利用者を待たせる要求には数えない
+BACKGROUND_TYPES = {"prepareReadingState": "先読み", "rebuildNagamochiHistory": "訂正履歴の積み直し"}
+# 重みの一部のみを読むため、全ての重みを読む前提の実効帯域を計算できないアーキテクチャ (zenz-v3.5のMoEとEngramの表)
+PARTIAL_READ_ARCHITECTURES = ("zenz-hc4",)
 PR_SET_PTRACER = 0x59616D61
 SYSCALL_NAMES = {
     "x86_64": {0: "read", 1: "write", 7: "poll", 16: "ioctl", 24: "sched_yield", 45: "recvfrom", 47: "recvmsg",
@@ -252,7 +260,7 @@ def parse_ggml_vulkan_devices(text):
             "name": name_match.group(1) if name_match else head.strip(),
             "driver": name_match.group(2) if name_match else None,
             "uma": {"1": True, "0": False}.get(values.get("uma")),
-            "fp16": {"1": True, "0": False}.get(values.get("fp16")),
+            "fp16": {"1": True, "dot2": True, "0": False}.get(values.get("fp16")),
             "matrix_cores": values.get("matrix cores"),
             "line": line[match.start():].strip(),
         })
@@ -629,7 +637,7 @@ def diff_thread_sched(before, after, main_tid):
 
 
 def read_max_run_delay_ns(pid, proc_root="/proc"):
-    """@brief全スレッドのschedstatの第2欄 (run_delay) の累計 (ns) を返す"""
+    """@brief 全スレッドのschedstatの第2欄 (run_delay) の累計 (ns) を返す"""
     snap = read_thread_sched(pid, proc_root)
     if not snap or snap["schedstat"] is None:
         return None
@@ -714,7 +722,7 @@ def user_settings():
             for key, item in value.items():
                 normalized = key.replace("_", "").lower()
                 if normalized in ("zenzaibackenddevicename", "zenzaigpukeepalive", "zenzaigpukeepaliveseconds",
-                                  "zenzaienable") and key not in found:
+                                  "zenzaicputiledmatmul", "zenzaienable") and key not in found:
                     found[key] = item if isinstance(item, (bool, int, float)) or item is None \
                         else re.sub(r"[^A-Za-z0-9]", "", str(item))[:20]
                 elif normalized == "zenzaiweightpath" and key not in found:
@@ -1241,7 +1249,7 @@ class GpuClockSampler:
         self._thread.start()
 
     def configure(self, device, info):
-        """@brief計測対象のGPUを設定する (AMD/IntelのGPUかつPCIの位置が判明している場合のみ有効)"""
+        """@brief 計測対象のGPUを設定する (AMD/IntelのGPUかつPCIの位置が判明している場合のみ有効)"""
         self.stop_window()
         with self._lock:
             if device != "CPU" and info and info.get("bdf") and info.get("vendor") in ("0x1002", "0x8086"):
@@ -1254,7 +1262,7 @@ class GpuClockSampler:
                 self.enabled = False
 
     def configure_path(self, pci_dir, vendor):
-        """@briefテスト向けにPCIディレクトリを直接指定して有効化する"""
+        """@brief テスト向けにPCIディレクトリを直接指定して有効化する"""
         self.stop_window()
         with self._lock:
             if pci_dir and vendor in ("0x1002", "0x8086"):
@@ -1267,7 +1275,7 @@ class GpuClockSampler:
                 self.enabled = False
 
     def start_window(self):
-        """@brief計測区間を開始する"""
+        """@brief 計測区間を開始する"""
         with self._lock:
             if not self.enabled:
                 return
@@ -1298,7 +1306,7 @@ class GpuClockSampler:
         }
 
     def stop(self):
-        """@brief標本のスレッドを終了する"""
+        """@brief 標本のスレッドを終了する"""
         with self._lock:
             self._active = False
             self._stop_requested = True
@@ -1780,6 +1788,7 @@ class Session:
             "compiles": text.count(STATS_MARK), "fusion_tests": text.count(FUSION_MARK),
             "gpu_exec_us": sum(float(v) for v in PERF_TOTAL_RE.findall(text)) if "Total time" in text else None,
             "stack_trial": bool(stack),
+            "background_ms": background_ms(events1, "inputChar") + background_ms(events2, "getCandidates"),
         })
         if record["server_input_ms"] is not None and record["server_candidates_ms"] is not None:
             record["server_ms"] = record["server_input_ms"] + record["server_candidates_ms"]
@@ -1816,7 +1825,7 @@ class Session:
         return response
 
     def convert(self, item, info):
-        """@brief通常変換 (is_suggest=False) を送り、phase="convert"として記録して先頭候補を保存する"""
+        """@brief 通常変換 (is_suggest=False) を送り、phase="convert"として記録して先頭候補を保存する"""
         request = self.ctx.pb.RequestEnvelope()
         request.get_candidates.is_suggest = False
         response, started, ended, events = self.call(request)
@@ -1841,7 +1850,7 @@ class Session:
                        "input_stages": {}, "input_counters": {}, "input_zenzai": None,
                        "zenzai": event.get("zenzai"),
                        "majflt": None, "compiles": 0, "fusion_tests": 0, "gpu_exec_us": None,
-                       "stack_trial": False})
+                       "stack_trial": False, "background_ms": background_ms(events, "getCandidates")})
         record["layer_invalid"] = layer_violations(record)
         self.records.append(record)
         candidates = list(response.candidates.candidates)
@@ -1851,7 +1860,7 @@ class Session:
         return response
 
     def type_reading(self, item, info, detail=True):
-        """@brief読みをinterval_ms間隔 (既定60ms) で入力し、最後に通常変換を要求する"""
+        """@brief 読みをinterval_ms間隔 (既定60ms) で入力し、最後に通常変換を要求する"""
         interval = self.ctx.args.interval_ms / 1000
         self.simple("new")
         if item.left or item.right:
@@ -2203,7 +2212,7 @@ class CpuLoad:
         return False
 
     def stop(self):
-        """@brief負荷のプロセスグループをSIGKILLで即時に終了し、一時ファイルを片付ける"""
+        """@brief 負荷のプロセスグループをSIGKILLで即時に終了し、一時ファイルを片付ける"""
         if self._stopped:
             return
         self._stopped = True
@@ -2278,9 +2287,9 @@ def run_contention(session, pool, gaps, repeats):
 
 
 def correction_files(session):
-    """@brief 隔離ルートのNagamochiの訂正履歴のファイル数 (Nagamochi以外は常に0)"""
-    return len(glob.glob(os.path.join(glob.escape(session.server.root), "state", "**", "nagamochi-corrections-v1", "**", "*.bin"),
-                         recursive=True))
+    """@brief 隔離ルートのNagamochiの訂正ごとの状態ファイルの集合 (Nagamochi以外は常に空)"""
+    return set(glob.glob(os.path.join(glob.escape(session.server.root), "state", "**", "nagamochi-history-v2", "**",
+                                      "checkpoints", "*.bin"), recursive=True))
 
 
 def run_commit(session, pool, count):
@@ -2304,7 +2313,10 @@ def run_commit(session, pool, count):
             record = session.keystroke(char, dict(info, index=position), detail=position < 3)
             if position == 0:
                 now = correction_files(session)
-                record["correction_recorded"] = now > files
+                # 訂正し直した語の古いファイルは消えるため、件数ではなく新しいファイルの有無で判定する
+                # ファイルの後に書く索引等に失敗した場合を除くため、サーバの記録の成否も確認する
+                record["correction_recorded"] = bool(
+                    now - files and record["input_counters"].get("nagamochi_record_ok"))
                 files = now
             time.sleep(max(0.0, interval - (time.monotonic() - started)))
         if index >= count:
@@ -2371,7 +2383,7 @@ LAYER_EPS = 1e-6
 
 
 def _record_durations(record):
-    """@brief記録から往復・サーバ内の時間を返す (inputCharを伴わない記録は入力を0とする)"""
+    """@brief 記録から往復・サーバ内の時間を返す (inputCharを伴わない記録は入力を0とする)"""
     if record.get("phase") == "convert":
         rt_input = 0.0
         server_input = 0.0
@@ -2524,7 +2536,7 @@ def layer_table(record):
 
 
 def layer_violations(record):
-    """@brief層の検査に違反した名前の一覧を返す"""
+    """@brief 層の検査に違反した名前の一覧を返す"""
     return _layer_metrics(record)[1]
 
 
@@ -2534,7 +2546,7 @@ def layer_gpu_span(record):
 
 
 def _layer_value(values, name):
-    """@brief層名から値を取得する (L4の列はAKKCニューラル制御が無い場合にAKKCその他を使用する)"""
+    """@brief 層名から値を取得する (L4の列はAKKCニューラル制御が無い場合にAKKCその他を使用する)"""
     value = values.get(name)
     if value is None and name == LAYER_NEURAL:
         return values.get(LAYER_OTHER)
@@ -2542,14 +2554,14 @@ def _layer_value(values, name):
 
 
 def _layer_name_present(names, name):
-    """@brief層の集合に該当する層があるかを返す (L4の列はAKKCその他も含める)"""
+    """@brief 層の集合に該当する層があるかを返す (L4の列はAKKCその他も含める)"""
     if name in names:
         return True
     return name == LAYER_NEURAL and LAYER_OTHER in names
 
 
 def _fmt_signed(value, digits=1):
-    """@brief数値を表の文字列にする (負の値は0へ丸めないよう小数3桁で出す)"""
+    """@brief 数値を表の文字列にする (負の値は0へ丸めないよう小数3桁で出す)"""
     if value is None:
         return "-"
     if value < 0:
@@ -2558,7 +2570,7 @@ def _fmt_signed(value, digits=1):
 
 
 def layer_invalid_names(record):
-    """@brief「不正」と表示する層の名前の集合を返す"""
+    """@brief 「不正」と表示する層の名前の集合を返す"""
     values, violations, _ = _layer_metrics(record)
     invalid = {name for name, value in values.items() if value is not None and value < -LAYER_EPS}
     for violation in violations:
@@ -2588,7 +2600,7 @@ def layer_growth(record, baseline):
 
 
 def _effective_bandwidth_eligible(record, stages, counters, offloaded_layers):
-    """@brief実効帯域の対象になる打鍵かを判定し、(推論回数, 経過時間ms) を返す"""
+    """@brief 実効帯域の対象になる打鍵かを判定し、(推論回数, 経過時間ms) を返す"""
     inference_count = counters.get("zenzai_inference_count")
     if not inference_count or inference_count <= 0:
         return None
@@ -2615,8 +2627,8 @@ def _effective_bandwidth_eligible(record, stages, counters, offloaded_layers):
 
 
 def effective_bandwidth(record, gguf, offloaded_layers=None):
-    """@brief実効帯域の参考値 (GB/s) を返す (条件を満たさない打鍵はNone)"""
-    if not gguf:
+    """@brief 実効帯域の参考値 (GB/s) を返す (条件を満たさない打鍵はNone)"""
+    if not gguf or gguf.get("architecture") in PARTIAL_READ_ARCHITECTURES:
         return None
     stages = record.get("stages") or {}
     counters = record.get("counters") or {}
@@ -2631,6 +2643,23 @@ def effective_bandwidth(record, gguf, offloaded_layers=None):
     if weights <= 0:
         return None
     return weights * inference_count / (elapsed_ms / 1000.0) / 1e9
+
+
+def background_ms(events, kind):
+    """
+    @brief 要求より前に終わった、要求の合間の処理の時間 (ms) を合計する
+
+    要求と重なった時間は証跡に無いため、要求を待たせた時間の上限として扱う
+
+    Args:
+        events: 要求の応答の後に読んだ証跡 (出力順)
+        kind: 要求の種類
+
+    Returns:
+        合計時間 (要求の行より後の処理は、その要求を待たせないため含めない)
+    """
+    before = itertools.takewhile(lambda e: e.get("type") != kind, events)
+    return sum(e.get("total_ms") or 0.0 for e in before if e.get("type") in BACKGROUND_TYPES)
 
 
 def valid_idle(record):
@@ -2672,8 +2701,11 @@ def slow_factors(ctx, record, baseline):
         factors.append("シェーダーのコンパイル")
     if record.get("majflt"):
         factors.append("モデルのページアウト")
-    if layer_growth(record, baseline)[0] == "通信・起床":
-        factors.append("サーバの外")
+    layer, growth = layer_growth(record, baseline)
+    if layer == LAYER_COMM:
+        # サーバは要求の合間の処理を終えてから次の要求を読むため、その待ち時間も通信・起床に入る
+        # 実際に待った時間は証跡に無いため、可能性として挙げる
+        factors.append("先読み等の完了待ちの可能性" if record.get("background_ms", 0.0) >= growth / 2 else "サーバの外")
     return factors
 
 
@@ -2696,7 +2728,7 @@ def compare_finals(reference, target):
 
 
 def _session_kind(session):
-    """@briefセッションの試験の種類を返す (kind属性が無い場合は記録から判定する)"""
+    """@brief セッションの試験の種類を返す (kind属性が無い場合は記録から判定する)"""
     kind = getattr(session, "kind", None)
     if kind:
         return kind
@@ -2720,7 +2752,7 @@ def _session_learning(session):
 
 
 def finals_of(ctx, model, device, variant=""):
-    """@brief同じモデル・デバイス・条件の学習OFFのstartup系セッションの先頭候補をまとめる"""
+    """@brief 同じモデル・デバイス・条件の学習OFFのstartup系セッションの先頭候補をまとめる"""
     merged = {}
     for s in ctx.sessions:
         if s.model_label != model or s.device != device or s.variant != variant:
@@ -2820,7 +2852,7 @@ def stage_sum(records, key):
 
 
 def stage_total_or_none(record, key):
-    """@brief打鍵の記録の本変換とaux_、候補取得と入力の段階を合計する (ms、欠測時はNone)"""
+    """@brief 打鍵の記録の本変換とaux_、候補取得と入力の段階を合計する (ms、欠測時はNone)"""
     total = 0.0
     found = False
     for bucket in ("stages", "input_stages"):
@@ -2889,7 +2921,7 @@ def _llama_cpu_phase_value(record, phase):
 
 
 def _record_clock_during(record):
-    """@brief打鍵中のGPUクロックの (最小MHz, 最大MHz) を返す (AMD/Intelを優先し、無い場合はNVMLを使用する)"""
+    """@brief 打鍵中のGPUクロックの (最小MHz, 最大MHz) を返す (AMD/Intelを優先し、無い場合はNVMLを使用する)"""
     low = record.get("gpu_clock_during_min_mhz")
     high = record.get("gpu_clock_during_max_mhz")
     if low is not None and high is not None:
@@ -2901,7 +2933,7 @@ def _record_clock_during(record):
 
 
 def _is_baseline_session(session):
-    """@brief比較用の変種でない本来の構成のセッションかを返す"""
+    """@brief 比較用の変種でない本来の構成のセッションかを返す"""
     if getattr(session, "variant", ""):
         return False
     if "+" in getattr(session, "name", ""):
@@ -2991,7 +3023,7 @@ def report_power(state, lines):
 
 
 def _short_idle_groups(records):
-    """@briefデバイスとモデルごとに、最も短い間隔のidleの1打鍵目 (有効な試行) をまとめる"""
+    """@brief デバイスとモデルごとに、最も短い間隔のidleの1打鍵目 (有効な試行) をまとめる"""
     idle = [r for r in records if r.get("test") == "idle" and r.get("phase") == "first"
             and valid_idle(r) and "+" not in r["session"]]
     groups = collections.OrderedDict()
@@ -3029,7 +3061,7 @@ def _median_l2_stage(records, key):
 
 
 def _stage_cell(group, key):
-    """@brief補助の表の1セル (段階の中央値、欠測は "-") を返す"""
+    """@brief 補助の表の1セル (段階の中央値、欠測は "-") を返す"""
     value = _median_stage(group, key)
     return fmt(value) if value is not None else "-"
 
@@ -3051,7 +3083,7 @@ def _l5_stage_cell(group, phase):
 
 
 def _layer_groups(records):
-    """@brief層の表の行 (セッションと試験の種類) ごとに記録をまとめる"""
+    """@brief 層の表の行 (セッションと試験の種類) ごとに記録をまとめる"""
     groups = collections.OrderedDict()
     for r in records:
         if r.get("phase") == "convert":
@@ -3075,7 +3107,7 @@ def _layer_row(group, name):
 
 
 def _format_layer_evidence(values, layer_names, unit=""):
-    """@brief検査違反の根拠に表示する層の値 (小数3桁) を組み立てる"""
+    """@brief 検査違反の根拠に表示する層の値 (小数3桁) を組み立てる"""
     parts = []
     for name in layer_names:
         actual_name = name
@@ -3089,7 +3121,7 @@ def _format_layer_evidence(values, layer_names, unit=""):
 
 
 def _format_layer_violations(records, layer_names):
-    """@brief層の検査違反の一覧行を返す (違反が無い場合は空リスト)"""
+    """@brief 層の検査違反の一覧行を返す (違反が無い場合は空リスト)"""
     invalid = [r for r in records if layer_violations(r) or layer_invalid_names(r)]
     if not invalid:
         return []
@@ -3109,6 +3141,7 @@ def report_layers(ctx, records, lines):
         return
     lines += ["## 層ごとの時間[ms]", "",
               "1打鍵を6つの層に分けた中央値です。負の値は丸めず、検査に違反した層は「不正」と表示します。  ",
+              "「通信・起床」には、Nagamochiの先読み等 (要求の合間に行う処理) の完了を待った時間を含みます。  ",
               "「AKKCニューラル制御」には、ニューラル変換がOFFの場合の「AKKCその他」を含みます。  ",
               "「-」は計測できなかったことを表し、0とは異なります。  ",
               "「GPU区間」はGPUのタイムスタンプによる参考値で、他の層と重なるため合計には含めません。  ", "",
@@ -3155,12 +3188,13 @@ def report_layers(ctx, records, lines):
     l4_cols = [("モデル取得", "akkc_model_load_ms"), ("草稿", "zenzai_draft_ms"), ("語彙走査", "zenzai_vocab_scan_ms"),
                ("トークン化", "akkc_tokenize_ms"), ("組み立て", "akkc_rich_assemble_ms"),
                ("チェックポイント", "akkc_checkpoint_ms"), ("ニューラル予測", "akkc_neural_prediction_ms"),
+               ("訂正履歴の選択 (参考)", "akkc_nagamochi_terms_ms"),
                ("探索全体 (参考)", "akkc_zenzai_search_ms"), ("制約の作成", "akkc_constraint_ms"),
                ("ラティスの準備", "akkc_lattice_prepare_ms"), ("候補の作成", "akkc_candidate_build_ms"),
                ("評価全体 (参考)", "akkc_evaluation_ms")]
     lines.append("### 内訳: AKKCニューラル制御 / AKKCその他 (L4)")
     lines.append("")
-    lines.append("チェックポイント・ニューラル予測はllama.cppの時間を含む参考値です。  ")
+    lines.append("チェックポイント・ニューラル予測・訂正履歴の選択 (語の照合と状態の復元) はllama.cppの時間を含む参考値です。  ")
     lines.append("探索全体は草稿・制約の作成・ラティスの準備・候補の作成・評価全体を含み、評価全体もllama.cppの時間を含みます。  ")
     lines.append("")
     lines.append("| 構成 | 試験 | " + " | ".join(c[0] for c in l4_cols) + " |")
@@ -3208,7 +3242,8 @@ def report_layers(ctx, records, lines):
                 if fed is not None and ubatches and ubatches > 0:
                     bw_tokens.setdefault(key, []).append(fed / ubatches)
     lines += ["### 実効帯域 (参考値)", "",
-              "条件を満たす打鍵のみの参考値です (GPU区間は転送の待ちを含み得ます)。  ", "",
+              "条件を満たす打鍵のみの参考値です (GPU区間は転送の待ちを含み得ます)。  ",
+              "zenz-v3.5は1回の推論で重みの一部のみを読むため、対象外です。  ", "",
               "| 構成 | 打鍵 | 1 ubatchあたりのトークン数 | 中央値[GB/s] | 最小[GB/s] | 最大[GB/s] |",
               "|:---|---:|---:|---:|---:|---:|"]
     for (device, model), values in bw_rows.items():
@@ -3221,7 +3256,7 @@ def report_layers(ctx, records, lines):
 
 
 def report_hints(ctx, records, lines):
-    """@briefレポートの先頭に最適化の手掛かりを追加する"""
+    """@brief レポートの先頭に最適化の手掛かりを追加する"""
     groups = _short_idle_groups(records)
     if not groups:
         return
@@ -3897,7 +3932,7 @@ def kernel_log(ctx, since_epoch):
 
 
 def finals_json(finals):
-    """@brief先頭候補の辞書を生データ用の一覧に直す"""
+    """@brief 先頭候補の辞書を生データ用の一覧に直す"""
     items = []
     for key, text in finals.items():
         if isinstance(key, tuple):
@@ -4160,7 +4195,7 @@ FOLLOW_SETUP = """普段の入力の証跡を記録する手順:
        pkill -u $USER -f '^([^ ]*/)?hazkey-community-server( |$)'
        rm ~/hazkey-perf.jsonl
 
-証跡には入力した文字列は含まれません (要求の種類と所要時間のみです)。
+証跡には入力した文字列は含まれません (要求の種類・所要時間・回数・読みの文字数のみです)。
 """
 
 
@@ -4290,9 +4325,12 @@ def follow_layer_record(event):
 def build_follow_report(events, gpu_states, power, target):
     """@brief followのレポートを組み立てる"""
     commit = nc.git_short_commit()
+    requests = [item for item in events if item["event"].get("type") not in BACKGROUND_TYPES]
+    background = collections.Counter(item["event"].get("type") for item in events)
+    background_text = "・".join(f"{name} {background[kind]}件" for kind, name in BACKGROUND_TYPES.items())
     lines = ["# hazkey 普段の入力の証跡", "",
              f"- スクリプト : neural_diagnose.py{f' (ソースのコミット {commit})' if commit else ''}  ",
-             f"- 要求の件数 : {len(events)}  ",
+             f"- 要求の件数 : {len(requests)} (ほかに要求の合間の{background_text})  ",
              f"- 設定のGPUのPCI : {target or '不明'}  ",
              "- 証跡には入力した文字列は含まれません。", ""]
     by_type = collections.defaultdict(list)
@@ -4305,7 +4343,10 @@ def build_follow_report(events, gpu_states, power, target):
         rec = follow_layer_record(event)
         by_type_records[kind].append(rec)
         all_records.append(rec)
-    lines += ["## 要求の種類ごとの所要時間 (サーバ内) [ms]", "", "| 種類 | 件数 | p50 | p90 | p99 | 最大 |",
+    lines += ["## 要求の種類ごとの所要時間 (サーバ内) [ms]", "",
+              "prepareReadingState (先読み) とrebuildNagamochiHistory (語の削除後の訂正履歴の積み直し) は、"
+              "要求の合間に行うNagamochiの処理です (間隔ごとの表と遅かった20件には含めません)。  ", "",
+              "| 種類 | 件数 | p50 | p90 | p99 | 最大 |",
               "|:---|---:|---:|---:|---:|---:|"]
     for kind, values in sorted(by_type.items(), key=lambda x: -len(x[1])):
         lines.append(f"| {kind} | {len(values)} | {fmt(nc.percentile(values, 0.5))} | {fmt(nc.percentile(values, 0.9))} | "
@@ -4332,7 +4373,7 @@ def build_follow_report(events, gpu_states, power, target):
     rows = collections.defaultdict(list)
     previous = None
     annotated = []
-    for item in events:
+    for item in requests:
         gap = item["t"] - previous if previous is not None else None
         previous = item["t"]
         annotated.append((item, gap))

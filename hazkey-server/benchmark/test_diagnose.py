@@ -53,8 +53,8 @@ GPU2:
 """
 
 GGML_LOG = """\
-ggml_vulkan: 0 = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (radv) | uma: 1 | fp16: 1 | matrix cores: none
-ggml_vulkan: 1 = AMD Radeon RX 550 Series (RADV POLARIS11) (radv) | uma: 0 | fp16: 0 | matrix cores: none
+ggml_vulkan: 0 = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (radv) | uma: 1 | rebar: 1 | fp16: dot2 | bf16: 0 | matrix cores: none
+ggml_vulkan: 1 = AMD Radeon RX 550 Series (RADV POLARIS11) (radv) | uma: 0 | rebar: 0 | fp16: 0 | bf16: 0 | matrix cores: none
 """
 
 
@@ -97,6 +97,7 @@ class DeviceMatchTests(unittest.TestCase):
         available = {"CPU": "CPU", "Vulkan0": "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)",
                      "Vulkan1": "AMD Radeon RX 550 Series (RADV POLARIS11)"}
         ggml = diag.parse_ggml_vulkan_devices(GGML_LOG)
+        self.assertEqual([(g["driver"], g["uma"], g["fp16"]) for g in ggml], [("radv", True, True), ("radv", False, False)])
         result = diag.match_devices(available, diag.parse_vulkaninfo(VULKANINFO), ggml, pci)
         self.assertEqual((result["Vulkan0"]["kind"], result["Vulkan0"]["bdf"]), ("iGPU", "0000:71:00.0"))
         self.assertEqual((result["Vulkan1"]["kind"], result["Vulkan1"]["bdf"]), ("dGPU", "0000:06:00.0"))
@@ -214,6 +215,15 @@ class SlowFactorTests(unittest.TestCase):
 
         outside = dict(baseline, device="Vulkan1", rt_ms=90.0, power={}, gpu={"clock_mhz": 1190, "upper_mhz": 1190})
         self.assertEqual(diag.slow_factors(ctx, outside, baseline), ["サーバの外"])
+        # 直前に長い先読みがあった場合は、サーバの外と区別する
+        self.assertEqual(diag.slow_factors(ctx, dict(outside, background_ms=80.0), baseline),
+                         ["先読み等の完了待ちの可能性"])
+
+    def test_background_ms_counts_only_work_before_the_request(self):
+        """@brief 要求の行より前に終わった合間の処理のみを合計する"""
+        events = [{"type": "prepareReadingState", "total_ms": 20.0}, {"type": "rebuildNagamochiHistory", "total_ms": 5.0},
+                  {"type": "getCandidates", "total_ms": 7.0}, {"type": "prepareReadingState", "total_ms": 90.0}]
+        self.assertEqual(diag.background_ms(events, "getCandidates"), 25.0)
 
 
 def _pid_alive(pid):
@@ -232,7 +242,7 @@ def _pid_alive(pid):
 
 
 def _wait_pids_gone(pids, timeout=5.0):
-    """@brief指定した全てのPIDが終了するまで有限の期限で待機する"""
+    """@brief 指定した全てのPIDが終了するまで有限の期限で待機する"""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not any(_pid_alive(pid) for pid in pids):
@@ -306,7 +316,7 @@ class CpuLoadTests(unittest.TestCase):
         self.assertTrue(_wait_pids_gone(pids, timeout=5.0), f"負荷の子が残っています: {pids}")
 
     def test_cpu_load_stops_when_parent_sigkilled(self):
-        """@brief親プロセスがSIGKILLされた際、PDEATHSIGで監視用の子と全ワーカーが終了する"""
+        """@brief 親プロセスがSIGKILLされた際、PDEATHSIGで監視用の子と全ワーカーが終了する"""
         with tempfile.TemporaryDirectory() as base:
             ready_path = os.path.join(base, "pids")
             script = (
@@ -334,7 +344,7 @@ class CpuLoadTests(unittest.TestCase):
 
 
 class GpuClockSamplerTests(unittest.TestCase):
-    """@brief推論中GPUクロックの標本停止の同期とruntime_status判定のテスト"""
+    """@brief 推論中GPUクロックの標本停止の同期とruntime_status判定のテスト"""
 
     def test_stop_window_waits_for_in_flight_read_and_respects_runtime_status(self):
         """@brief stop_window()は進行中の読み取りの完了を待機し、suspendedでは読まずunsupportedでは読む"""
@@ -440,7 +450,7 @@ class ContentionReportTests(unittest.TestCase):
 
 
 class ReportHintsTests(unittest.TestCase):
-    """@brief最適化の手掛かりの層の残りとCPU splitの規則のテスト"""
+    """@brief 最適化の手掛かりの層の残りとCPU splitの規則のテスト"""
 
     def test_offload_and_cpu_split_hints_only_for_gpu_with_meaningful_split(self):
         """@brief CPUのデバイスと小さなCPU splitでは出さず、GPUの層の残りでは出す"""
@@ -498,7 +508,7 @@ class LayerTableTests(unittest.TestCase):
         self.assertEqual(diag.layer_invalid_names(record), set())
 
     def test_layer_table_keeps_negative_and_marks_invalid(self):
-        """@brief検査に違反した層は負の値を丸めず「不正」と表示する"""
+        """@brief 検査に違反した層は負の値を丸めず「不正」と表示する"""
         record = {
             "phase": "first", "rt_input_ms": 4.0, "rt_candidates_ms": 6.0, "rt_ms": 10.0,
             "server_input_ms": 4.0, "server_candidates_ms": 6.0, "server_ms": 10.0,
@@ -562,8 +572,27 @@ class FinalsOfTests(unittest.TestCase):
         self.assertEqual(diag.finals_of(ctx, "m", "CPU"), {})
 
 
+class CorrectionFilesTests(unittest.TestCase):
+    """@brief 訂正履歴の状態ファイルの列挙を検査する"""
+
+    def test_correction_files_lists_only_checkpoint_states(self):
+        """@brief 訂正ごとの状態のみを数え、最新の状態・索引・旧形式は数えない"""
+        with tempfile.TemporaryDirectory() as root:
+            memory = os.path.join(root, "state", "hazkey-community", "memory")
+            history = os.path.join(memory, "nagamochi-history-v2", "model", "hazkey-llama-state-v1")
+            expected = os.path.join(history, "checkpoints", "1.bin")
+            for path in (expected, os.path.join(history, "checkpoints", "index-v1.plist"),
+                         os.path.join(history, "state.bin"),
+                         os.path.join(memory, "nagamochi-corrections-v1", "model", "old.bin")):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb"):
+                    pass
+            session = types.SimpleNamespace(server=types.SimpleNamespace(root=root))
+            self.assertEqual(diag.correction_files(session), {expected})
+
+
 class ScriptReviewRegressionTests(unittest.TestCase):
-    """@briefレビュー指摘 (D-1〜D-9・B-03) に対する回帰テスト"""
+    """@brief レビュー指摘 (D-1〜D-9・B-03) に対する回帰テスト"""
 
     def test_layer_groups_and_bandwidth_exclude_non_baseline_records(self):
         """@brief warmup・contention・+セッションと、実効帯域の変種セッションを除外する"""
@@ -633,6 +662,8 @@ class ScriptReviewRegressionTests(unittest.TestCase):
         # 一部のみオフロードは対象外
         partial = [{"offloaded": 12, "total": 13}]
         self.assertIsNone(diag.effective_bandwidth(gpu_rec, gguf, partial))
+        # 重みの一部のみを読むzenz-v3.5は対象外
+        self.assertIsNone(diag.effective_bandwidth(gpu_rec, dict(gguf, architecture="zenz-hc4"), offloaded))
         # 実効帯域の表に1 ubatchあたりのトークン数 (10 / 2 = 5.0) が出る
         session = types.SimpleNamespace(
             name=gpu_rec["session"], device="Vulkan1", model_label="m", variant="", env={},
@@ -673,7 +704,7 @@ class ScriptReviewRegressionTests(unittest.TestCase):
         self.assertIsNone(wait_table[diag.LAYER_WAIT])
 
     def test_allocate_readings_picks_left_and_right_contexts(self):
-        """@brief文脈付きの読みは左文脈と右文脈から未使用のものを1件ずつ選ぶ"""
+        """@brief 文脈付きの読みは左文脈と右文脈から未使用のものを1件ずつ選ぶ"""
         Reading = diag.nc.Reading
         readings = [
             Reading("あ", "", ""), Reading("い", "", ""),
@@ -728,7 +759,7 @@ class ScriptReviewRegressionTests(unittest.TestCase):
         layer_lines = []
         diag.report_layers(ctx, [record], layer_lines)
         joined_layers = "\n".join(layer_lines)
-        self.assertIn("チェックポイント・ニューラル予測はllama.cppの時間を含む参考値です。", joined_layers)
+        self.assertIn("(語の照合と状態の復元) はllama.cppの時間を含む参考値です。", joined_layers)
         self.assertIn("本体の変換 (AKKCの外)", joined_layers)
         self.assertIn("誤字訂正 (AKKCの外)", joined_layers)
         self.assertIn("確定の反映 (AKKCの外)", joined_layers)
@@ -791,6 +822,21 @@ class ScriptReviewRegressionTests(unittest.TestCase):
         long_md = diag.build_follow_report(long_events, [], power, None)
         self.assertIn("| 0〜24 | 1 | 4.0 | 4.0 | 4.0 | 3.0 | 2.0 | 1 |", long_md)
         self.assertIn("| 25〜49 | 2 | 10.0 | 10.0 | 10.0 | 3.0 | 2.0 | 2 |", long_md)
+
+    def test_follow_excludes_background_work(self):
+        """@brief 要求の合間の先読みと積み直しは、件数・直前からの間隔・遅かった要求に含めない"""
+        events = [{"t": t, "wall": 1000.0 + t, "event": {"type": kind, "total_ms": total, "stages": {}, "counters": {}}}
+                  for t, kind, total in ((1.0, "getCandidates", 5.0), (1.1, "prepareReadingState", 90.0),
+                                         (2.0, "rebuildNagamochiHistory", 80.0), (4.0, "inputChar", 1.0))]
+        power = types.SimpleNamespace(window=lambda start, end: {})
+        report = diag.build_follow_report(events, [], power, None)
+        self.assertIn("- 要求の件数 : 2 (ほかに要求の合間の先読み 1件・訂正履歴の積み直し 1件)", report)
+        self.assertIn("| prepareReadingState | 1 | 90.0 |", report)
+        self.assertIn("| 0〜0.5 | 0 |", report)
+        self.assertIn("| 2〜5 | 1 | 1.0 |", report)
+        slowest = report.split("## 遅かった20件", 1)[1]
+        self.assertNotIn("prepareReadingState", slowest)
+        self.assertNotIn("rebuildNagamochiHistory", slowest)
 
     def test_l5_breakdown_subtracts_wait_and_handles_missing_wait(self):
         """@brief L5内訳は待機を除いた時間を表示し、待機欠測は「-」にする"""
